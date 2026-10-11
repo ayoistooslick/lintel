@@ -48,8 +48,14 @@ function resolveMasterSecret(): { secret: string; generated: boolean } {
 }
 
 const master = resolveMasterSecret();
-const uvPath = process.env.LINTEL_UV_PATH ?? "uv";
-const uvxPath = process.env.LINTEL_UVX_PATH ?? (process.env.LINTEL_UV_PATH ? path.join(path.dirname(uvPath), "uvx") : "uvx");
+const configuredUvPath = process.env.LINTEL_UV_PATH;
+const uvPath = configuredUvPath && configuredUvPath.includes(path.sep) ? path.resolve(configuredUvPath) : configuredUvPath ?? "uv";
+const configuredUvxPath = process.env.LINTEL_UVX_PATH;
+const uvxPath = configuredUvxPath && configuredUvxPath.includes(path.sep)
+  ? path.resolve(configuredUvxPath)
+  : configuredUvPath && configuredUvPath.includes(path.sep)
+    ? path.join(path.dirname(uvPath), "uvx")
+    : configuredUvxPath ?? "uvx";
 
 export const config = {
   port: intEnv("PORT", intEnv("LINTEL_PORT", 3000)),

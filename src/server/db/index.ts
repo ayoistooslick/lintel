@@ -9,6 +9,7 @@ export function getDb(): Database | PostgresCompat {
   const metadataUrl = process.env.LINTEL_METADATA_DATABASE_URL;
   if (metadataUrl) {
     db = new PostgresCompat(metadataUrl);
+    db.repairIntegerColumns();
     return db;
   }
   db = new Database(config.dbPath, { create: true });

@@ -59,6 +59,22 @@ export class PostgresCompat {
     if (translated.trim()) this.execute(translated);
   }
 
+  repairIntegerColumns(): void {
+    this.execute(`
+      DO $$
+      DECLARE item RECORD;
+      BEGIN
+        FOR item IN
+          SELECT table_name, column_name
+          FROM information_schema.columns
+          WHERE table_schema = 'public' AND data_type = 'integer'
+        LOOP
+          EXECUTE format('ALTER TABLE %I ALTER COLUMN %I TYPE BIGINT', item.table_name, item.column_name);
+        END LOOP;
+      END $$
+    `);
+  }
+
   query(sql: string) {
     const self = this;
     return {

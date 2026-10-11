@@ -49,7 +49,7 @@ export function HostingPage() {
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Hosting</h1>
-          <p className="mt-1 text-sm text-haze">Managed Tabbycat instances — one isolated process, database and storage per tournament.</p>
+          <p className="mt-1 text-sm text-haze">Managed Tabbycat instances - one isolated process, database and storage per tournament.</p>
         </div>
         <Button onClick={() => setShowCreate((v) => !v)}>
           <Plus className="h-4 w-4" />
@@ -165,7 +165,7 @@ export function HostingPage() {
       </div>
 
       {deploying.length > 0 && (
-        <p className="text-xs text-haze">Instances marked “deploying” or “deleting” finish in the background — this page refreshes automatically.</p>
+        <p className="text-xs text-haze">Instances marked “deploying” or “deleting” finish in the background - this page refreshes automatically.</p>
       )}
     </div>
   );

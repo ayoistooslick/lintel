@@ -37,7 +37,7 @@ export function SetupPage() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Setup</h1>
           <p className="mt-1 text-sm text-haze">
-            Configure tournaments and import data using Tabbycat's own importer — validated before anything is applied.
+            Configure tournaments and import data using Tabbycat's own importer - validated before anything is applied.
           </p>
         </div>
         {list.length > 0 && (
@@ -300,7 +300,7 @@ function ConfigurePanel({ instance }: { instance: InstanceDto }) {
             {changes.length === 0 && (
               <p className="text-xs text-haze">
                 Load the current settings to browse known preferences, or add a key/value pair directly. Keys must exist on the
-                instance — they are validated before anything is applied.
+                instance - they are validated before anything is applied.
               </p>
             )}
           </div>
@@ -484,7 +484,7 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
               institutions.csv, teams.csv, speakers.csv, adjudicators.csv, venues.csv, rounds.csv, motions.csv, break_categories.csv
             </span>
             . Files are validated for required columns and cross-file references (institution codes, team names, round names) before
-            the import is applied with Tabbycat's own importer. Existing data is preserved — the import skips duplicates, so it is
+            the import is applied with Tabbycat's own importer. Existing data is preserved - the import skips duplicates, so it is
             safe to re-run.
           </p>
           <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-line-strong bg-ink-900/40 px-4 py-6 text-sm text-haze hover:border-keystone-500/50 hover:text-mist">
@@ -526,7 +526,7 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
               <div className="mb-1 flex items-center gap-2">
                 {report.ok ? (
                   <span className="inline-flex items-center gap-1.5 text-moss-500">
-                    <CheckCircle2 className="h-4 w-4" /> Validation passed — {report.files.length} file(s),{" "}
+                    <CheckCircle2 className="h-4 w-4" /> Validation passed - {report.files.length} file(s),{" "}
                     {report.files.reduce((a, f) => a + f.rows, 0)} row(s)
                   </span>
                 ) : (

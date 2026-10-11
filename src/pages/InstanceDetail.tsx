@@ -174,11 +174,11 @@ export function InstanceDetailPage() {
               <span>
                 {instance.isPublic ? (
                   <span className="inline-flex items-center gap-1.5 text-moss-500">
-                    <Eye className="h-3.5 w-3.5" /> Public — anyone with the link can view
+                    <Eye className="h-3.5 w-3.5" /> Public - anyone with the link can view
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-haze">
-                    <EyeOff className="h-3.5 w-3.5" /> Private — Lintel sign-in required
+                    <EyeOff className="h-3.5 w-3.5" /> Private - Lintel sign-in required
                   </span>
                 )}
               </span>
@@ -199,14 +199,22 @@ export function InstanceDetailPage() {
               <div className="mono space-y-1 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
                 <div>user: {credentials.username}</div>
                 <div className="break-all">pass: {credentials.password}</div>
-                <div className="pt-1 text-haze">Store these now — they are shown once.</div>
+                <div className="pt-1 text-haze">Use these on the Tabbycat login page, not on the Lintel sign-in page.</div>
               </div>
             ) : (
               <p className="text-xs text-haze">
-                Each instance gets its own Tabbycat superuser. Reveal the stored credentials or rotate the password.
+                These credentials are for the Tabbycat admin area inside this tournament. Open the tournament, go to its login page, and use them there.
               </p>
             )}
             <div className="flex flex-wrap gap-2">
+              <a
+                href={credentials?.loginPath ?? `/t/${instance.slug}/accounts/login/`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center rounded-md border border-line-strong bg-ink-750 px-2.5 py-1.5 text-xs text-mist hover:bg-ink-700"
+              >
+                Open Tabbycat login
+              </a>
               <Button variant="secondary" size="sm" onClick={() => void revealCredentials()}>
                 <Eye className="h-3.5 w-3.5" />
                 Reveal credentials
@@ -232,7 +240,7 @@ export function InstanceDetailPage() {
             <KeyValue k="Rounds" v={instance.rounds} />
             <KeyValue k="Created" v={timeAgo(instance.createdAt)} />
             <KeyValue k="Health checked" v={instance.healthCheckedAt ? timeAgo(instance.healthCheckedAt) : "never"} />
-            <KeyValue k="Status message" v={instance.healthMessage || "—"} />
+            <KeyValue k="Status message" v={instance.healthMessage || "-"} />
           </div>
         </Card>
       </div>

@@ -95,6 +95,7 @@ export function MaintenancePage() {
                 backups.refresh();
                 tasks.refresh();
                 instances.refresh();
+                window.setTimeout(() => setActiveJob(null), 1500);
               }}
             />
           )}

@@ -120,7 +120,7 @@ export function AppShell() {
         <Outlet />
       </main>
       <footer className="mx-auto max-w-6xl px-4 pb-10 pt-4 text-xs text-faint">
-        Lintel — managed Tabbycat hosting, automated setup and maintenance.
+        Lintel - managed Tabbycat hosting, automated setup and maintenance.
       </footer>
     </div>
   );

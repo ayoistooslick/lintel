@@ -190,7 +190,7 @@ export function AdminPage() {
               </div>
               <div className="flex justify-between">
                 <span className="text-haze">Total jobs</span>
-                <span className="mono text-xs">{system.data?.counts.jobs ?? "—"}</span>
+                <span className="mono text-xs">{system.data?.counts.jobs ?? "-"}</span>
               </div>
             </div>
           </Card>

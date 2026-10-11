@@ -1,30 +1,30 @@
 @import "tailwindcss";
 
 @theme {
-  /* Lintel: graphite structure, amber keystone accent */
-  --color-ink-950: #070a0d;
-  --color-ink-900: #0b0f14;
-  --color-ink-850: #0e141b;
-  --color-ink-800: #121a23;
-  --color-ink-750: #16202b;
-  --color-ink-700: #1c2733;
-  --color-ink-600: #2a3947;
-  --color-ink-500: #3c5062;
-  --color-line: #1e2a36;
-  --color-line-strong: #2c3d4d;
-  --color-mist: #e7eef5;
-  --color-haze: #93a4b5;
-  --color-faint: #64758666;
-  --color-keystone-50: #fdf3e4;
-  --color-keystone-300: #f7c98b;
-  --color-keystone-500: #e8973a;
-  --color-keystone-600: #cf7f24;
-  --color-moss-500: #35c26a;
-  --color-moss-600: #239752;
-  --color-rose-500: #e5484d;
-  --color-rose-600: #c62a2f;
-  --color-azure-400: #5eb0ef;
-  --color-azure-500: #3b93d6;
+  /* Lintel: Tabbycat-inspired purple and white */
+  --color-ink-950: #120b1f;
+  --color-ink-900: #1b102d;
+  --color-ink-850: #24153b;
+  --color-ink-800: #2d1b48;
+  --color-ink-750: #372257;
+  --color-ink-700: #49306b;
+  --color-ink-600: #624486;
+  --color-ink-500: #76599a;
+  --color-line: #3c285c;
+  --color-line-strong: #654486;
+  --color-mist: #ffffff;
+  --color-haze: #c9b9dc;
+  --color-faint: #a993bd66;
+  --color-keystone-50: #faf7ff;
+  --color-keystone-300: #d7b7ff;
+  --color-keystone-500: #9b5de5;
+  --color-keystone-600: #7d3fc1;
+  --color-moss-500: #63d497;
+  --color-moss-600: #3ea875;
+  --color-rose-500: #f06a9b;
+  --color-rose-600: #cf4176;
+  --color-azure-400: #c7a1ff;
+  --color-azure-500: #a66cf0;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
 }

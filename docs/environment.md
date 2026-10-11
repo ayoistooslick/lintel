@@ -19,6 +19,8 @@ LINTEL_SECRET_KEY=change-me-to-a-long-random-string
 
 # Where Lintel keeps its database, instance files, backups and uploads.
 LINTEL_DATA_DIR=./.lintel-data
+# Lintel metadata database. This is a local SQLite file and must live on persistent storage.
+# The PostgreSQL URL below is used for Tabbycat instance databases.
 LINTEL_DB=./.lintel-data/lintel.sqlite3
 
 # Port range allocated to Tabbycat instances (bound on loopback only; exposed
@@ -45,8 +47,10 @@ LINTEL_TABBYCAT_WORKERS=2
 LINTEL_AUTO_RESTART=true
 LINTEL_SCHEDULER_ENABLED=true
 
-# PostgreSQL (required — Tabbycat does not support SQLite). Lintel provisions
-# one database per instance on a shared local cluster.
+# PostgreSQL for Tabbycat (required - Tabbycat does not support SQLite).
+# Use a managed URL on hosts without a local PostgreSQL server. The role must
+# be allowed to create and drop databases because each tournament gets one.
+# LINTEL_PG_DATABASE_URL=postgres://user:password@host:5432/postgres?sslmode=require
 LINTEL_PG_HOST=127.0.0.1
 LINTEL_PG_PORT=5432
 LINTEL_PG_USER=lintel
@@ -78,5 +82,5 @@ The hosting engine provisions real Tabbycat processes, so the host needs:
 | `sudo` as `postgres` | Local provisioning default; set `LINTEL_PG_ADMIN_*` to use an explicit admin connection instead |
 
 Run `bun run create-admin -- <email> <password>` to create an administrator
-account explicitly — Lintel ships no default admin credentials. The first
+account explicitly - Lintel ships no default admin credentials. The first
 registered account also becomes an administrator.

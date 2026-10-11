@@ -230,7 +230,7 @@ export function KeyValue({ k, v, mono }: { k: string; v: ReactNode; mono?: boole
 }
 
 export function timeAgo(ts: number | null | undefined): string {
-  if (!ts) return "—";
+  if (!ts) return "-";
   const diff = Date.now() - ts;
   const abs = Math.abs(diff);
   const fmt = new Intl.RelativeTimeFormat("en", { numeric: "auto" });

@@ -19,13 +19,24 @@ import { runCommand, runCommandOrThrow } from "./exec";
  *     creation). When unset, provisioning runs over the local peer-auth socket
  *     as the `postgres` OS user via sudo.
  */
-export const pgHost = process.env.LINTEL_PG_HOST ?? "127.0.0.1";
-export const pgPort = process.env.LINTEL_PG_PORT ?? "5432";
-export const pgUser = process.env.LINTEL_PG_USER ?? "lintel";
+const configuredUrl = process.env.LINTEL_PG_DATABASE_URL ?? process.env.DATABASE_URL ?? "";
+let parsedUrl: URL | null = null;
+try {
+  parsedUrl = configuredUrl ? new URL(configuredUrl) : null;
+  if (parsedUrl && parsedUrl.protocol !== "postgres:" && parsedUrl.protocol !== "postgresql:") throw new Error("unsupported protocol");
+} catch {
+  throw new Error("LINTEL_PG_DATABASE_URL must be a valid postgres:// URL");
+}
 
-/** Deterministic password for the shared application role, derived from the master key. */
+export const pgHost = process.env.LINTEL_PG_HOST ?? parsedUrl?.hostname ?? "127.0.0.1";
+export const pgPort = process.env.LINTEL_PG_PORT ?? parsedUrl?.port ?? "5432";
+export const pgUser = process.env.LINTEL_PG_USER ?? (parsedUrl?.username ? decodeURIComponent(parsedUrl.username) : "lintel");
+const configuredPassword = process.env.LINTEL_PG_PASSWORD ?? (parsedUrl?.password ? decodeURIComponent(parsedUrl.password) : "");
+export const pgBaseDatabase = process.env.LINTEL_PG_DATABASE ?? (parsedUrl?.pathname ? decodeURIComponent(parsedUrl.pathname.slice(1)) : "postgres");
+
+/** Use the supplied URL password, or derive the local role password when no URL was supplied. */
 export function pgPassword(): string {
-  return createHash("sha256").update(`${config.secretKey}|postgres|v1`).digest("base64url");
+  return configuredPassword || createHash("sha256").update(`${config.secretKey}|postgres|v1`).digest("base64url");
 }
 
 /** Database name for an instance (identifiers are sanitized, never quoted user input). */
@@ -51,7 +62,7 @@ export function pgEnv(dbName: string): Record<string, string> {
 
 /** Run SQL as the provisioning admin. Prefers an explicit admin connection, else local peer auth. */
 async function adminPsql(sql: string): Promise<string> {
-  const explicitUser = process.env.LINTEL_PG_ADMIN_USER;
+  const explicitUser = process.env.LINTEL_PG_ADMIN_USER ?? (configuredUrl ? pgUser : undefined);
   const args = ["-v", "ON_ERROR_STOP=1", "-tAc", sql];
   if (explicitUser) {
     const res = await runCommandOrThrow("psql", args, {
@@ -61,8 +72,8 @@ async function adminPsql(sql: string): Promise<string> {
         PGHOST: process.env.LINTEL_PG_ADMIN_HOST ?? pgHost,
         PGPORT: process.env.LINTEL_PG_ADMIN_PORT ?? pgPort,
         PGUSER: explicitUser,
-        PGPASSWORD: process.env.LINTEL_PG_ADMIN_PASSWORD,
-        PGDATABASE: process.env.LINTEL_PG_ADMIN_DB ?? "postgres",
+        PGPASSWORD: process.env.LINTEL_PG_ADMIN_PASSWORD ?? configuredPassword,
+        PGDATABASE: process.env.LINTEL_PG_ADMIN_DB ?? pgBaseDatabase,
       },
     });
     return res.stdout.trim();
@@ -122,8 +133,10 @@ export async function ensurePostgresReady(): Promise<void> {
         `Install PostgreSQL and start the cluster (e.g. \`pg_ctlcluster <version> main start\`).`,
     );
   }
-  // The role is SUPERUSER so Tabbycat migrations may create extensions when a
-  // version needs them; it is a local single-tenant panel, not a shared host.
+  // A managed connection URL already supplies an existing role. Do not try to
+  // alter it, since hosted providers commonly deny role administration.
+  if (configuredUrl && !process.env.LINTEL_PG_ADMIN_USER) return;
+  // The local role is SUPERUSER so Tabbycat migrations may create extensions.
   await adminPsql(
     `DO $$ BEGIN
        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${pgUser}') THEN

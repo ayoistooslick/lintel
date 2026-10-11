@@ -23,7 +23,7 @@ export interface RunResult {
 }
 
 /**
- * Run a command without a shell. Always pass an argument array — never build a
+ * Run a command without a shell. Always pass an argument array - never build a
  * shell string. User-supplied values must go through env vars or files, never
  * argv.
  */

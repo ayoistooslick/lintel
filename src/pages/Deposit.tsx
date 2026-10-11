@@ -32,7 +32,7 @@ export function DepositPage() {
           </div>
           <p className="max-w-md text-xs leading-relaxed text-faint">
             This page exists because deposits are part of the intended Lintel product structure. When paid hosting is introduced it
-            will be announced here — hosting, setup and maintenance are free in this version.
+            will be announced here - hosting, setup and maintenance are free in this version.
           </p>
           <Link
             to="/hosting"

@@ -112,6 +112,18 @@ function contentTypeFor(file: string): string {
   return map[ext] ?? "application/octet-stream";
 }
 
+function rewriteLocation(location: string, slug: string): string {
+  try {
+    const parsed = new URL(location, "http://lintel.internal");
+    if (parsed.hostname === "lintel.internal" || parsed.hostname === "127.0.0.1") {
+      return `/t/${slug}${parsed.pathname.startsWith("/") ? parsed.pathname : `/${parsed.pathname}`}${parsed.search}${parsed.hash}`;
+    }
+    return location;
+  } catch {
+    return location;
+  }
+}
+
 const HOP_BY_HOP = new Set([
   "connection",
   "keep-alive",
@@ -132,7 +144,7 @@ export function proxyToInstance(req: Request, instance: InstanceRow, upstreamPat
       if (!HOP_BY_HOP.has(key.toLowerCase())) headers[key] = value;
     });
     headers["host"] = req.headers.get("host") ?? `127.0.0.1:${instance.port}`;
-    headers["x-forwarded-proto"] = "http";
+    headers["x-forwarded-proto"] = req.headers.get("x-forwarded-proto") ?? new URL(req.url).protocol.replace(":", "");
     headers["x-forwarded-prefix"] = `/t/${instance.slug}`;
     // Preserve the original host so Django's CSRF origin check passes.
     if (req.headers.get("origin")) headers["origin"] = req.headers.get("origin")!;
@@ -151,7 +163,8 @@ export function proxyToInstance(req: Request, instance: InstanceRow, upstreamPat
           const key = pres.rawHeaders[i]!;
           if (HOP_BY_HOP.has(key.toLowerCase())) continue;
           if (key.toLowerCase() === "set-cookie") continue;
-          outHeaders[key] = pres.rawHeaders[i + 1]!;
+          const value = pres.rawHeaders[i + 1]!;
+          outHeaders[key] = key.toLowerCase() === "location" ? rewriteLocation(value, instance.slug) : value;
         }
         const setCookies = pres.headers["set-cookie"];
         const stream = new ReadableStream<Uint8Array>({

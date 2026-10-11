@@ -6,7 +6,7 @@ export interface Migration {
 
 /**
  * Ordered schema migrations. Each is applied in a transaction and recorded in
- * schema_migrations. Never edit an applied migration — add a new one.
+ * schema_migrations. Never edit an applied migration - add a new one.
  */
 export const migrations: Migration[] = [
   {

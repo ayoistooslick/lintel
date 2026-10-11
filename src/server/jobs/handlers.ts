@@ -18,6 +18,7 @@ import { createBackup, restoreBackup, deleteBackupFile, pruneBackups } from "../
 import { finishMaintenanceTask, startMaintenanceTask } from "../maintenance/tasks";
 import { validateUploads, type ImportItemKind } from "../setup/csv";
 import { newId } from "../lib/ids";
+import { pythonCompatEnv } from "../tabbycat/pythonCompat";
 import type { JobRow } from "./queue";
 
 export interface JobContext {
@@ -39,6 +40,7 @@ async function runManageStdin(
   stdin: string,
   emit: Emit,
   step: string,
+  extraEnv: Record<string, string> = {},
 ): Promise<string> {
   const paths = instancePaths(instance);
   const venvPython = path.join(venvDir(instance.tabbycat_version), "bin", "python");
@@ -46,7 +48,7 @@ async function runManageStdin(
   const res = await runCommandOrThrow(venvPython, ["manage.py", ...args], {
     cwd: paths.djangoDir,
     timeoutMs: 300_000,
-    env: manageEnv(instance),
+    env: { ...manageEnv(instance), ...pythonCompatEnv(), ...extraEnv },
     input: stdin,
     onLine: (l) => emit(l, { level: "debug", step }),
   });
@@ -59,7 +61,7 @@ async function fetchPreferences(instance: InstanceRow): Promise<Record<string, u
   const res = await runCommandOrThrow(venvPython, ["manage.py", "exportconfig", "--compact"], {
     cwd: paths.djangoDir,
     timeoutMs: 120_000,
-    env: manageEnv(instance),
+    env: { ...manageEnv(instance), ...pythonCompatEnv() },
   });
   // exportconfig may print log lines before the JSON; extract the JSON object.
   const stdout = res.stdout;
@@ -340,10 +342,12 @@ print("renamed")
 `,
         emit,
         "configure",
-      ).catch(async (err) => {
-        // runManageStdin doesn't know the slug env; retry with full env below.
-        throw err;
-      });
+        {
+          LINTEL_T_SLUG: instance.slug,
+          LINTEL_T_NAME: reqPayload.name,
+          LINTEL_T_SHORT_NAME: reqPayload.name.slice(0, 32),
+        },
+      );
     }
     const changes = reqPayload.changes ?? [];
     if (changes.length > 0) {
@@ -364,9 +368,12 @@ print("renamed")
           configObj[change.key] = change.value;
         }
       }
-      writeFileSync(configFile, JSON.stringify(configObj, null, 2));
-      await runManageStdin(instance, ["importconfig", configFile], "", emit, "configure");
-      rmSync(configFile, { force: true });
+      try {
+        writeFileSync(configFile, JSON.stringify(configObj, null, 2));
+        await runManageStdin(instance, ["importconfig", configFile], "", emit, "configure");
+      } finally {
+        rmSync(configFile, { force: true });
+      }
     }
     getDb()
       .query("UPDATE setup_requests SET status = 'succeeded', error = NULL, updated_at = ? WHERE id = ?")

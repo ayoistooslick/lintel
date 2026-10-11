@@ -73,7 +73,7 @@ export function HomePage() {
               <div key={job.id} className="flex items-center justify-between gap-2 text-sm">
                 <span className="truncate text-mist">
                   <span className="text-haze">{job.type.replace(/\./g, " · ")}</span>
-                  {job.instanceId ? <span className="text-haze"> — {instanceName(job.instanceId)}</span> : null}
+                  {job.instanceId ? <span className="text-haze"> - {instanceName(job.instanceId)}</span> : null}
                 </span>
                 <span className="flex items-center gap-2">
                   <StatusPill status={job.status} />
@@ -94,7 +94,7 @@ export function HomePage() {
               <Link key={req.id} to={`/setup?instance=${req.instanceId}`} className="flex items-center justify-between gap-2 text-sm hover:bg-ink-800/40 rounded px-1 py-1">
                 <span className="truncate">
                   <span className="capitalize">{req.kind}</span>
-                  <span className="text-haze"> — {instanceName(req.instanceId)}</span>
+                  <span className="text-haze"> - {instanceName(req.instanceId)}</span>
                 </span>
                 <StatusPill status={req.status} />
               </Link>
@@ -128,7 +128,7 @@ export function HomePage() {
               <div key={sched.id} className="flex items-center justify-between gap-2 text-sm">
                 <span>
                   {sched.kind === "health_check" ? "Health check" : "Scheduled backup"}{" "}
-                  <span className="text-haze">— {instanceName(sched.instanceId)}</span>
+                  <span className="text-haze">- {instanceName(sched.instanceId)}</span>
                 </span>
                 <span className="text-xs text-faint">in {Math.max(1, Math.round((sched.nextRunAt - Date.now()) / 60000))} min</span>
               </div>

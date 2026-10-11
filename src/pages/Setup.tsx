@@ -35,9 +35,9 @@ export function SetupPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Setup</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-white">Setup</h1>
           <p className="mt-1 text-sm text-haze">
-            Configure tournaments and import data using Tabbycat's own importer — validated before anything is applied.
+            Configure tournaments and import data. Tabbycat does the actual work; we just validate everything first so nothing breaks.
           </p>
         </div>
         {list.length > 0 && (
@@ -60,8 +60,8 @@ export function SetupPage() {
       {instances.loading && <Spinner label="Loading instances…" />}
       {list.length === 0 && !instances.loading && (
         <EmptyState
-          title="No instance available for setup"
-          body="Deploy a Tabbycat instance from the Hosting page first, then return here to configure it or import tournament data."
+          title="No tournament ready for setup"
+          body="Create a tournament first from the Hosting page. Then come back here to configure it or import data."
         />
       )}
 
@@ -78,7 +78,7 @@ export function SetupPage() {
                 key={t.id}
                 onClick={() => setTab(t.id)}
                 className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
-                  tab === t.id ? "bg-ink-750 text-mist" : "text-haze hover:text-mist"
+                  tab === t.id ? "bg-keystone-500/20 text-white" : "text-haze hover:text-mist"
                 }`}
               >
                 <t.icon className="h-4 w-4" />
@@ -299,8 +299,8 @@ function ConfigurePanel({ instance }: { instance: InstanceDto }) {
             ))}
             {changes.length === 0 && (
               <p className="text-xs text-haze">
-                Load the current settings to browse known preferences, or add a key/value pair directly. Keys must exist on the
-                instance — they are validated before anything is applied.
+                Load current settings to see what is available, or add your own key and value. The system checks that keys exist
+                before applying anything, so you cannot break things by accident.
               </p>
             )}
           </div>
@@ -479,13 +479,9 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
         <div className="space-y-4">
           <ErrorBanner message={error} />
           <p className="text-sm text-haze">
-            Upload Tabbycat “anorak” CSV files, named after their content:{" "}
-            <span className="mono text-xs">
-              institutions.csv, teams.csv, speakers.csv, adjudicators.csv, venues.csv, rounds.csv, motions.csv, break_categories.csv
-            </span>
-            . Files are validated for required columns and cross-file references (institution codes, team names, round names) before
-            the import is applied with Tabbycat's own importer. Existing data is preserved — the import skips duplicates, so it is
-            safe to re-run.
+            Upload Tabbycat CSV files. Name each file after what it contains: institutions.csv, teams.csv, speakers.csv, and so on.
+            We check the files first for missing columns and broken references. Tabbycat does the actual import. Existing data stays
+            safe because duplicates are skipped, so you can run this as many times as you need.
           </p>
           <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-line-strong bg-ink-900/40 px-4 py-6 text-sm text-haze hover:border-keystone-500/50 hover:text-mist">
             <Upload className="h-4 w-4" />
@@ -526,12 +522,12 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
               <div className="mb-1 flex items-center gap-2">
                 {report.ok ? (
                   <span className="inline-flex items-center gap-1.5 text-moss-500">
-                    <CheckCircle2 className="h-4 w-4" /> Validation passed — {report.files.length} file(s),{" "}
-                    {report.files.reduce((a, f) => a + f.rows, 0)} row(s)
+                    <CheckCircle2 className="h-4 w-4" /> All good — {report.files.length} file(s), {" "}
+                    {report.files.reduce((a, f) => a + f.rows, 0)} row(s) ready to import
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-rose-500">
-                    <XCircle className="h-4 w-4" /> Fix these errors before applying
+                    <XCircle className="h-4 w-4" /> Fix the errors below before continuing
                   </span>
                 )}
               </div>

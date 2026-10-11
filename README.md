@@ -73,6 +73,83 @@ for phase in deploys "backs up" destroys; do
 done
 ```
 
+## Deploying on Render or another hosting platform
+
+Lintel needs a few things from the host: a PostgreSQL server it can reach, a
+Linux machine with enough room for Tabbycat code, data trees, and backups,
+and the system tools Tabbycat relies on (git, tar, a working Python toolchain
+for the Tabbycat side of things). The app side itself is just a Bun service
+that starts an HTTP server on the port it is given.
+
+### What the host needs to provide
+
+- A PostgreSQL 13+ database (or a cluster it can talk to) with enough capacity
+  for one database per tournament, plus the connection details.
+- A Linux runtime you can install the usual system tools into: git, tar,
+  python3 / uv for Tabbycat, and the PostgreSQL client tools.
+- A persistent disk or volume mounted into the service so the data directory
+  survives restarts. Lintel will not work properly on a purely ephemeral disk.
+- The port the service is told to listen on (Render sets `PORT` for you).
+
+### Environment variables you need
+
+See `docs/environment.md` for every variable. The ones you almost always have
+to set on the hosting dashboard are:
+
+- `LINTEL_PG_URL` or the `LINTEL_PG_ADMIN_*` set — how Lintel reaches
+  PostgreSQL.
+- `LINTEL_DATA_DIR` — where code, data, and backups live. Point this at your
+  persistent volume.
+- `LINTEL_SECRET` — a long random string. This is used to derive keys for
+  encrypted instance credentials. Pick a new one for each deployment; do not
+  reuse it across environments.
+- `LINTEL_BASE_URL` — the public URL of your deploy, used for CSRF and proxy
+  URL construction.
+
+If you are running Lintel behind a proxy or on a non-root path, also set
+`LINTEL_TRUSTED_PROXIES` and `LINTEL_BASE_URL` to match the real external
+address.
+
+### Build and start
+
+Lintel ships a Bun app. A typical hosting setup looks like this:
+
+- Install command: `bun install`
+- Build command: `bun run build` (produces the static web bundle)
+- Start command: `bun run start`
+
+If your host runs a Node.js-only build image and you need Tabbycat tooling
+available at runtime, keep the Tabbycat-side install on the host itself
+(outside the build step) and point `LINTEL_DATA_DIR` at a persistent volume
+where the Tabbycat code and venvs live.
+
+### First boot
+
+Once the service is running:
+
+```bash
+bun run create-admin -- you@yourdomain.com "a-strong-password"
+```
+
+Open the site, sign in with that account, and the first account becomes the
+platform administrator. After that you create tournaments from the Hosting
+page.
+
+### Backups on a hosted machine
+
+If you want backups to survive host restarts, make sure `LINTEL_DATA_DIR`
+(literally the directory Lintel uses for code, data, media, and backup
+archives) is on a persistent volume. The backup and restore jobs write there,
+and a non-persistent disk will lose them on restart.
+
+### PostgreSQL access on hosted platforms
+
+If the host runs PostgreSQL on the same box and you can run commands as the
+PostgreSQL system user, passwordless `sudo -u postgres psql` is the easiest
+path. If not, set `LINTEL_PG_ADMIN_USER`, `LINTEL_PG_ADMIN_PASSWORD`, and
+the host/port/database details so Lintel can provision instance databases
+itself.
+
 ## Security notes
 
 - Instance admin passwords are generated per deploy, encrypted at rest with a

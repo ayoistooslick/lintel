@@ -20,27 +20,108 @@ export function HomePage() {
   const active = list.filter((i) => i.status === "running");
   const instanceName = (id: string | null) => list.find((i) => i.id === id)?.name ?? (id ? "deleted instance" : "platform");
 
+  if (!user) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">
+            Welcome back, friend
+          </h1>
+          <p className="mt-1 text-sm text-haze">
+            If you are not signed in yet, no worries — the sign-in page is just ahead.
+          </p>
+        </div>
+
+        <Card className="border-2 border-purple-500/20">
+          <div className="text-left">
+            <h2 className="text-lg font-semibold text-white">Tabbycat happens. Lintel handles the messy bits.</h2>
+            <p className="mt-4 text-sm leading-relaxed text-haze">
+              Free tournament hosting for Tabbycat. Spin up a real Tabbycat server in a click, toss in your teams and motions from a
+              CSV, keep an eye on how things are going, back stuff up safely, and update Tabbycat without having a heart attack. One
+              account, one place for everything.
+            </p>
+            <div className="mt-6 flex flex-wrap gap-3">
+              <Link
+                to="/auth?returnTo=/hosting"
+                className="inline-flex items-center gap-2 rounded-md border border-purple-600/40 bg-purple-500 px-4 py-2 text-sm font-medium text-white hover:bg-purple-400"
+              >
+                Get a tournament going
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+              <Link
+                to="/setup"
+                className="inline-flex items-center gap-2 rounded-md border border-line-strong bg-ink-850 px-4 py-2 text-sm text-haze hover:bg-ink-800 hover:text-mist"
+              >
+                See what setup looks like first
+              </Link>
+            </div>
+
+            <div className="mt-8 grid gap-3 text-sm text-haze">
+              <div className="flex items-start gap-3">
+                <span className="mt-2 h-1 w-4 shrink-0 bg-purple-400" />
+                Real Tabbycat servers, one per tournament, locked to their own process and database.
+              </div>
+              <div className="flex items-start gap-3">
+                <span className="mt-2 h-1 w-4 shrink-0 bg-purple-400" />
+                Upload a CSV, get it checked first, then let Tabbycat import it for real.
+              </div>
+              <div className="flex items-start gap-3">
+                <span className="mt-2 h-1 w-4 shrink-0 bg-purple-400" />
+                Backups that are actually test-restored, and updates that roll back if something breaks.
+              </div>
+            </div>
+          </div>
+        </Card>
+
+        <div className="grid gap-4 lg:grid-cols-3">
+          <Card>
+            <h3 className="text-sm font-semibold text-white">Poke at a CSV before it touches a tournament</h3>
+            <p className="mt-1 text-xs leading-relaxed text-haze">
+              Upload your Tabbycat CSV and Lintel tells you what is wrong with it before anything gets imported. No surprises in your
+              tournament database.
+            </p>
+          </Card>
+          <Card>
+            <h3 className="text-sm font-semibold text-white">Back up with a safety net, roll back with a plan B</h3>
+            <p className="mt-1 text-xs leading-relaxed text-haze">
+              Every backup gets checked by restoring it into a scratch database and comparing the row counts. Restores keep a copy of
+              the current stuff, and if the restored tournament does not come back healthy, it puts things back on its own.
+            </p>
+          </Card>
+          <Card>
+            <h3 className="text-sm font-semibold text-white">Update Tabbycat without losing your mind</h3>
+            <p className="mt-1 text-xs leading-relaxed text-haze">
+              Updates grab a tested backup first, then freshen up the Tabbycat code and static files, and check health before calling
+              it done. If the tournament does not wake up healthy, the whole thing rolls back — code, database, and static files.
+            </p>
+          </Card>
+        </div>
+
+        <div className="mt-8 rounded-2xl border border-line text-center text-sm text-haze">
+          <div className="mx-auto h-6 w-6 text-faint" />
+          <div className="mt-3 text-[11px] tracking-widest uppercase text-faint">Built for Tabbycat</div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight">
-          Welcome back, {user?.name?.split(" ")[0] ?? "organizer"}
+        <h1 className="text-xl font-semibold tracking-tight text-white">
+          Welcome back, {user?.name?.split(" ")[0] ?? "friend"}
         </h1>
         <p className="mt-1 text-sm text-haze">
-          {user?.email} · {user?.role === "admin" ? "platform administrator" : "organizer"}
+          {user?.email} · {user?.role === "admin" ? "you are the boss" : "organizer"}
         </p>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <Card title="Active tournaments" actions={<Link className="text-xs text-keystone-300 hover:text-keystone-500" to="/hosting">Manage hosting</Link>}>
+        <Card title="Active tournaments" actions={<Link className="text-xs text-purple-300 hover:text-purple-200" to="/hosting">Manage hosting</Link>}>
           {instances.loading && <Spinner label="Loading instances…" />}
           {!instances.loading && list.length === 0 && (
             <div className="text-sm text-haze">
-              No instances yet.{" "}
-              <Link className="text-keystone-300 hover:underline" to="/hosting">
-                Deploy your first Tabbycat tournament
-              </Link>
-              .
+              No tournaments yet. Create your first one to get started.
             </div>
           )}
           <div className="space-y-2">
@@ -51,7 +132,7 @@ export function HomePage() {
                 className="flex items-center justify-between gap-3 rounded-md border border-line bg-ink-900/60 px-3 py-2.5 hover:border-line-strong"
               >
                 <div>
-                  <div className="text-sm font-medium">{instance.name}</div>
+                  <div className="text-sm font-medium text-white">{instance.name}</div>
                   <div className="mono text-xs text-haze">/t/{instance.slug}/</div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -82,7 +163,7 @@ export function HomePage() {
               </div>
             ))}
             {activity.data && activity.data.jobs.length === 0 && (
-              <div className="text-sm text-haze">No recent operations. Your deployments, setup jobs and backups appear here.</div>
+              <div className="text-sm text-haze">Nothing happening yet. Deployments, setup jobs and backups show up here.</div>
             )}
           </div>
         </Card>
@@ -100,7 +181,7 @@ export function HomePage() {
               </Link>
             ))}
             {activity.data && activity.data.setupRequests.length === 0 && (
-              <div className="text-sm text-haze">No setup requests yet. Configure tournaments or import CSV data from the Setup page.</div>
+              <div className="text-sm text-haze">No setup jobs yet. Go to the Setup page to configure tournaments or import data.</div>
             )}
           </div>
         </Card>
@@ -111,18 +192,18 @@ export function HomePage() {
           <div className="space-y-3">
             {list.slice(0, 4).map((instance) => (
               <div key={instance.id} className="flex items-center justify-between gap-3 text-sm">
-                <span className="truncate">{instance.name}</span>
+                <span className="truncate text-white">{instance.name}</span>
                 <span className="flex items-center gap-2">
                   <StatusPill status={instance.healthStatus} label={instance.healthStatus} />
                   <span className="text-xs text-faint">{instance.healthCheckedAt ? timeAgo(instance.healthCheckedAt) : "never checked"}</span>
                 </span>
               </div>
             ))}
-            {list.length === 0 && <div className="text-sm text-haze">Health checks appear once you host an instance.</div>}
+            {list.length === 0 && <div className="text-sm text-haze">Health checks show up once you host a tournament.</div>}
           </div>
         </Card>
 
-        <Card title="Upcoming maintenance" actions={<Link className="text-xs text-keystone-300 hover:text-keystone-500" to="/maintenance">Open maintenance</Link>}>
+        <Card title="Upcoming maintenance" actions={<Link className="text-xs text-purple-300 hover:text-purple-200" to="/maintenance">Open maintenance</Link>}>
           <div className="space-y-1.5">
             {(activity.data?.upcomingMaintenance ?? []).slice(0, 5).map((sched) => (
               <div key={sched.id} className="flex items-center justify-between gap-2 text-sm">
@@ -134,16 +215,16 @@ export function HomePage() {
               </div>
             ))}
             {activity.data && activity.data.upcomingMaintenance.length === 0 && (
-              <div className="text-sm text-haze">No scheduled maintenance yet.</div>
+              <div className="text-sm text-haze">No maintenance scheduled yet.</div>
             )}
           </div>
           {(activity.data?.maintenanceTasks ?? []).length > 0 && (
             <div className="mt-4 border-t border-line pt-3">
-              <div className="label-caps mb-2">Recent maintenance</div>
+              <div className="label-caps mb-2 text-haze">Recent maintenance</div>
               <div className="space-y-1.5">
                 {activity.data!.maintenanceTasks.slice(0, 4).map((task) => (
                   <div key={task.id} className="flex items-center justify-between gap-2 text-sm">
-                    <span className="truncate">{task.summary || task.kind}</span>
+                    <span className="truncate text-mist">{task.summary || task.kind}</span>
                     <StatusPill status={task.status} />
                   </div>
                 ))}
@@ -154,9 +235,9 @@ export function HomePage() {
 
         <Card title="Quick actions">
           <div className="grid gap-2">
-            <QuickAction to="/hosting" icon={Boxes} title="Deploy a tournament" body="Create a new hosted Tabbycat instance." />
-            <QuickAction to="/setup" icon={Hammer} title="Run a setup job" body="Configure settings or import CSV data." />
-            <QuickAction to="/maintenance" icon={LifeBuoy} title="Back up & check health" body="Create verified backups, run checks, apply updates." />
+            <QuickAction to="/hosting" icon={Boxes} title="Create a tournament" body="Spin up a new hosted Tabbycat instance." />
+            <QuickAction to="/setup" icon={Hammer} title="Do setup tasks" body="Change settings or import CSV data." />
+            <QuickAction to="/maintenance" icon={LifeBuoy} title="Backups and health" body="Make backups, check health, apply updates." />
           </div>
         </Card>
       </div>
@@ -168,10 +249,10 @@ export function HomePage() {
 
 function QuickAction({ to, icon: Icon, title, body }: { to: string; icon: typeof Boxes; title: string; body: string }) {
   return (
-    <Link to={to} className="group flex items-start gap-3 rounded-md border border-line bg-ink-900/60 px-3 py-2.5 hover:border-keystone-500/40">
-      <Icon className="mt-0.5 h-4 w-4 text-keystone-500" />
+    <Link to={to} className="group flex items-start gap-3 rounded-md border border-line bg-ink-900/60 px-3 py-2.5 hover:border-purple-500/40">
+      <Icon className="mt-0.5 h-4 w-4 text-purple-400" />
       <div>
-        <div className="text-sm font-medium group-hover:text-keystone-300">{title}</div>
+        <div className="text-sm font-medium group-hover:text-purple-300">{title}</div>
         <div className="text-xs text-haze">{body}</div>
       </div>
     </Link>

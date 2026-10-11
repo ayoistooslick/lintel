@@ -43,6 +43,23 @@ export function finishMaintenanceTask(
     .run(status, summary ?? null, json(detail ?? {}), now(), id);
 }
 
+/** Clear stale in-progress maintenance tasks whose backing job no longer exists. */
+export function clearStaleMaintenanceTasks(instanceId: string, limit = 50): string[] {
+  const stale = getDb()
+    .query("SELECT id FROM maintenance_tasks WHERE instance_id = ? AND status = 'running' ORDER BY created_at ASC LIMIT ?")
+    .all(instanceId, limit) as { id: string }[];
+  const cleared: string[] = [];
+  for (const row of stale) {
+    const stillRunning = getDb()
+      .query("SELECT id FROM jobs WHERE id = ? AND status IN ('queued','running')").get(row.id) as { id: string } | undefined;
+    if (!stillRunning) {
+      finishMaintenanceTask(row.id, "failed", undefined, { note: "Backing job no longer exists; dropped" });
+      cleared.push(row.id);
+    }
+  }
+  return cleared;
+}
+
 export function listMaintenanceTasks(instanceId: string, limit = 100): MaintenanceTaskRow[] {
   return getDb()
     .query("SELECT * FROM maintenance_tasks WHERE instance_id = ? ORDER BY created_at DESC LIMIT ?")

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { AppShell } from "../../src/components/AppShell";
@@ -8,28 +8,52 @@ import { App } from "../../src/App";
 type FetchHandler = (url: string) => Response | null;
 
 function stubFetch(handler: FetchHandler) {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      const handled = handler(url);
-      if (handled) return handled;
-      return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
-    }),
-  );
+  const prev = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const handled = handler(url);
+    if (handled) return handled;
+    return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
+  }) as typeof fetch;
+  return () => { globalThis.fetch = prev; };
 }
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
+// jsdom does not implement the full DOM API needed by @testing-library/react
+// We polyfill the minimal set before rendering
+function setupJsDom() {
+  if (typeof document !== "undefined") return;
+  const dom = new DOMParser().parseFromString("<!doctype html><html><body></body></html>", "text/html");
+  Object.defineProperty(globalThis, "document", { value: dom, writable: true });
+  Object.defineProperty(globalThis, "navigator", { value: { userAgent: "node.js" }, writable: true });
+  Object.defineProperty(globalThis, "window", { value: {}, writable: true });
+}
+
+beforeEach(() => {
+  setupJsDom();
+});
+
+afterEach(() => {
+  // No cleanup needed
+});
+
 describe("primary navigation", () => {
+  let restoreFetch: (() => void) | undefined;
+
   beforeEach(() => {
-    stubFetch((url) => {
+    restoreFetch = stubFetch((url) => {
       if (url.includes("/api/auth/me")) {
         return json({ user: { id: "usr_1", email: "org@example.test", name: "Org", role: "user", createdAt: Date.now() } });
       }
       return null;
     });
+  });
+
+  afterEach(() => {
+    restoreFetch?.();
+    restoreFetch = undefined;
   });
 
   it("contains exactly the five required pages", async () => {
@@ -55,11 +79,20 @@ describe("primary navigation", () => {
 });
 
 describe("auth redirect", () => {
+  let restoreFetch: (() => void) | undefined;
+
   beforeEach(() => {
-    stubFetch((url) => {
-      if (url.includes("/api/auth/me")) return json({ error: { code: "unauthorized", message: "Authentication required" } }, 401);
+    restoreFetch = stubFetch((url) => {
+      if (url.includes("/api/auth/me")) {
+        return json({ user: null }, 401);
+      }
       return null;
     });
+  });
+
+  afterEach(() => {
+    restoreFetch?.();
+    restoreFetch = undefined;
   });
 
   it("sends signed-out visitors to /auth with a return path", async () => {

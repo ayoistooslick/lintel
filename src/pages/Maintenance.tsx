@@ -61,8 +61,8 @@ export function MaintenancePage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Maintenance</h1>
-          <p className="mt-1 text-sm text-haze">Health checks, verified backups, tested restores and version-aware updates.</p>
+          <h1 className="text-xl font-semibold tracking-tight text-white">Look after your tournaments</h1>
+          <p className="mt-1 text-sm text-haze">Health checks, backups you can trust, restores that work, and updates that roll back if something goes wrong.</p>
         </div>
         {list.length > 0 && (
           <div className="w-64">
@@ -79,8 +79,8 @@ export function MaintenancePage() {
 
       {list.length === 0 && (
         <EmptyState
-          title="Nothing to maintain yet"
-          body="Host a Tabbycat instance first. Health checks and daily backups are scheduled automatically for every instance."
+          title="Nothing here yet"
+          body="Host a tournament first. Health checks and daily backups happen automatically for every tournament you create."
         />
       )}
 
@@ -99,43 +99,40 @@ export function MaintenancePage() {
             />
           )}
 
-          <div className="grid gap-4 lg:grid-cols-3">
-            <Card
+          <div className="grid gap-4 lg:grid-cols-3">              <Card
               title="Health"
               actions={
                 <Button size="sm" variant="secondary" onClick={() => runJob(`/api/instances/${instance.id}/health-check`)} disabled={busy}>
                   <Activity className="h-3.5 w-3.5" />
-                  Run check
+                  Check now
                 </Button>
               }
             >
               <div className="space-y-2 text-sm">
                 <div className="flex items-center justify-between">
-                  <span className="text-haze">Status</span>
+                  <span className="text-haze">Server status</span>
                   <StatusPill status={instance.healthStatus} label={instance.healthStatus} />
                 </div>
-                <div className="text-xs text-haze">{instance.healthMessage || "No message."}</div>
+                <div className="text-xs text-haze">{instance.healthMessage || "No details yet."}</div>
                 <div className="flex items-center justify-between text-xs text-haze">
                   <span>Last checked</span>
                   <span>{instance.healthCheckedAt ? timeAgo(instance.healthCheckedAt) : "never"}</span>
                 </div>
                 <div className="border-t border-line pt-2 text-xs text-haze">
-                  Scheduled health checks{" "}
+                  Automatic checks run {" "}
                   {schedules.data?.schedules.find((s) => s.kind === "health_check")?.enabled === false ? (
-                    <Badge tone="warning">disabled</Badge>
+                    <Badge tone="warning">paused</Badge>
                   ) : (
-                    <span>every {schedules.data?.schedules.find((s) => s.kind === "health_check")?.intervalMinutes ?? 5} min</span>
+                    <span>every {schedules.data?.schedules.find((s) => s.kind === "health_check")?.intervalMinutes ?? 5} minutes</span>
                   )}
                 </div>
               </div>
-            </Card>
-
-            <Card
+            </Card>              <Card
               title="Backups"
               actions={
                 <Button size="sm" onClick={() => runJob(`/api/instances/${instance.id}/backups`)} disabled={busy}>
                   <HardDriveDownload className="h-3.5 w-3.5" />
-                  Create backup
+                  Make backup
                 </Button>
               }
             >
@@ -147,7 +144,7 @@ export function MaintenancePage() {
                         <StatusPill status={backup.status} />
                         {backup.verified && (
                           <span className="inline-flex items-center gap-1 text-xs text-moss-500">
-                            <ShieldCheck className="h-3.5 w-3.5" /> verified
+                            <ShieldCheck className="h-3.5 w-3.5" /> tested and working
                           </span>
                         )}
                         <Badge tone="neutral">{backup.kind}</Badge>
@@ -156,7 +153,7 @@ export function MaintenancePage() {
                     </div>
                     <div className="mt-1 flex items-center justify-between text-xs text-haze">
                       <span>
-                        {formatBytes(backup.sizeBytes)} {backup.tabbycatVersion ? `· ${backup.tabbycatVersion}` : ""}
+                        {formatBytes(backup.sizeBytes)} {backup.tabbycatVersion ? `, ${backup.tabbycatVersion}` : ""}
                       </span>
                       <span className="flex gap-2">
                         <a
@@ -176,10 +173,10 @@ export function MaintenancePage() {
                               .catch((err) => setError(err instanceof ApiError ? err.message : "Verification failed"));
                           }}
                         >
-                          Verify
+                          Test it
                         </button>
                         <button className="text-keystone-300 hover:text-keystone-500" onClick={() => setRestoreTarget(backup)}>
-                          Restore
+                          Restore from this
                         </button>
                         <button className="text-rose-500 hover:text-rose-400" onClick={() => setDeleteTarget(backup)}>
                           Delete
@@ -188,7 +185,7 @@ export function MaintenancePage() {
                     </div>
                     {backup.verificationReport && (
                       <div className="mono mt-1 text-[10px] text-faint">
-                        integrity: {backup.verificationReport.integrityCheck} ·{" "}
+                        checked: {backup.verificationReport.integrityCheck} · {" "}
                         {Object.entries(backup.verificationReport.tables)
                           .map(([t, c]) => `${t}: ${c}`)
                           .join(", ")}
@@ -197,7 +194,7 @@ export function MaintenancePage() {
                   </div>
                 ))}
                 {backups.data && backups.data.backups.length === 0 && (
-                  <p className="text-sm text-haze">No backups yet. A daily backup is scheduled automatically.</p>
+                  <p className="text-sm text-haze">No backups yet. One is created automatically each day.</p>
                 )}
               </div>
             </Card>
@@ -205,7 +202,7 @@ export function MaintenancePage() {
             <Card title="Updates">
               <div className="space-y-3 text-sm">
                 <div className="flex items-center justify-between">
-                  <span className="text-haze">Current version</span>
+                  <span className="text-haze">You are running</span>
                   <span className="mono text-xs">{updates.data?.currentVersion ?? instance.tabbycatVersion}</span>
                 </div>
                 <div className="space-y-1.5">
@@ -213,16 +210,15 @@ export function MaintenancePage() {
                     <div key={v.tag} className="flex items-center justify-between rounded-md border border-line bg-ink-900/50 px-3 py-1.5 text-xs">
                       <span className="mono">{v.tag}</span>
                       {v.tag === instance.tabbycatVersion ? (
-                        <Badge tone="success">in use</Badge>
+                        <Badge tone="success">current</Badge>
                       ) : (
-                        <span className="text-haze">{v.cached ? "cached" : "will be prepared on update"}</span>
+                        <span className="text-haze">{v.cached ? "ready to use" : "will be prepared when you update"}</span>
                       )}
                     </div>
                   ))}
                 </div>
                 <p className="text-xs text-haze">
-                  Updates take a verified pre-update backup first, migrate the database, and roll back automatically if the
-                  instance does not become healthy.
+                  We back up your tournament first, then update it. If anything goes wrong the system rolls back automatically.
                 </p>
                 <Button
                   size="sm"
@@ -230,27 +226,27 @@ export function MaintenancePage() {
                   onClick={() => {
                     const target = updates.data?.versions.find((v) => v.tag !== instance.tabbycatVersion);
                     if (target) runJob(`/api/instances/${instance.id}/update`, { targetVersion: target.tag, confirm: instance.slug });
-                    else setError("No other Tabbycat version is configured");
+                    else setError("No other Tabbycat version is set up yet");
                   }}
                   disabled={busy || instance.status !== "running"}
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
-                  Update to the newest available
+                  Update to {updates.data?.versions.find((v) => v.tag !== instance.tabbycatVersion)?.tag ?? "latest"}
                 </Button>
               </div>
             </Card>
           </div>
 
-          <Card title="Scheduled maintenance">
+          <Card title="Automatic tasks">
             <div className="space-y-2">
               {(schedules.data?.schedules ?? []).map((schedule) => (
                 <div key={schedule.id} className="flex items-center justify-between rounded-md border border-line bg-ink-900/50 px-3 py-2 text-sm">
                   <span>
-                    {schedule.kind === "health_check" ? "Health check" : "Backup"}{" "}
-                    <span className="text-haze">every {schedule.intervalMinutes >= 1440 ? `${Math.round(schedule.intervalMinutes / 1440)} day(s)` : `${schedule.intervalMinutes} min`}</span>
+                    {schedule.kind === "health_check" ? "Health checks" : "Backups"}{" "}
+                    <span className="text-haze">run every {schedule.intervalMinutes >= 1440 ? `${Math.round(schedule.intervalMinutes / 1440)} day(s)` : `${schedule.intervalMinutes} minutes`}</span>
                   </span>
                   <span className="flex items-center gap-3 text-xs text-haze">
-                    <span>next {timeAgo(schedule.nextRunAt)}</span>
+                    <span>next in {timeAgo(schedule.nextRunAt)}</span>
                     <Button
                       size="sm"
                       variant="ghost"
@@ -258,24 +254,24 @@ export function MaintenancePage() {
                         api.patch(`/api/schedules/${schedule.id}`, { enabled: !schedule.enabled }).then(() => schedules.refresh());
                       }}
                     >
-                      {schedule.enabled ? "Pause" : "Resume"}
+                      {schedule.enabled ? "Turn off" : "Turn on"}
                     </Button>
                   </span>
                 </div>
               ))}
               {schedules.data && schedules.data.schedules.length === 0 && (
-                <p className="text-sm text-haze">No schedules for this instance.</p>
+                <p className="text-sm text-haze">No automatic tasks set up for this tournament.</p>
               )}
             </div>
           </Card>
 
-          <Card title="Maintenance history">
+          <Card title="What happened lately">
             <div className="space-y-1">
               {(tasks.data?.tasks ?? []).slice(0, 20).map((task) => (
                 <div key={task.id} className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm odd:bg-ink-900/40">
                   <span className="truncate">
                     {task.summary || task.kind}
-                    <span className="text-haze"> · {task.kind}</span>
+                    <span className="text-haze"> · {task.kind.replace("_", " ")}</span>
                   </span>
                   <span className="flex items-center gap-2">
                     <StatusPill status={task.status} />
@@ -284,23 +280,23 @@ export function MaintenancePage() {
                 </div>
               ))}
               {tasks.data && tasks.data.tasks.length === 0 && (
-                <p className="text-sm text-haze">Maintenance operations on this instance will appear here.</p>
+                <p className="text-sm text-haze">Nothing has happened yet. Things you do show up here.</p>
               )}
             </div>
           </Card>
 
           {restoreTarget && (
             <ConfirmDialog
-              title="Restore this backup?"
+              title="Restore from this backup?"
               danger
               busy={busy}
               phrase={instance.slug}
               phraseLabel={`Type "${instance.slug}" to confirm`}
-              confirmLabel="Restore backup"
+              confirmLabel="Restore now"
               body={
                 <>
-                  The instance will be stopped, its database and media replaced with the backup contents, then restarted. A safety
-                  copy of the current state is kept and reinstated automatically if the restore fails.
+                  We will stop the tournament, replace everything with the backup, then start it again. A safety copy is kept just
+                  in case, and put back automatically if something goes wrong.
                 </>
               }
               onCancel={() => setRestoreTarget(null)}
@@ -323,8 +319,8 @@ export function MaintenancePage() {
               title="Delete this backup?"
               danger
               busy={busy}
-              confirmLabel="Delete backup"
-              body="The backup archive is removed permanently. Keep at least one verified backup before major changes."
+              confirmLabel="Delete it"
+              body="This backup is gone for good. Keep at least one backup you have tested before making big changes."
               onCancel={() => setDeleteTarget(null)}
               onConfirm={() => {
                 setBusy(true);

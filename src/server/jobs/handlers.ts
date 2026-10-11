@@ -56,17 +56,49 @@ async function runManageStdin(
 async function fetchPreferences(instance: InstanceRow): Promise<Record<string, unknown>> {
   const paths = instancePaths(instance);
   const venvPython = path.join(venvDir(instance.tabbycat_version), "bin", "python");
-  const res = await runCommandOrThrow(venvPython, ["manage.py", "exportconfig", "--compact"], {
+  // exportconfig --compact outputs JSON but Django's Decimal type isn't JSON
+  // serializable. Use a Python wrapper that handles Decimal -> string conversion.
+  const pythonScript = `
+import json
+import sys
+from decimal import Decimal
+
+class DecimalEncoder(json.JSONEncoder):
+    def default(self, obj):
+        if isinstance(obj, Decimal):
+            return str(obj)
+        return super().default(obj)
+
+# Run exportconfig and capture output
+from django.core.management import call_command
+from io import StringIO
+
+old_stdout = sys.stdout
+sys.stdout = captured = StringIO()
+try:
+    call_command('exportconfig', '--compact')
+finally:
+    sys.stdout = old_stdout
+
+output = captured.getvalue()
+# exportconfig may print log lines; find the JSON object
+start = output.find('{')
+end = output.rfind('}')
+if start == -1 or end == -1:
+    print('{}')
+else:
+    json_str = output[start:end+1]
+    data = json.loads(json_str)
+    print(json.dumps(data, cls=DecimalEncoder))
+`;
+  const res = await runCommandOrThrow(venvPython, ["-c", pythonScript], {
     cwd: paths.djangoDir,
     timeoutMs: 120_000,
     env: manageEnv(instance),
   });
-  // exportconfig may print log lines before the JSON; extract the JSON object.
-  const stdout = res.stdout;
-  const start = stdout.indexOf("{");
-  const end = stdout.lastIndexOf("}");
-  if (start === -1 || end === -1) throw new Error("Could not read tournament preferences from the instance");
-  return JSON.parse(stdout.slice(start, end + 1)) as Record<string, unknown>;
+  const stdout = res.stdout.trim();
+  if (!stdout) throw new Error("Could not read tournament preferences from the instance");
+  return JSON.parse(stdout) as Record<string, unknown>;
 }
 
 function ensureSchedules(instanceId: string): void {
@@ -140,12 +172,12 @@ const restart: JobHandler = async ({ job, emit, heartbeat }) => {
 
 const healthCheck: JobHandler = async ({ job }) => {
   const instanceId = job.instance_id!;
-  const instance = getInstance(instanceId);
-  if (!instance) return { skipped: true };
-  if (!["running", "error"].includes(instance.status)) {
-    return { skipped: true, status: instance.status };
+  let instance = getInstance(instanceId);
+  if (!instance || !["running", "error"].includes(instance.status)) {
+    return { skipped: true, status: instance?.status ?? "unknown" };
   }
   const result = await healthCheckInstance(instanceId);
+  instance = getInstance(instanceId)!;
   if (!result.healthy || result.changed) {
     const task = startMaintenanceTask({
       instanceId,

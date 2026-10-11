@@ -10,7 +10,7 @@ export function Button({
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "ghost" | "danger"; size?: "sm" | "md" }) {
   const variants: Record<string, string> = {
     primary:
-      "bg-keystone-500 text-ink-950 hover:bg-keystone-300 disabled:bg-ink-600 disabled:text-haze border border-keystone-600/40",
+      "bg-purple-500 text-white hover:bg-purple-400 disabled:bg-ink-600 disabled:text-haze border border-purple-600/40",
     secondary: "bg-ink-750 text-mist hover:bg-ink-700 border border-line-strong disabled:opacity-50",
     ghost: "bg-transparent text-haze hover:text-mist hover:bg-ink-800 border border-transparent disabled:opacity-50",
     danger: "bg-rose-600/15 text-rose-500 hover:bg-rose-600/25 border border-rose-600/40 disabled:opacity-50",
@@ -40,7 +40,7 @@ export function Card({ title, actions, children, className = "" }: { title?: Rea
 
 const badgeTones: Record<string, string> = {
   neutral: "bg-ink-750 text-haze border-line-strong",
-  info: "bg-azure-500/10 text-azure-400 border-azure-500/30",
+  info: "bg-lavender-500/10 text-lavender-400 border-lavender-500/30",
   success: "bg-moss-500/10 text-moss-500 border-moss-500/30",
   warning: "bg-keystone-500/10 text-keystone-300 border-keystone-500/30",
   danger: "bg-rose-500/10 text-rose-500 border-rose-500/30",
@@ -114,7 +114,7 @@ export function SuccessBanner({ message }: { message: string | null | undefined 
 export function Spinner({ label }: { label?: string }) {
   return (
     <div className="flex items-center gap-2 text-sm text-haze">
-      <Loader2 className="h-4 w-4 animate-spin" />
+      <Loader2 className="h-4 w-4 animate-spin text-purple-400" />
       {label && <span>{label}</span>}
     </div>
   );
@@ -230,7 +230,7 @@ export function KeyValue({ k, v, mono }: { k: string; v: ReactNode; mono?: boole
 }
 
 export function timeAgo(ts: number | null | undefined): string {
-  if (!ts) return "—";
+  if (!ts) return "never";
   const diff = Date.now() - ts;
   const abs = Math.abs(diff);
   const fmt = new Intl.RelativeTimeFormat("en", { numeric: "auto" });

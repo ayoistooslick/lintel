@@ -107,7 +107,7 @@ export async function ensureVersionReady(version: string, emit: Emit): Promise<v
   const requirementsFile = path.join(config.cacheDir, `requirements-${version}.txt`);
   if (!existsSync(requirementsFile)) {
     emit("Exporting locked Python dependencies (Pipfile.lock)", { step: "dependencies" });
-    const exported = await runCommandOrThrow("uvx", ["--from", "pipenv", "pipenv", "requirements"], {
+    const exported = await runCommandOrThrow(config.uvxPath, ["--from", "pipenv", "pipenv", "requirements"], {
       cwd: checkout,
       timeoutMs: 180_000,
       env: GIT_ENV,

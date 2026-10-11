@@ -48,6 +48,8 @@ function resolveMasterSecret(): { secret: string; generated: boolean } {
 }
 
 const master = resolveMasterSecret();
+const uvPath = process.env.LINTEL_UV_PATH ?? "uv";
+const uvxPath = process.env.LINTEL_UVX_PATH ?? (process.env.LINTEL_UV_PATH ? path.join(path.dirname(uvPath), "uvx") : "uvx");
 
 export const config = {
   port: intEnv("PORT", intEnv("LINTEL_PORT", 3000)),
@@ -77,7 +79,8 @@ export const config = {
     .filter(Boolean),
   defaultTabbycatVersion: process.env.LINTEL_DEFAULT_TABBYCAT_VERSION ?? "",
   sessionTtlMs: intEnv("LINTEL_SESSION_TTL_DAYS", 30) * 24 * 60 * 60 * 1000,
-  uvPath: process.env.LINTEL_UV_PATH ?? "uv",
+  uvPath,
+  uvxPath,
   pythonVersion: process.env.LINTEL_PYTHON_VERSION ?? "3.11",
   nodeMaxWorkers: intEnv("LINTEL_TABBYCAT_WORKERS", 2),
   logLineLimit: intEnv("LINTEL_LOG_LINE_LIMIT", 2000),

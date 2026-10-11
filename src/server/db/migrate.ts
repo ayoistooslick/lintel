@@ -26,7 +26,7 @@ export function runMigrations(): MigrationResult {
       alreadyApplied.push(migration.version);
       continue;
     }
-    db.transaction(() => {
+    (db as { transaction: (callback: () => void) => () => void }).transaction(() => {
       db.exec(migration.sql);
       db.query("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
         migration.version,

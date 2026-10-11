@@ -1,10 +1,16 @@
 import { Database } from "bun:sqlite";
 import { config } from "../config";
+import { PostgresCompat } from "./postgresCompat";
 
-let db: Database | null = null;
+let db: Database | PostgresCompat | null = null;
 
-export function getDb(): Database {
+export function getDb(): Database | PostgresCompat {
   if (db) return db;
+  const metadataUrl = process.env.LINTEL_METADATA_DATABASE_URL;
+  if (metadataUrl) {
+    db = new PostgresCompat(metadataUrl);
+    return db;
+  }
   db = new Database(config.dbPath, { create: true });
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");

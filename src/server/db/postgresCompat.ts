@@ -19,6 +19,7 @@ function bind(sql: string, params: unknown[]): string {
 function postgresSql(sql: string): string {
   return sql
     .replace(/INTEGER PRIMARY KEY AUTOINCREMENT/gi, "BIGSERIAL PRIMARY KEY")
+    .replace(/\bINTEGER\b/gi, "BIGINT")
     .replace(/INSERT OR IGNORE INTO/gi, "INSERT INTO")
     .replace(/;\s*$/, "");
 }

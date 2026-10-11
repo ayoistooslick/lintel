@@ -67,7 +67,9 @@ export class PostgresCompat {
         FOR item IN
           SELECT table_name, column_name
           FROM information_schema.columns
-          WHERE table_schema = 'public' AND data_type = 'integer'
+          WHERE table_schema = 'public'
+            AND table_name IN (SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE')
+            AND data_type = 'integer'
         LOOP
           EXECUTE format('ALTER TABLE %I ALTER COLUMN %I TYPE BIGINT', item.table_name, item.column_name);
         END LOOP;

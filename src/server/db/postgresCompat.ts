@@ -20,6 +20,9 @@ function postgresSql(sql: string): string {
   return sql
     .replace(/INTEGER PRIMARY KEY AUTOINCREMENT/gi, "BIGSERIAL PRIMARY KEY")
     .replace(/\bINTEGER\b/gi, "BIGINT")
+    .replace(/CREATE TABLE(?! IF NOT EXISTS)/gi, "CREATE TABLE IF NOT EXISTS")
+    .replace(/CREATE INDEX(?! IF NOT EXISTS)/gi, "CREATE INDEX IF NOT EXISTS")
+    .replace(/ADD COLUMN(?! IF NOT EXISTS)/gi, "ADD COLUMN IF NOT EXISTS")
     .replace(/INSERT OR IGNORE INTO/gi, "INSERT INTO")
     .replace(/;\s*$/, "");
 }

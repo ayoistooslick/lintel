@@ -1,0 +1,37 @@
+import { Route, Routes } from "react-router-dom";
+import { AppShell } from "./components/AppShell";
+import { RequireAuth } from "./lib/auth";
+import { AuthPage } from "./pages/Auth";
+import { HomePage } from "./pages/Home";
+import { HostingPage } from "./pages/Hosting";
+import { InstanceDetailPage } from "./pages/InstanceDetail";
+import { SetupPage } from "./pages/Setup";
+import { MaintenancePage } from "./pages/Maintenance";
+import { DepositPage } from "./pages/Deposit";
+import { AccountPage } from "./pages/Account";
+import { AdminPage } from "./pages/Admin";
+
+export function App() {
+  return (
+    <Routes>
+      <Route path="/auth" element={<AuthPage />} />
+      <Route
+        element={
+          <RequireAuth>
+            <AppShell />
+          </RequireAuth>
+        }
+      >
+        <Route path="/" element={<HomePage />} />
+        <Route path="/hosting" element={<HostingPage />} />
+        <Route path="/hosting/:id" element={<InstanceDetailPage />} />
+        <Route path="/setup" element={<SetupPage />} />
+        <Route path="/maintenance" element={<MaintenancePage />} />
+        <Route path="/deposit" element={<DepositPage />} />
+        <Route path="/account" element={<AccountPage />} />
+        <Route path="/admin" element={<AdminPage />} />
+      </Route>
+      <Route path="*" element={<HomePage />} />
+    </Routes>
+  );
+}

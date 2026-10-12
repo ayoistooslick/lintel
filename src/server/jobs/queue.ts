@@ -47,6 +47,10 @@ export interface EnqueueOptions {
 export function enqueueJob(opts: EnqueueOptions): JobRow {
   const id = newId("job");
   const ts = now();
+  const payload = json(opts.payload ?? {});
+  const priority = opts.priority ?? 100;
+  const maxAttempts = Math.max(1, opts.maxAttempts ?? 1);
+  const runAt = opts.runAt ?? ts;
   getDb()
     .query(
       `INSERT INTO jobs (id, type, owner_id, instance_id, status, priority, attempts, max_attempts,
@@ -58,16 +62,33 @@ export function enqueueJob(opts: EnqueueOptions): JobRow {
       opts.type,
       opts.ownerId ?? null,
       opts.instanceId ?? null,
-      opts.priority ?? 100,
-      Math.max(1, opts.maxAttempts ?? 1),
-      opts.runAt ?? ts,
-      json(opts.payload ?? {}),
+      priority,
+      maxAttempts,
+      runAt,
+      payload,
       ts,
       ts,
     );
-  const job = getJob(id);
-  if (!job) throw new Error(`Job ${id} was not persisted after enqueueing`);
-  return job;
+  return {
+    id,
+    type: opts.type,
+    owner_id: opts.ownerId ?? null,
+    instance_id: opts.instanceId ?? null,
+    status: "queued",
+    priority,
+    attempts: 0,
+    max_attempts: maxAttempts,
+    run_at: runAt,
+    started_at: null,
+    finished_at: null,
+    heartbeat_at: null,
+    locked_by: null,
+    error: null,
+    payload,
+    result: null,
+    created_at: ts,
+    updated_at: ts,
+  };
 }
 
 export function getJob(id: string): JobRow | null {

@@ -83,10 +83,11 @@ export class PostgresCompat {
       all(...params: unknown[]): Row[] {
         const statement = postgresSql(bind(sql, params)).trim();
         const wrapped = /^(UPDATE|INSERT|DELETE)\b/i.test(statement) && /\bRETURNING\b/i.test(statement)
-          ? `WITH result AS (${statement}) SELECT COALESCE(json_agg(result), '[]'::json) FROM result`
-          : `SELECT COALESCE(json_agg(result), '[]'::json) FROM (${statement}) AS result`;
+          ? `WITH result AS (${statement}) SELECT COALESCE(json_agg(to_jsonb(result)), '[]'::json) FROM result`
+          : `SELECT COALESCE(json_agg(to_jsonb(result)), '[]'::json) FROM (${statement}) AS result`;
         const output = self.execute(wrapped);
-        return output ? (JSON.parse(output) as Row[]) : [];
+        const parsed = output ? (JSON.parse(output) as Array<Row | null>) : [];
+        return parsed.filter((row): row is Row => row !== null);
       },
       get(...params: unknown[]): Row | undefined {
         return this.all(...params)[0];

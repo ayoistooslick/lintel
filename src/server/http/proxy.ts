@@ -64,9 +64,19 @@ function stripPrefix(p: string, prefix: string): string {
 
 function notFoundResponse(message: string): Response {
   return new Response(
-    `<!doctype html><html><body style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h1 style="font-size:20px">${message}</h1></div></body></html>`,
+    `<!doctype html><html><body style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h1 style="font-size:20px">${escapeHtml(message)}</h1></div></body></html>`,
     { status: 404, headers: { "Content-Type": "text/html; charset=utf-8" } },
   );
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[char]!);
 }
 
 function serveMedia(instance: InstanceRow, relative: string): Response {
@@ -186,7 +196,7 @@ export function proxyToInstance(req: Request, instance: InstanceRow, upstreamPat
       log.warn("proxy error", { instance: instance.slug, message: err.message });
       resolve(
         new Response(
-          `<!doctype html><html><body style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h1 style="font-size:20px">The tournament server is not responding</h1><p style="opacity:.7">${err.message}</p></div></body></html>`,
+          `<!doctype html><html><body style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h1 style="font-size:20px">The tournament server is not responding</h1><p style="opacity:.7">${escapeHtml(err.message)}</p></div></body></html>`,
           { status: 502, headers: { "Content-Type": "text/html; charset=utf-8" } },
         ),
       );

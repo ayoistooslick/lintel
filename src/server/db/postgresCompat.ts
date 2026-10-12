@@ -94,7 +94,7 @@ export class PostgresCompat {
       },
       run(...params: unknown[]): QueryResult {
         const output = self.execute(postgresSql(bind(sql, params)));
-        const match = output.match(/(?:INSERT|UPDATE|DELETE|MERGE)\s+\d+\s+(\d+)/i);
+        const match = output.match(/(?:INSERT|UPDATE|DELETE|MERGE)\s+(?:\S+\s+)?(\d+)\s*$/i);
         return { changes: match ? Number(match[1]) : 0 };
       },
     };

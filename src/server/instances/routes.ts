@@ -80,14 +80,21 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       rounds: body.rounds,
       dir: path.join(config.instancesDir, slug),
     });
-    const job = enqueueJob({
-      type: "instance.deploy",
-      ownerId: user.id,
-      instanceId: instance.id,
-      payload: { instanceId: instance.id },
-      priority: 50,
-    });
-    updateInstance(instance.id, { deploy_job_id: job.id, status: "deploying" });
+    let job;
+    try {
+      job = enqueueJob({
+        type: "instance.deploy",
+        ownerId: user.id,
+        instanceId: instance.id,
+        payload: { instanceId: instance.id },
+        priority: 50,
+      });
+      updateInstance(instance.id, { deploy_job_id: job.id, status: "deploying" });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      updateInstance(instance.id, { status: "failed", last_error: `Could not start deployment: ${message}` });
+      throw err;
+    }
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,

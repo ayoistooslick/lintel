@@ -18,7 +18,7 @@ export function JobProgress({
   const logRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (job && (job.status === "succeeded" || job.status === "failed") && doneRef.current !== job.id) {
+    if (job && ["succeeded", "failed", "canceled"].includes(job.status) && doneRef.current !== job.id) {
       doneRef.current = job.id;
       onDone?.(job);
     }

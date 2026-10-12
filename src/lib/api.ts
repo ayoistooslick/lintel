@@ -99,7 +99,7 @@ export function useApi<T>(path: string | null, opts: { pollMs?: number } = {}): 
       } finally {
         if (alive.current) setLoading(false);
       }
-      if (opts.pollMs) {
+      if (alive.current && opts.pollMs) {
         timer = setTimeout(load, opts.pollMs);
       }
     };

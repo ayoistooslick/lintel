@@ -65,7 +65,9 @@ export function enqueueJob(opts: EnqueueOptions): JobRow {
       ts,
       ts,
     );
-  return getJob(id)!;
+  const job = getJob(id);
+  if (!job) throw new Error(`Job ${id} was not persisted after enqueueing`);
+  return job;
 }
 
 export function getJob(id: string): JobRow | null {

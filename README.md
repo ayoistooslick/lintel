@@ -9,7 +9,7 @@ The product has five primary pages: Home, Hosting, Setup, Maintenance, and Depos
 - **Frontend:** React, TypeScript, Vite, Lucide icons, responsive light and dark themes.
 - **Backend:** Node.js, Express, SQLite, cookie sessions, bcrypt password hashing, rate limiting, input validation, background deployment and setup work.
 - **Persistence:** SQLite stores users, sessions, instances, jobs, setup requests, backups, health records, and audit events. The database uses WAL mode.
-- **Provisioning:** The deployment worker checks for Docker, pulls the configured Tabbycat image, starts an isolated container, records the real result, and runs a health inspection. It never reports success when Docker is missing.
+- **Provisioning:** The deployment worker calls Render's service and Postgres APIs to create an isolated Tabbycat service, waits for its public HTTP health check, records the real result, and cleans up the control-plane state on failure. It does not assume a Docker daemon exists inside the Lintel web service.
 - **Backups:** A real deployment can export Tabbycat data with `manage.py dumpdata`, package it with a manifest, and record a SHA-256 checksum.
 
 Tabbycat is an AGPL-3.0 project. Read its license before modifying or distributing a deployed copy.
@@ -38,9 +38,10 @@ See `.env.example`:
 - `PORT` controls the API port.
 - `SESSION_SECRET` is reserved for a future signed-session adapter. Current sessions are opaque random database tokens.
 - `DATABASE_PATH` selects the SQLite database location.
-- `TABBYCAT_IMAGE` selects the Docker image. The default is `tabbycat/tabbycat:latest`.
-- `DOCKER_BIN` selects the Docker executable.
-- `TABBYCAT_BASE_DOMAIN` is reserved for a reverse-proxy or provider integration that can assign public URLs.
+- `RENDER_API_KEY` is a Render API key with permission to create services and Postgres databases.
+- `RENDER_OWNER_ID` is the Render workspace ID that owns the new resources.
+- `RENDER_REGION`, `RENDER_SERVICE_PLAN`, `RENDER_POSTGRES_PLAN`, and `RENDER_POSTGRES_VERSION` select the managed resources.
+- `RENDER_TABBYCAT_REPO` and `RENDER_TABBYCAT_BRANCH` select the official Tabbycat source.
 
 Keep `.env` out of Git. Never put infrastructure credentials in the client bundle.
 
@@ -48,7 +49,7 @@ Keep `.env` out of Git. Never put infrastructure credentials in the client bundl
 
 Creating a tournament validates the name and unique identifier, writes the instance and job before starting work, and returns immediately. The worker then moves through queued, running, completed, failed, or blocked states. If Docker is unavailable, the instance is marked `blocked` with the exact prerequisite. If a container starts and a later step fails, cleanup is attempted and the job is marked failed.
 
-The local Docker command starts the configured Tabbycat image with an ephemeral host port. For public deployment, configure a provider or reverse proxy that supplies persistent storage, a PostgreSQL service as required by the chosen Tabbycat release, TLS, a stable domain, and a resource isolation policy. This repository does not pretend that a local Docker process is a public hosted service.
+For Render deployment, configure a Render API key and workspace ID on the Lintel service. Each hosted tournament creates a managed Render Postgres database and a managed Render web service from the official Tabbycat repository. The worker waits for the resulting service URL to respond before marking the tournament running. Without these two Render variables, the UI reports the exact missing prerequisite instead of trying to invoke Docker inside the web service.
 
 ## Setup and imports
 
@@ -77,8 +78,8 @@ The build and tests cover the application shell and server route compilation thr
 
 ## Known limitations
 
-- Public URL assignment and provider provisioning are not configured without external infrastructure credentials.
-- The current local Docker path starts one container but does not yet attach a managed PostgreSQL service or TLS reverse proxy.
+- Public provider provisioning requires `RENDER_API_KEY` and `RENDER_OWNER_ID` on the deployed Lintel service.
+- Render API resource cleanup and restart are implemented. Backup export still requires a provider-specific Tabbycat data export path.
 - Setup configuration is validated and persisted. Applying configuration and CSV data to a live instance requires the release-specific Tabbycat importer/API contract.
 - Restore is not exposed until it can be performed safely against an isolated disposable instance.
 - No payment or deposit infrastructure exists by design.

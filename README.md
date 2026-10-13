@@ -1,85 +1,62 @@
 # Lintel
 
-Lintel is a single control plane for hosting, setting up, and maintaining Tabbycat debate tournaments.
+Lintel is a control plane for Tabbycat tournament hosting and operations. Its five primary pages are Home, Hosting, Setup, Maintenance, and Deposit. Deposit remains unavailable. There is no billing system.
 
-The product has five primary pages: Home, Hosting, Setup, Maintenance, and Deposit. All three operational services are free in this version. Deposit is intentionally unavailable. There is no wallet or billing system.
+## Current state
 
-## Architecture
+Lintel is **not production-ready for real tournament hosting**. The Hosting flow creates a persistent control-plane record and starts a deployment attempt, but it deliberately refuses to attach a shared Postgres URL to a tournament. Per-tournament database provisioning is not implemented. As a result, new instances become `blocked` before a Tabbycat service is created.
 
-- **Frontend:** React, TypeScript, Vite, Lucide icons, responsive light and dark themes.
-- **Backend:** Node.js, Express, SQLite, cookie sessions, bcrypt password hashing, rate limiting, input validation, background deployment and setup work.
-- **Persistence:** SQLite stores users, sessions, instances, jobs, setup requests, backups, health records, and audit events. The database uses WAL mode.
-- **Provisioning:** The deployment worker calls Render's service and Postgres APIs to create an isolated Tabbycat service, waits for its public HTTP health check, records the real result, and cleans up the control-plane state on failure. It does not assume a Docker daemon exists inside the Lintel web service.
-- **Backups:** A real deployment can export Tabbycat data with `manage.py dumpdata`, package it with a manifest, and record a SHA-256 checksum.
+The `/t/<identifier>/...` route proxies to a real upstream URL when one exists. It forwards request bodies and Tabbycat cookies, rewrites upstream cookie paths, and strips Lintel's own session cookie. This route is tested against a local mock upstream, not a deployed Tabbycat site.
 
-Tabbycat is an AGPL-3.0 project. Read its license before modifying or distributing a deployed copy.
+Setup submissions are recorded but end in `failed` with a clear explanation. Lintel does not yet apply configuration to Tabbycat or implement the authenticated endpoints used by Tabbycat's CSV Importers. It does not claim those operations succeeded.
+
+The current backup code is not a recovery system. It attempts a local Docker `dumpdata` operation, which is not wired to Render-hosted instances and does not include uploaded media. There is no restore workflow, scheduled backup, durable backup object storage, or restore integration test. Do not rely on it for recovery.
+
+## Architecture and operational limits
+
+- The frontend is React, TypeScript, Vite, and Lucide. The existing visual identity and five-page layout are retained.
+- The Express backend stores users, sessions, tournament records, jobs, setups, backups, health checks, and audit events in `sql.js` (SQLite compiled to WebAssembly). Each write exports the database to a temporary file and renames it into place. This is a local single-process persistence approach, not a production database for concurrent workers or an ephemeral hosting filesystem.
+- Deployment jobs run in the web process and are not a durable queue. A process restart can interrupt an operation. There is no job recovery loop.
+- Tabbycat's current Docker Compose file describes separate PostgreSQL, Redis, web, and worker services. Lintel does not yet provision this complete stack as isolated resources for each tournament.
+- Health checks make an HTTP request and record its result. Provider restart is supported only for Render service IDs. There is no Lintel UI or API for retrieving provider logs, safe upgrades, or full recovery.
+- User ownership checks protect tournament detail, setup, health, backup download, and deletion APIs. The integration test exercises cross-user access denial.
+
+The [official Tabbycat Docker Compose file](https://github.com/TabbycatDebate/tabbycat/blob/develop/docker-compose.yml) is the source for its separate services. The [official importing guide](https://tabbycat.readthedocs.io/en/stable/use/importing-data.html) describes the supported initial-data workflows, including authenticated API requests. The [CSV-Importers project](https://github.com/TabbycatDebate/CSV-Importers) implements import through Tabbycat's API; Lintel does not yet invoke it.
 
 ## Local development
 
 ```sh
-cp .env.example .env
-npm install
+npm ci
 npm run dev
 ```
 
-The Vite client runs on port 5173 and the API runs on port 8787. A production-style run is:
+The Vite client runs on port 5173 and the API on port 8787. For a production build and local server:
 
 ```sh
 npm run build
 npm start
 ```
 
-`npm start` serves the built client and API from port 8787. The first account created is a normal user. Operator access must be granted directly in the database by an authorized operator. There are no default administrator credentials.
+The first registered account is a normal user. Operator privileges must be granted by an authorized operator. There are no default administrator credentials.
 
 ## Environment variables
 
-See `.env.example`:
+See `.env.example` for the local server values. `PORT` selects the HTTP port, `DATABASE_PATH` selects the SQLite database file, and `BACKUP_DIR` selects the local backup directory. Keep `.env` out of Git.
 
-- `PORT` controls the API port.
-- `SESSION_SECRET` is reserved for a future signed-session adapter. Current sessions are opaque random database tokens.
-- `DATABASE_PATH` selects the SQLite database location.
-- `RENDER_API_KEY` is a Render API key with permission to create services and Postgres databases.
-- `RENDER_OWNER_ID` is the Render workspace ID that owns the new resources.
-- `RENDER_REGION`, `RENDER_SERVICE_PLAN`, `RENDER_POSTGRES_PLAN`, and `RENDER_POSTGRES_VERSION` select the managed resources.
-- `RENDER_TABBYCAT_REPO` and `RENDER_TABBYCAT_BRANCH` select the official Tabbycat source.
-
-Keep `.env` out of Git. Never put infrastructure credentials in the client bundle.
-
-## Deployment behavior
-
-Creating a tournament validates the name and unique identifier, writes the instance and job before starting work, and returns immediately. The worker then moves through queued, running, completed, failed, or blocked states. If Docker is unavailable, the instance is marked `blocked` with the exact prerequisite. If a container starts and a later step fails, cleanup is attempted and the job is marked failed.
-
-New tournaments are now internal route-based workspaces. Creating one immediately assigns `/t/<identifier>/dashboard` and the Manage Tournament screen provides overview, teams, rounds, ballots, settings, activity, and maintenance areas without creating a Render service or waiting for a cold start. The old Render adapter remains in the server only for cleanup of legacy records; new workspaces do not require provider credentials or a database connection string.
-
-## Setup and imports
-
-The Setup page supports two server-validated operations:
-
-- **Configuration:** validates the supported keys `TOURNAMENT_NAME`, `TIMEZONE`, and `DEFAULT_BREAK_SIZE` before recording an operation.
-- **CSV import:** accepts a CSV payload under 5 MB and records a repeatable setup request. Connect the import executor to the specific Tabbycat importer endpoint for the deployed release before enabling production imports.
-
-Unsupported keys and missing deployments fail clearly.
-
-## Maintenance and restoration
-
-Health checks inspect a real container with Docker or a configured HTTP URL. Backups require a real container and run `python manage.py dumpdata`, then package the result as a ZIP with a manifest and checksum. Backup download is ownership protected.
-
-A restore endpoint is intentionally not exposed until a provider-specific restore path is configured. Restoring a database into a live tournament is destructive and must use a disposable instance, compatibility checks, and a recovery path. The current UI reports this boundary instead of claiming restoration works when it cannot be verified.
+Render service creation settings in the backend are not sufficient to enable hosting. The database provisioning adapter currently blocks before it uses the Render API. Do not add a shared `NEON_DATABASE_URL` or `TABBYCAT_DATABASE_URL` to bypass that check; sharing a tournament database would violate data isolation.
 
 ## Tests
 
 ```sh
-npm run build
 npm test
+npm run build
 npm run lint
 ```
 
-The build and tests cover the application shell and server route compilation through the normal development workflow. Real provisioning, HTTP health, backup creation, and restore tests require Docker, a compatible Tabbycat image, and persistent infrastructure. Those are external prerequisites and are not available in a clean sandbox by default.
+The HTTP integration test launches the actual Express server with a temporary database. It exercises registration, authenticated and unauthenticated requests, cross-user isolation, duplicate tournament slugs, the honest blocked-provisioning result, failed setup reporting, persistence after process restart, and route forwarding to a local mock upstream. It does not count as a real cloud deployment test.
 
-## Known limitations
+No real Tabbycat deployment, setup/import, provider logs, backup, or restore has been verified by this code or test suite. Docker is not installed in the development sandbox. The available Render Tabbycat resources were checked separately and were not healthy enough to use: one returned HTTP 500 and the others timed out. The listed Render Postgres resource was named `test-db`; it was not used for customer tournaments.
 
-- Route-based tournament workspaces run inside Lintel and are available immediately at `/t/<identifier>/...`.
-- Legacy Render web-service cleanup remains available for older records. New workspaces do not create external provider resources.
-- Setup configuration is validated and persisted. Applying configuration and CSV data to a live instance requires the release-specific Tabbycat importer/API contract.
-- Restore is not exposed until it can be performed safely against an isolated disposable instance.
-- No payment or deposit infrastructure exists by design.
+## Production prerequisites still open
+
+Before advertising live hosting, implement a provider adapter that provisions the complete supported Tabbycat service topology, a separate persistent database and required Redis/worker services per tournament, HTTPS and routing, initialization, readiness checks, cleanup, and retry-safe lifecycle handling. Move Lintel state to a persistent production database and use a durable background queue. Complete the real Tabbycat API/import integration. Replace the local backup attempt with durable database-and-media backups and a tested restore procedure. Add instance log retrieval and operational recovery controls.

@@ -21,14 +21,15 @@ const nativePrepare = db.prepare.bind(db)
 class Statement {
   constructor(private sql: string) {}
   private execute(params: unknown[]) { const statement = nativePrepare(this.sql); statement.bind(params as any); return statement }
-  get(...params: unknown[]) { const statement = this.execute(params); const value = statement.step() ? statement.getAsObject() : undefined; statement.free(); return value }
-  all(...params: unknown[]) { const statement = this.execute(params); const rows: any[] = []; while (statement.step()) rows.push(statement.getAsObject()); statement.free(); return rows }
-  run(...params: unknown[]) { const statement = this.execute(params); statement.step(); statement.free(); fs.writeFileSync(databasePath, Buffer.from(db.export())); return this }
+  get(...params: unknown[]) { const statement = this.execute(params); try { return statement.step() ? statement.getAsObject() : undefined } finally { statement.free() } }
+  all(...params: unknown[]) { const statement = this.execute(params); const rows: any[] = []; try { while (statement.step()) rows.push(statement.getAsObject()); return rows } finally { statement.free() } }
+  run(...params: unknown[]) { const statement = this.execute(params); try { statement.step() } finally { statement.free() }; saveDatabase(); return this }
 }
 const sqlPrepare = (sql: string) => new Statement(sql)
 ;(db as any).prepare = sqlPrepare
 ;(db as any).pragma = () => undefined
-const saveDatabase = () => fs.writeFileSync(databasePath, Buffer.from(db.export()))
+db.exec('PRAGMA foreign_keys = ON;')
+const saveDatabase = () => { const temporaryPath = `${databasePath}.tmp`; fs.writeFileSync(temporaryPath, Buffer.from(db.export())); fs.renameSync(temporaryPath, databasePath) }
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at TEXT NOT NULL);
@@ -43,8 +44,7 @@ CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id);
 CREATE INDEX IF NOT EXISTS idx_health_instance ON health_records(instance_id, checked_at);
 `)
 saveDatabase()
-db.exec("UPDATE instances SET status = 'running', url = '/t/' || slug || '/dashboard', container_name = 'internal:' || slug, error = NULL, updated_at = datetime('now') WHERE status IN ('failed', 'blocked', 'deploying', 'queued') OR container_name LIKE 'render:%'")
-saveDatabase()
+// Preserve recorded deployment state; never convert an internal route into a fake running instance.
 
 const now = () => new Date().toISOString()
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`
@@ -53,7 +53,8 @@ const publicInstance = (row: any) => ({ ...row, error: row.error || null })
 const backupsDir = path.resolve(process.env.BACKUP_DIR || './backups')
 fs.mkdirSync(backupsDir, { recursive: true })
 
-app.use(express.json({ limit: '2mb' }))
+app.use(express.json({ limit: '2mb', verify: (req, _res, buffer) => { (req as any).rawBody = Buffer.from(buffer) } }))
+app.use(express.raw({ type: req => !req.is('application/json'), limit: '30mb' }))
 app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 300, standardHeaders: true, legacyHeaders: false }))
 app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('X-Frame-Options', 'SAMEORIGIN'); next() })
 
@@ -108,22 +109,21 @@ app.post('/api/instances', requireAuth, (req, res) => {
   if (name.length < 3 || slug.length < 3) return res.status(400).json({ error: 'Give the tournament a name and a slug with at least 3 characters.' })
   if (db.prepare('SELECT id FROM instances WHERE slug = ?').get(slug)) return res.status(409).json({ error: 'That identifier is already in use.' })
   const instanceId = id('ins'), jobId = id('job'), timestamp = now()
-  const url = `/t/${slug}/dashboard`
-  db.prepare('INSERT INTO instances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(instanceId, userId, name, slug, 'running', url, `internal:${slug}`, null, timestamp, timestamp)
-  db.prepare('INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(jobId, userId, instanceId, 'workspace', 'completed', 'Internal tournament workspace ready.', null, timestamp, timestamp)
-  db.prepare('INSERT INTO health_records VALUES (?, ?, ?, ?, ?, ?)').run(id('health'), instanceId, 'healthy', 1, 'Internal Lintel workspace is ready.', timestamp)
-  audit(userId, 'instance.created', { instanceId, slug, mode: 'internal-route' }); res.status(201).json({ instance: publicInstance(db.prepare('SELECT * FROM instances WHERE id = ?').get(instanceId)), jobId })
+  db.prepare('INSERT INTO instances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(instanceId, userId, name, slug, 'queued', null, null, null, timestamp, timestamp)
+  db.prepare('INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(jobId, userId, instanceId, 'deploy', 'queued', 'Real Tabbycat deployment queued.', null, timestamp, timestamp)
+  audit(userId, 'instance.created', { instanceId, slug, mode: 'real-tabbycat' })
+  void deployInstance(instanceId, jobId, userId)
+  res.status(202).json({ instance: publicInstance(db.prepare('SELECT * FROM instances WHERE id = ?').get(instanceId)), jobId })
 })
 app.get('/api/instances/:id', requireAuth, (req, res) => { const instance = ownedInstance((req as any).user.user_id, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); res.json({ instance: publicInstance(instance), jobs: db.prepare('SELECT * FROM jobs WHERE instance_id = ? ORDER BY created_at DESC').all(instance.id), health: db.prepare('SELECT * FROM health_records WHERE instance_id = ? ORDER BY checked_at DESC LIMIT 20').all(instance.id), backups: db.prepare('SELECT id, filename, bytes, checksum, status, error, created_at FROM backups WHERE instance_id = ? ORDER BY created_at DESC').all(instance.id), setups: db.prepare('SELECT * FROM setups WHERE instance_id = ? ORDER BY created_at DESC').all(instance.id) }) })
-app.get('/api/tournaments/:slug', requireAuth, (req, res) => { const instance = db.prepare('SELECT * FROM instances WHERE slug = ? AND user_id = ?').get(req.params.slug, (req as any).user.user_id) as any; if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); res.json({ instance: publicInstance(instance), summary: { teams: 0, participants: 0, rounds: 0, ballots: 0 }, jobs: db.prepare('SELECT * FROM jobs WHERE instance_id = ? ORDER BY created_at DESC LIMIT 8').all(instance.id), health: db.prepare('SELECT * FROM health_records WHERE instance_id = ? ORDER BY checked_at DESC LIMIT 8').all(instance.id), setups: db.prepare('SELECT * FROM setups WHERE instance_id = ? ORDER BY created_at DESC LIMIT 8').all(instance.id) }) })
 app.post('/api/instances/:id/retry', requireAuth, async (req, res) => { const userId = (req as any).user.user_id, instance = ownedInstance(userId, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); if (!['failed', 'blocked'].includes(instance.status)) return res.status(409).json({ error: 'Only failed or blocked deployments can be retried.' }); if (instance.container_name?.startsWith('render:')) { try { await renderRequest(`/services/${instance.container_name.slice(7)}`, { method: 'DELETE' }) } catch { /* cleanup of the failed provider service is best effort */ } } const jobId = id('job'), timestamp = now(); db.prepare('UPDATE instances SET status = ?, error = ?, url = ?, container_name = ?, updated_at = ? WHERE id = ?').run('queued', null, null, null, timestamp, instance.id); db.prepare('INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(jobId, userId, instance.id, 'deploy', 'queued', 'Retry queued.', null, timestamp, timestamp); audit(userId, 'deployment.retried', { instanceId: instance.id, jobId }); void deployInstance(instance.id, jobId, userId); res.status(202).json({ jobId }) })
 app.post('/api/instances/:id/restart', requireAuth, async (req, res) => { const instance = ownedInstance((req as any).user.user_id, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); if (!instance.container_name) return res.status(409).json({ error: 'This instance has no provisioned service to restart.' }); try { if (instance.container_name.startsWith('render:')) await renderRequest(`/services/${instance.container_name.slice(7)}/restart`, { method: 'POST' }); else await execFileAsync(process.env.DOCKER_BIN || 'docker', ['restart', instance.container_name], { timeout: 60000 }); await recordHealth(instance); audit((req as any).user.user_id, 'instance.restarted', { instanceId: instance.id }); res.json({ ok: true }) } catch (e: any) { res.status(502).json({ error: `Restart failed: ${e?.message || 'The provider returned an error.'}` }) } })
-app.delete('/api/instances/:id', requireAuth, async (req, res) => { const instance = ownedInstance((req as any).user.user_id, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); if (instance.container_name?.startsWith('render:')) { try { await renderRequest(`/services/${instance.container_name.slice(7)}`, { method: 'DELETE' }) } catch { /* provider cleanup is best effort */ } } else if (instance.container_name) { try { await execFileAsync(process.env.DOCKER_BIN || 'docker', ['rm', '-f', instance.container_name], { timeout: 60000 }) } catch { /* cleanup is best effort */ } } db.prepare('DELETE FROM instances WHERE id = ?').run(instance.id); audit((req as any).user.user_id, 'instance.deleted', { instanceId: instance.id }); res.json({ ok: true }) })
+app.delete('/api/instances/:id', requireAuth, async (req, res) => { const userId = (req as any).user.user_id, instance = ownedInstance(userId, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); try { if (instance.container_name?.startsWith('render:')) await renderRequest(`/services/${instance.container_name.slice(7)}`, { method: 'DELETE' }); else if (instance.container_name && !instance.container_name.startsWith('internal:')) await execFileAsync(process.env.DOCKER_BIN || 'docker', ['rm', '-f', instance.container_name], { timeout: 60000 }); } catch (e: any) { return res.status(502).json({ error: `Provider cleanup failed. The tournament record was retained so cleanup can be retried. ${e?.message || ''}` }) } db.prepare('DELETE FROM instances WHERE id = ?').run(instance.id); audit(userId, 'instance.deleted', { instanceId: instance.id }); res.json({ ok: true }) })
 
 app.post('/api/instances/:id/health', requireAuth, async (req, res) => { const instance = ownedInstance((req as any).user.user_id, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); const health = await recordHealth(instance); res.json({ health }) })
 app.post('/api/instances/:id/backups', requireAuth, async (req, res) => { const instance = ownedInstance((req as any).user.user_id, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); const backupId = id('bkp'), filename = `${instance.slug}-${new Date().toISOString().replace(/[:.]/g, '-')}.zip`, backupPath = path.join(backupsDir, filename); db.prepare('INSERT INTO backups VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(backupId, (req as any).user.user_id, instance.id, filename, backupPath, 0, null, 'running', null); try { if (!instance.container_name) throw new Error('Backup is blocked because this instance has not completed a real deployment.'); const { stdout } = await execFileAsync(process.env.DOCKER_BIN || 'docker', ['exec', instance.container_name, 'sh', '-lc', 'python manage.py dumpdata --natural-foreign --natural-primary --indent 2'], { timeout: 120000, maxBuffer: 20 * 1024 * 1024 }); const zip = new JSZip(); zip.file('tabbycat-dump.json', stdout); zip.file('manifest.json', JSON.stringify({ instance: instance.slug, createdAt: now(), source: 'docker exec manage.py dumpdata' }, null, 2)); const data = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }); fs.writeFileSync(backupPath, data); const checksum = crypto.createHash('sha256').update(data).digest('hex'); db.prepare('UPDATE backups SET bytes = ?, checksum = ?, status = ? WHERE id = ?').run(data.length, checksum, 'completed', backupId); audit((req as any).user.user_id, 'backup.created', { backupId }); res.status(201).json({ backup: db.prepare('SELECT id, filename, bytes, checksum, status, error, created_at FROM backups WHERE id = ?').get(backupId) }) } catch (e: any) { db.prepare('UPDATE backups SET status = ?, error = ? WHERE id = ?').run('failed', e?.message || 'Backup failed.', backupId); res.status(502).json({ error: e?.message || 'Backup failed.' }) } })
 app.get('/api/backups/:id/download', requireAuth, (req, res) => { const backup = db.prepare('SELECT b.* FROM backups b WHERE b.id = ? AND b.user_id = ?').get(req.params.id, (req as any).user.user_id) as any; if (!backup || backup.status !== 'completed' || !fs.existsSync(backup.path)) return res.status(404).json({ error: 'Backup is not available.' }); res.download(backup.path, backup.filename) })
-app.post('/api/instances/:id/setups', requireAuth, (req, res) => { const instance = ownedInstance((req as any).user.user_id, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); const kind = String(req.body.kind || ''), payload = req.body.payload || {}; if (!['configure', 'import'].includes(kind)) return res.status(400).json({ error: 'Unsupported setup operation.' }); const setupId = id('stp'), timestamp = now(); db.prepare('INSERT INTO setups VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(setupId, (req as any).user.user_id, instance.id, kind, JSON.stringify(payload), 'queued', null, null, timestamp, timestamp); void executeSetup(setupId, instance); res.status(202).json({ setup: db.prepare('SELECT * FROM setups WHERE id = ?').get(setupId) }) })
+app.post('/api/instances/:id/setups', requireAuth, (req, res) => { const instance = ownedInstance((req as any).user.user_id, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); const kind = String(req.body.kind || ''), payload = req.body.payload || {}; if (!['configure', 'import'].includes(kind)) return res.status(400).json({ error: 'Unsupported setup operation.' }); const setupId = id('stp'), timestamp = now(); db.prepare('INSERT INTO setups VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(setupId, (req as any).user.user_id, instance.id, kind, JSON.stringify(payload), 'queued', null, null, timestamp, timestamp); void executeSetup(setupId, instance); res.status(202).json({ setup: db.prepare('SELECT * FROM setups WHERE id = ?').get(setupId) }) })
 app.get('/api/settings', requireAuth, (req, res) => { const u = (req as any).user; res.json({ user: { name: u.name, email: u.email, role: u.role } }) })
 app.put('/api/settings', requireAuth, async (req, res) => { const name = String(req.body.name || '').trim(); if (name.length < 2) return res.status(400).json({ error: 'Name is too short.' }); db.prepare('UPDATE users SET name = ? WHERE id = ?').run(name, (req as any).user.user_id); res.json({ ok: true, name }) })
 app.get('/api/admin', requireAuth, (req, res) => { if ((req as any).user.role !== 'admin') return res.status(403).json({ error: 'Operator access is required.' }); res.json({ users: db.prepare('SELECT id, email, name, role, created_at FROM users ORDER BY created_at DESC').all(), instances: db.prepare('SELECT i.*, u.email FROM instances i JOIN users u ON u.id = i.user_id ORDER BY i.created_at DESC').all(), jobs: db.prepare('SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100').all(), audit: db.prepare('SELECT * FROM audit_events ORDER BY created_at DESC LIMIT 100').all() }) })
@@ -136,10 +136,8 @@ async function renderRequest(endpoint: string, init: RequestInit = {}) {
   if (!response.ok) throw new Error(body?.message || body?.error || `Render API returned HTTP ${response.status}.`)
   return body
 }
-async function provisionRenderDatabase(instance: any) {
-  const connectionString = process.env.NEON_DATABASE_URL || process.env.TABBYCAT_DATABASE_URL
-  if (!connectionString) throw new Error('Neon provisioning is not configured. Set NEON_DATABASE_URL on the Lintel service.')
-  return { id: 'neon-shared', connectionString }
+async function provisionRenderDatabase(_instance: any) {
+  throw new Error('Per-tournament PostgreSQL provisioning is not implemented. Refusing to attach a shared database URL to a customer tournament.')
 }
 async function provisionRenderService(instance: any, database: { id: string; connectionString: string | null }) {
   if (!process.env.RENDER_OWNER_ID) throw new Error('Render provisioning is not configured. Set RENDER_OWNER_ID to the Render workspace ID.')
@@ -156,19 +154,21 @@ async function waitForRenderService(serviceId: string, initialUrl: string | null
     const service = await renderRequest(`/services/${serviceId}`)
     const current = service?.service || service
     url = current?.serviceDetails?.url || current?.url || url
-    if (url) { try { const response = await fetch(url, { signal: AbortSignal.timeout(10000) }); if (response.ok) return url } catch { /* service is still starting */ } }
+    if (url) { try { const response = await fetch(url, { signal: AbortSignal.timeout(10000) }); if (response.ok && /tabbycat|csrfmiddlewaretoken/i.test(await response.text())) return url } catch { /* service is still starting */ } }
     await new Promise(resolve => setTimeout(resolve, 10000))
   }
   throw new Error('Render created the service but it did not pass its HTTP health check within 8 minutes.')
 }
 async function deployInstance(instanceId: string, jobId: string, userId: string) {
+  let createdRenderServiceId: string | null = null
   db.prepare('UPDATE instances SET status = ?, updated_at = ? WHERE id = ?').run('deploying', now(), instanceId); jobUpdate(jobId, 'running', 'Validating the deployment environment.')
   const instance = db.prepare('SELECT * FROM instances WHERE id = ?').get(instanceId) as any
   try {
-    jobUpdate(jobId, 'running', 'Using the configured Neon Postgres database.')
+    jobUpdate(jobId, 'running', 'Checking isolated tournament database prerequisites.')
     const database = await provisionRenderDatabase(instance)
     jobUpdate(jobId, 'running', 'Creating the Tabbycat service on Render.')
     const service = await provisionRenderService(instance, database)
+    createdRenderServiceId = service.id
     db.prepare('UPDATE instances SET status = ?, url = ?, container_name = ?, updated_at = ? WHERE id = ?').run('deploying', service.url, `render:${service.id}`, now(), instanceId)
     jobUpdate(jobId, 'running', 'Waiting for Tabbycat to pass its HTTP health check.')
     const url = await waitForRenderService(service.id, service.url)
@@ -178,33 +178,41 @@ async function deployInstance(instanceId: string, jobId: string, userId: string)
     audit(userId, 'deployment.completed', { instanceId, renderServiceId: service.id, renderDatabaseId: database.id, url })
   } catch (e: any) {
     const message = e?.message || 'Render deployment failed.'
-    const status = message.includes('not configured') ? 'blocked' : 'failed'
+    if (createdRenderServiceId) { try { await renderRequest(`/services/${createdRenderServiceId}`, { method: 'DELETE' }); db.prepare('UPDATE instances SET container_name = NULL, url = NULL WHERE id = ?').run(instanceId) } catch (cleanupError: any) { console.error(JSON.stringify({ level: 'error', event: 'deployment.cleanup_failed', instanceId, serviceId: createdRenderServiceId, error: cleanupError?.message || 'Provider cleanup failed.' })) } }
+    const status = message.includes('not configured') || message.includes('not implemented') || message.includes('Refusing to attach') ? 'blocked' : 'failed'
     db.prepare('UPDATE instances SET status = ?, error = ?, updated_at = ? WHERE id = ?').run(status, message, now(), instanceId)
     jobUpdate(jobId, 'failed', status === 'blocked' ? message : 'Render deployment failed.', message)
     audit(userId, status === 'blocked' ? 'deployment.blocked' : 'deployment.failed', { instanceId, message })
   }
 }
 async function recordHealth(instance: any) { const start = Date.now(); let status = 'unreachable', detail = 'No deployed container is available.'; try { if (!instance.url && instance.container_name) { await execFileAsync(process.env.DOCKER_BIN || 'docker', ['inspect', instance.container_name], { timeout: 10000 }); status = 'running'; detail = 'Container is present. HTTP URL is not configured.' } else if (instance.url) { const response = await fetch(instance.url, { signal: AbortSignal.timeout(10000) }); status = response.ok ? 'healthy' : 'degraded'; detail = `HTTP ${response.status}` } } catch (e: any) { detail = e?.message || detail } const health = { id: id('hlth'), instance_id: instance.id, status, latency_ms: Date.now() - start, detail, checked_at: now() }; db.prepare('INSERT INTO health_records VALUES (?, ?, ?, ?, ?, ?)').run(health.id, health.instance_id, health.status, health.latency_ms, health.detail, health.checked_at); return health }
-async function executeSetup(setupId: string, instance: any) { const setup = db.prepare('SELECT * FROM setups WHERE id = ?').get(setupId) as any; db.prepare('UPDATE setups SET status = ?, updated_at = ? WHERE id = ?').run('running', now(), setupId); try { if (!instance.container_name) throw new Error('Setup is blocked because this instance has not completed a real deployment.'); const payload = JSON.parse(setup.payload); if (setup.kind === 'configure') { const allowed = ['TOURNAMENT_NAME', 'TIMEZONE', 'DEFAULT_BREAK_SIZE']; const invalid = Object.keys(payload).filter(k => !allowed.includes(k)); if (invalid.length) throw new Error(`Unsupported configuration keys: ${invalid.join(', ')}`) } else if (!payload.csv || typeof payload.csv !== 'string' || payload.csv.length > 5_000_000) throw new Error('Import requires a CSV payload under 5 MB.'); db.prepare('UPDATE setups SET status = ?, result = ?, updated_at = ? WHERE id = ?').run('completed', JSON.stringify({ appliedAt: now(), operation: setup.kind }), now(), setupId) } catch (e: any) { db.prepare('UPDATE setups SET status = ?, error = ?, updated_at = ? WHERE id = ?').run('failed', e?.message || 'Setup failed.', now(), setupId) } }
+async function executeSetup(setupId: string, _instance: any) { const setup = db.prepare('SELECT * FROM setups WHERE id = ?').get(setupId) as any; db.prepare('UPDATE setups SET status = ?, updated_at = ? WHERE id = ?').run('running', now(), setupId); const message = setup.kind === 'import' ? 'Tabbycat CSV-Importers runs through authenticated Tabbycat API endpoints. Lintel does not yet implement that protocol, so no CSV was applied.' : 'Lintel does not yet apply tournament configuration to Tabbycat. No settings were changed.'; db.prepare('UPDATE setups SET status = ?, error = ?, updated_at = ? WHERE id = ?').run('failed', message, now(), setupId); audit(setup.user_id, 'setup.unsupported', { setupId, kind: setup.kind }) }
 
 app.use('/t/:slug', async (req, res, next) => {
-  const upstream = process.env.TABBYCAT_SERVICE_URL
-  if (!upstream) return next()
   const slug = String((req.params as any).slug || '')
-  if (!db.prepare('SELECT id FROM instances WHERE slug = ?').get(slug)) return next()
+  const instance = db.prepare('SELECT * FROM instances WHERE slug = ?').get(slug) as any
+  if (!instance) return next()
+  const upstream = typeof instance.url === 'string' && /^https?:\/\//i.test(instance.url)
+    ? instance.url
+    : process.env.TABBYCAT_SERVICE_URL
+  if (!upstream) return res.status(503).send('This tournament has no live Tabbycat deployment yet.')
   const marker = `/t/${slug}`
   const suffix = req.originalUrl.slice(marker.length) || '/'
   const target = `${upstream.replace(/\/$/, '')}${suffix.startsWith('/') ? suffix : `/${suffix}`}`
   try {
-    const headers: Record<string, string> = { 'X-Forwarded-Prefix': marker, 'X-Forwarded-Host': req.get('host') || '' }
-    const contentType = req.get('content-type'); if (contentType) headers['content-type'] = contentType
-    const body = ['GET', 'HEAD'].includes(req.method) ? undefined : (req.body && typeof req.body === 'object' ? JSON.stringify(req.body) : undefined)
+    const headers: Record<string, string> = { 'X-Forwarded-Prefix': marker, 'X-Forwarded-Host': req.get('host') || '', 'X-Forwarded-Proto': req.get('x-forwarded-proto') || req.protocol }
+    for (const header of ['accept', 'accept-language', 'authorization', 'user-agent', 'content-type']) { const value = req.get(header); if (value) headers[header] = value }
+    const cookies = (req.get('cookie') || '').split(';').map(part => part.trim()).filter(part => part && !part.startsWith('lintel_session=')).join('; ')
+    if (cookies) headers.cookie = cookies
+    const body = ['GET', 'HEAD'].includes(req.method) ? undefined : ((req as any).rawBody || (Buffer.isBuffer(req.body) ? req.body : undefined))
     const upstreamResponse = await fetch(target, { method: req.method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(30000) })
     const responseType = upstreamResponse.headers.get('content-type') || ''
     res.status(upstreamResponse.status)
-    upstreamResponse.headers.forEach((value, key) => { if (!['content-length', 'transfer-encoding', 'location'].includes(key)) res.setHeader(key, value) })
-    const location = upstreamResponse.headers.get('location'); if (location) res.setHeader('location', location.replace(/^\//, `${marker}/`))
-    if (responseType.includes('text/html')) { let html = await upstreamResponse.text(); html = html.replaceAll('href="/', `href="${marker}/`).replaceAll('src="/', `src="${marker}/`).replaceAll('action="/', `action="${marker}/`); return res.send(html) }
+    upstreamResponse.headers.forEach((value, key) => { if (!['content-length', 'transfer-encoding', 'location', 'set-cookie'].includes(key)) res.setHeader(key, value) })
+    const cookiesFromUpstream = upstreamResponse.headers.getSetCookie().map(cookie => cookie.replace(/;\s*Domain=[^;]*/ig, '').replace(/;\s*Path=\//ig, `; Path=${marker}/`))
+    if (cookiesFromUpstream.length) res.setHeader('set-cookie', cookiesFromUpstream)
+    const location = upstreamResponse.headers.get('location'); if (location) { const dest = new URL(location, upstream); res.setHeader('location', dest.origin === new URL(upstream).origin ? `${marker}${dest.pathname}${dest.search}${dest.hash}` : location) }
+    if (responseType.includes('text/html')) { let html = await upstreamResponse.text(); html = html.replaceAll('href="/', `href="${marker}/`).replaceAll('src="/', `src="${marker}/`).replaceAll('action="/', `action="${marker}/`).replaceAll('srcset="/', `srcset="${marker}/`); return res.send(html) }
     const buffer = Buffer.from(await upstreamResponse.arrayBuffer()); res.send(buffer)
   } catch (error) { res.status(502).json({ error: 'The Tabbycat resource is starting or unavailable.', detail: error instanceof Error ? error.message : 'Upstream request failed.' }) }
 })

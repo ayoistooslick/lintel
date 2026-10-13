@@ -187,6 +187,28 @@ async function deployInstance(instanceId: string, jobId: string, userId: string)
 async function recordHealth(instance: any) { const start = Date.now(); let status = 'unreachable', detail = 'No deployed container is available.'; try { if (!instance.url && instance.container_name) { await execFileAsync(process.env.DOCKER_BIN || 'docker', ['inspect', instance.container_name], { timeout: 10000 }); status = 'running'; detail = 'Container is present. HTTP URL is not configured.' } else if (instance.url) { const response = await fetch(instance.url, { signal: AbortSignal.timeout(10000) }); status = response.ok ? 'healthy' : 'degraded'; detail = `HTTP ${response.status}` } } catch (e: any) { detail = e?.message || detail } const health = { id: id('hlth'), instance_id: instance.id, status, latency_ms: Date.now() - start, detail, checked_at: now() }; db.prepare('INSERT INTO health_records VALUES (?, ?, ?, ?, ?, ?)').run(health.id, health.instance_id, health.status, health.latency_ms, health.detail, health.checked_at); return health }
 async function executeSetup(setupId: string, instance: any) { const setup = db.prepare('SELECT * FROM setups WHERE id = ?').get(setupId) as any; db.prepare('UPDATE setups SET status = ?, updated_at = ? WHERE id = ?').run('running', now(), setupId); try { if (!instance.container_name) throw new Error('Setup is blocked because this instance has not completed a real deployment.'); const payload = JSON.parse(setup.payload); if (setup.kind === 'configure') { const allowed = ['TOURNAMENT_NAME', 'TIMEZONE', 'DEFAULT_BREAK_SIZE']; const invalid = Object.keys(payload).filter(k => !allowed.includes(k)); if (invalid.length) throw new Error(`Unsupported configuration keys: ${invalid.join(', ')}`) } else if (!payload.csv || typeof payload.csv !== 'string' || payload.csv.length > 5_000_000) throw new Error('Import requires a CSV payload under 5 MB.'); db.prepare('UPDATE setups SET status = ?, result = ?, updated_at = ? WHERE id = ?').run('completed', JSON.stringify({ appliedAt: now(), operation: setup.kind }), now(), setupId) } catch (e: any) { db.prepare('UPDATE setups SET status = ?, error = ?, updated_at = ? WHERE id = ?').run('failed', e?.message || 'Setup failed.', now(), setupId) } }
 
+app.use('/t/:slug', async (req, res, next) => {
+  const upstream = process.env.TABBYCAT_SERVICE_URL
+  if (!upstream) return next()
+  const slug = String((req.params as any).slug || '')
+  if (!db.prepare('SELECT id FROM instances WHERE slug = ?').get(slug)) return next()
+  const marker = `/t/${slug}`
+  const suffix = req.originalUrl.slice(marker.length) || '/'
+  const target = `${upstream.replace(/\/$/, '')}${suffix.startsWith('/') ? suffix : `/${suffix}`}`
+  try {
+    const headers: Record<string, string> = { 'X-Forwarded-Prefix': marker, 'X-Forwarded-Host': req.get('host') || '' }
+    const contentType = req.get('content-type'); if (contentType) headers['content-type'] = contentType
+    const body = ['GET', 'HEAD'].includes(req.method) ? undefined : (req.body && typeof req.body === 'object' ? JSON.stringify(req.body) : undefined)
+    const upstreamResponse = await fetch(target, { method: req.method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(30000) })
+    const responseType = upstreamResponse.headers.get('content-type') || ''
+    res.status(upstreamResponse.status)
+    upstreamResponse.headers.forEach((value, key) => { if (!['content-length', 'transfer-encoding', 'location'].includes(key)) res.setHeader(key, value) })
+    const location = upstreamResponse.headers.get('location'); if (location) res.setHeader('location', location.replace(/^\//, `${marker}/`))
+    if (responseType.includes('text/html')) { let html = await upstreamResponse.text(); html = html.replaceAll('href="/', `href="${marker}/`).replaceAll('src="/', `src="${marker}/`).replaceAll('action="/', `action="${marker}/`); return res.send(html) }
+    const buffer = Buffer.from(await upstreamResponse.arrayBuffer()); res.send(buffer)
+  } catch (error) { res.status(502).json({ error: 'The Tabbycat resource is starting or unavailable.', detail: error instanceof Error ? error.message : 'Upstream request failed.' }) }
+})
+
 const clientDist = path.resolve('dist')
 if (fs.existsSync(clientDist)) { app.use(express.static(clientDist)); app.use((_req, res) => res.sendFile(path.join(clientDist, 'index.html'))) }
 app.listen(port, '0.0.0.0', () => console.log(`Lintel server listening on ${port}`))

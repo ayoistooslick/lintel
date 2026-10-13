@@ -112,6 +112,7 @@ app.post('/api/instances', requireAuth, (req, res) => {
   void deployInstance(instanceId, jobId, userId)
 })
 app.get('/api/instances/:id', requireAuth, (req, res) => { const instance = ownedInstance((req as any).user.user_id, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); res.json({ instance: publicInstance(instance), jobs: db.prepare('SELECT * FROM jobs WHERE instance_id = ? ORDER BY created_at DESC').all(instance.id), health: db.prepare('SELECT * FROM health_records WHERE instance_id = ? ORDER BY checked_at DESC LIMIT 20').all(instance.id), backups: db.prepare('SELECT id, filename, bytes, checksum, status, error, created_at FROM backups WHERE instance_id = ? ORDER BY created_at DESC').all(instance.id), setups: db.prepare('SELECT * FROM setups WHERE instance_id = ? ORDER BY created_at DESC').all(instance.id) }) })
+app.post('/api/instances/:id/retry', requireAuth, (req, res) => { const userId = (req as any).user.user_id, instance = ownedInstance(userId, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); if (!['failed', 'blocked'].includes(instance.status)) return res.status(409).json({ error: 'Only failed or blocked deployments can be retried.' }); const jobId = id('job'), timestamp = now(); db.prepare('UPDATE instances SET status = ?, error = ?, url = ?, container_name = ?, updated_at = ? WHERE id = ?').run('queued', null, null, null, timestamp, instance.id); db.prepare('INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(jobId, userId, instance.id, 'deploy', 'queued', 'Retry queued.', null, timestamp, timestamp); audit(userId, 'deployment.retried', { instanceId: instance.id, jobId }); void deployInstance(instance.id, jobId, userId); res.status(202).json({ jobId }) })
 app.post('/api/instances/:id/restart', requireAuth, async (req, res) => { const instance = ownedInstance((req as any).user.user_id, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); if (!instance.container_name) return res.status(409).json({ error: 'This instance has no provisioned service to restart.' }); try { if (instance.container_name.startsWith('render:')) await renderRequest(`/services/${instance.container_name.slice(7)}/restart`, { method: 'POST' }); else await execFileAsync(process.env.DOCKER_BIN || 'docker', ['restart', instance.container_name], { timeout: 60000 }); await recordHealth(instance); audit((req as any).user.user_id, 'instance.restarted', { instanceId: instance.id }); res.json({ ok: true }) } catch (e: any) { res.status(502).json({ error: `Restart failed: ${e?.message || 'The provider returned an error.'}` }) } })
 app.delete('/api/instances/:id', requireAuth, async (req, res) => { const instance = ownedInstance((req as any).user.user_id, req.params.id); if (!instance) return res.status(404).json({ error: 'Tournament not found.' }); if (instance.container_name?.startsWith('render:')) { try { await renderRequest(`/services/${instance.container_name.slice(7)}`, { method: 'DELETE' }) } catch { /* provider cleanup is best effort */ } } else if (instance.container_name) { try { await execFileAsync(process.env.DOCKER_BIN || 'docker', ['rm', '-f', instance.container_name], { timeout: 60000 }) } catch { /* cleanup is best effort */ } } db.prepare('DELETE FROM instances WHERE id = ?').run(instance.id); audit((req as any).user.user_id, 'instance.deleted', { instanceId: instance.id }); res.json({ ok: true }) })
 
@@ -133,9 +134,19 @@ async function renderRequest(endpoint: string, init: RequestInit = {}) {
 }
 async function provisionRenderDatabase(instance: any) {
   if (!process.env.RENDER_OWNER_ID) throw new Error('Render provisioning is not configured. Set RENDER_OWNER_ID to the Render workspace ID.')
-  const created = await renderRequest('/postgres', { method: 'POST', body: JSON.stringify({ name: `${instance.slug}-db`, ownerId: process.env.RENDER_OWNER_ID, plan: process.env.RENDER_POSTGRES_PLAN || 'free', region: process.env.RENDER_REGION || 'virginia', version: process.env.RENDER_POSTGRES_VERSION || '16', databaseName: 'tabbycat', databaseUser: 'tabbycat' }) })
+  const created = await renderRequest('/postgres', { method: 'POST', body: JSON.stringify({ name: `${instance.slug}-${instance.id.slice(-6)}-db`.slice(0, 52), ownerId: process.env.RENDER_OWNER_ID, plan: process.env.RENDER_POSTGRES_PLAN || 'free', region: process.env.RENDER_REGION || 'virginia', version: process.env.RENDER_POSTGRES_VERSION || '16', databaseName: 'tabbycat', databaseUser: 'tabbycat' }) })
   const database = created?.database || created
-  return { id: database.id, connectionString: database.connectionString || database.internalConnectionString || database.connection_string || null }
+  if (!database.id) throw new Error('Render created a database without returning its resource ID.')
+  const deadline = Date.now() + 8 * 60 * 1000
+  while (Date.now() < deadline) {
+    try {
+      const info = await renderRequest(`/postgres/${database.id}/connection-info`)
+      const connectionString = info?.internalConnectionString || info?.internalConnectionPoolString || null
+      if (connectionString) return { id: database.id, connectionString }
+    } catch { /* database is still provisioning or connection info is not ready */ }
+    await new Promise(resolve => setTimeout(resolve, 10000))
+  }
+  throw new Error('Render created the database but its connection info was not ready within 8 minutes.')
 }
 async function provisionRenderService(instance: any, database: { id: string; connectionString: string | null }) {
   if (!process.env.RENDER_OWNER_ID) throw new Error('Render provisioning is not configured. Set RENDER_OWNER_ID to the Render workspace ID.')

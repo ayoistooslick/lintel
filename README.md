@@ -49,7 +49,7 @@ Keep `.env` out of Git. Never put infrastructure credentials in the client bundl
 
 Creating a tournament validates the name and unique identifier, writes the instance and job before starting work, and returns immediately. The worker then moves through queued, running, completed, failed, or blocked states. If Docker is unavailable, the instance is marked `blocked` with the exact prerequisite. If a container starts and a later step fails, cleanup is attempted and the job is marked failed.
 
-For Render deployment, configure a Render API key and workspace ID on the Lintel service. Each hosted tournament creates a managed Render Postgres database and a managed Render web service from the official Tabbycat repository. The worker waits for the resulting service URL to respond before marking the tournament running. Without these two Render variables, the UI reports the exact missing prerequisite instead of trying to invoke Docker inside the web service.
+For the current no-card deployment, configure `RENDER_API_KEY`, `RENDER_OWNER_ID`, and `NEON_DATABASE_URL` on the Lintel service. Each hosted tournament creates a Render web service from the official Tabbycat repository and injects the configured Neon connection string as `DATABASE_URL`; Render Postgres is not created. The worker waits for the resulting service URL to respond before marking the tournament running. The supplied Neon database is a shared database, so use one active Tabbycat tournament per Neon branch unless the Neon API is later added to create isolated branches automatically.
 
 ## Setup and imports
 
@@ -78,8 +78,8 @@ The build and tests cover the application shell and server route compilation thr
 
 ## Known limitations
 
-- Public provider provisioning requires `RENDER_API_KEY` and `RENDER_OWNER_ID` on the deployed Lintel service.
-- Render API resource cleanup and restart are implemented. Backup export still requires a provider-specific Tabbycat data export path.
+- Public provider provisioning requires `RENDER_API_KEY`, `RENDER_OWNER_ID`, and `NEON_DATABASE_URL` on the deployed Lintel service.
+- Render web-service cleanup and restart are implemented. Neon database cleanup is intentionally not automated because the configured database is user-owned. Backup export still requires a provider-specific Tabbycat data export path.
 - Setup configuration is validated and persisted. Applying configuration and CSV data to a live instance requires the release-specific Tabbycat importer/API contract.
 - Restore is not exposed until it can be performed safely against an isolated disposable instance.
 - No payment or deposit infrastructure exists by design.

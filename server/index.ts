@@ -133,20 +133,9 @@ async function renderRequest(endpoint: string, init: RequestInit = {}) {
   return body
 }
 async function provisionRenderDatabase(instance: any) {
-  if (!process.env.RENDER_OWNER_ID) throw new Error('Render provisioning is not configured. Set RENDER_OWNER_ID to the Render workspace ID.')
-  const created = await renderRequest('/postgres', { method: 'POST', body: JSON.stringify({ name: `${instance.slug}-${instance.id.slice(-6)}-db`.slice(0, 52), ownerId: process.env.RENDER_OWNER_ID, plan: process.env.RENDER_POSTGRES_PLAN || 'free', region: process.env.RENDER_REGION || 'virginia', version: process.env.RENDER_POSTGRES_VERSION || '16', databaseName: 'tabbycat', databaseUser: 'tabbycat' }) })
-  const database = created?.database || created
-  if (!database.id) throw new Error('Render created a database without returning its resource ID.')
-  const deadline = Date.now() + 8 * 60 * 1000
-  while (Date.now() < deadline) {
-    try {
-      const info = await renderRequest(`/postgres/${database.id}/connection-info`)
-      const connectionString = info?.internalConnectionString || info?.internalConnectionPoolString || null
-      if (connectionString) return { id: database.id, connectionString }
-    } catch { /* database is still provisioning or connection info is not ready */ }
-    await new Promise(resolve => setTimeout(resolve, 10000))
-  }
-  throw new Error('Render created the database but its connection info was not ready within 8 minutes.')
+  const connectionString = process.env.NEON_DATABASE_URL || process.env.TABBYCAT_DATABASE_URL
+  if (!connectionString) throw new Error('Neon provisioning is not configured. Set NEON_DATABASE_URL on the Lintel service.')
+  return { id: 'neon-shared', connectionString }
 }
 async function provisionRenderService(instance: any, database: { id: string; connectionString: string | null }) {
   if (!process.env.RENDER_OWNER_ID) throw new Error('Render provisioning is not configured. Set RENDER_OWNER_ID to the Render workspace ID.')
@@ -172,7 +161,7 @@ async function deployInstance(instanceId: string, jobId: string, userId: string)
   db.prepare('UPDATE instances SET status = ?, updated_at = ? WHERE id = ?').run('deploying', now(), instanceId); jobUpdate(jobId, 'running', 'Validating the deployment environment.')
   const instance = db.prepare('SELECT * FROM instances WHERE id = ?').get(instanceId) as any
   try {
-    jobUpdate(jobId, 'running', 'Creating an isolated Render Postgres database.')
+    jobUpdate(jobId, 'running', 'Using the configured Neon Postgres database.')
     const database = await provisionRenderDatabase(instance)
     jobUpdate(jobId, 'running', 'Creating the Tabbycat service on Render.')
     const service = await provisionRenderService(instance, database)

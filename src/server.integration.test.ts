@@ -2,9 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer as createNetServer } from 'node:net'
 import { createServer as createHttpServer, type Server } from 'node:http'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import initSqlJs from 'sql.js'
 
 let root = ''
 let databasePath = ''
@@ -86,6 +87,15 @@ describe('Lintel HTTP integration and persistence', () => {
       for await (const chunk of req) chunks.push(Buffer.from(chunk))
       upstreamCapture = { path: req.url || '', body: Buffer.concat(chunks).toString(), cookie: req.headers.cookie }
       res.setHeader('set-cookie', 'tabbycat_session=upstream-cookie; Path=/; HttpOnly; SameSite=Lax')
+      if (req.url === '/t/northbridge-open/redirect') {
+        res.statusCode = 302
+        res.setHeader('location', '/accounts/login/?next=/t/northbridge-open/')
+      }
+      if (req.url === '/static/tabbycat.css') {
+        res.setHeader('content-type', 'text/css')
+        res.end('body{background:url("/static/fonts/debate.woff2")}')
+        return
+      }
       res.setHeader('content-type', 'application/json')
       res.end(JSON.stringify(upstreamCapture))
     })
@@ -163,7 +173,11 @@ describe('Lintel HTTP integration and persistence', () => {
     expect(state.setups[0].result).toBeNull()
     expect(state.setups[0].error).toMatch(/does not yet apply/)
 
-    const proxied = await request('/t/northbridge-open/api/import/?source=lintel', {
+    const tournamentPage = await request('/t/northbridge-open/', { headers: { cookie: alice.cookie } })
+    expect(tournamentPage.status).toBe(200)
+    expect(upstreamCapture?.path).toBe('/t/northbridge-open/')
+
+    const proxied = await request('/t/northbridge-open/api/v1/import/?source=lintel', {
       method: 'POST',
       headers: {
         cookie: `${alice.cookie}; tabbycat_session=browser-cookie`,
@@ -173,11 +187,40 @@ describe('Lintel HTTP integration and persistence', () => {
     })
     expect(proxied.status).toBe(200)
     expect(upstreamCapture).toEqual({
-      path: '/api/import/?source=lintel',
+      path: '/api/v1/import/?source=lintel',
       body: 'team_name=Northbridge+One&institution=Northbridge+University',
       cookie: 'tabbycat_session=browser-cookie',
     })
     expect(proxied.headers.get('set-cookie')).toContain('Path=/t/northbridge-open/')
+
+    const staticAsset = await request('/t/northbridge-open/static/tabbycat.css')
+    expect(staticAsset.status).toBe(200)
+    expect(upstreamCapture?.path).toBe('/static/tabbycat.css')
+    expect(await staticAsset.text()).toContain('url("/t/northbridge-open/static/fonts/debate.woff2")')
+
+    const redirect = await request('/t/northbridge-open/redirect', { redirect: 'manual' })
+    expect(redirect.status).toBe(302)
+    expect(redirect.headers.get('location')).toBe('/t/northbridge-open/accounts/login/?next=/t/northbridge-open/')
+
+    await stopServer()
+    const SQL = await initSqlJs()
+    const persistedDb = new SQL.Database(new Uint8Array(readFileSync(databasePath)))
+    persistedDb.run('UPDATE instances SET status = ?, container_name = ? WHERE id = ?', ['running', 'render:srv-render-fixture', body.instance.id])
+    writeFileSync(databasePath, Buffer.from(persistedDb.export()))
+    persistedDb.close()
+    await startServer()
+
+    const unsupportedBackup = await request(`/api/instances/${body.instance.id}/backups`, {
+      method: 'POST',
+      headers: { cookie: alice.cookie, 'content-type': 'application/json' },
+    })
+    expect(unsupportedBackup.status).toBe(502)
+    expect((await unsupportedBackup.json() as { error: string }).error).toMatch(/No database or media export was performed/)
+    const backupState = await request(`/api/instances/${body.instance.id}`, { headers: { cookie: alice.cookie } })
+    const backupRecords = await backupState.json() as { backups: Array<{ status: string; error: string }> }
+    expect(backupRecords.backups[0]).toMatchObject({ status: 'failed' })
+    expect(backupRecords.backups[0].error).toMatch(/No database or media export was performed/)
+    expect(existsSync(backupDir) ? readdirSync(backupDir) : []).toHaveLength(0)
 
     await stopServer()
     await startServer()
@@ -186,7 +229,7 @@ describe('Lintel HTTP integration and persistence', () => {
     expect(persisted.status).toBe(200)
     const records = await persisted.json() as { instances: Array<{ id: string; slug: string; status: string }> }
     expect(records.instances).toHaveLength(1)
-    expect(records.instances[0]).toMatchObject({ id: body.instance.id, slug: 'northbridge-open', status: 'blocked' })
+    expect(records.instances[0]).toMatchObject({ id: body.instance.id, slug: 'northbridge-open', status: 'running' })
 
     const session = await request('/api/auth/me', { headers: { cookie: alice.cookie } })
     expect(session.status).toBe(200)

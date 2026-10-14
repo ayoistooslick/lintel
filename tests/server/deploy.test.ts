@@ -60,7 +60,9 @@ describe("tournament proxy gating", () => {
       rounds: 5,
       dir: path.join(config.instancesDir, "private-tourn"),
     });
-    updateInstance(getInstanceBySlug("private-tourn")!.id, { status: "running", pid: 4242 });
+    // Pin a port where nothing is listening so the proxy attempt fails with a
+    // connection error (502) instead of hitting whatever else is on the host.
+    updateInstance(getInstanceBySlug("private-tourn")!.id, { status: "running", pid: 4242, port: 65533 });
     const anon = await handleTournamentRequest(
       new Request("http://localhost/t/private-tourn/"),
       new URL("http://localhost/t/private-tourn/"),

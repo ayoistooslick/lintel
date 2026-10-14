@@ -122,7 +122,7 @@ export function AdminPage() {
                 {(instances.data?.instances ?? []).map((i) => (
                   <tr key={i.id} className="border-b border-line/50">
                     <td className="py-2 pr-3">
-                      <Link to={`/hosting/${i.id}`} className="mono text-xs text-keystone-300 hover:underline">
+                      <Link to={`/hosting/${i.id}`} className="mono text-xs text-accent hover:underline">
                         /t/{i.slug}/
                       </Link>
                       <div className="text-xs text-haze">{i.name}</div>
@@ -190,7 +190,7 @@ export function AdminPage() {
               </div>
               <div className="flex justify-between">
                 <span className="text-haze">Total jobs</span>
-                <span className="mono text-xs">{system.data?.counts.jobs ?? "—"}</span>
+                <span className="mono text-xs">{system.data?.counts.jobs ?? "-"}</span>
               </div>
             </div>
           </Card>
@@ -275,7 +275,7 @@ function UsersPanel({ users, loading, onChanged }: { users: AdminUser[]; loading
                     {u.id !== me?.id && (
                       <>
                         <button
-                          className="text-keystone-300 hover:text-keystone-500"
+                          className="text-accent hover:text-accent-hover"
                           onClick={async () => {
                             setError(null);
                             try {

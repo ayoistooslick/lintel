@@ -109,7 +109,7 @@ export function InstanceDetailPage() {
                 href={instance.urlPath}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-md border border-keystone-600/40 bg-keystone-500 px-3 py-2 text-sm font-medium text-ink-950 hover:bg-keystone-300"
+                className="inline-flex items-center gap-1.5 rounded-md border border-signal-hover bg-signal px-3 py-2 text-sm font-medium text-on-signal hover:bg-signal-hover"
               >
                 <ExternalLink className="h-4 w-4" />
                 Open tournament
@@ -174,15 +174,15 @@ export function InstanceDetailPage() {
               <span>
                 {instance.isPublic ? (
                   <span className="inline-flex items-center gap-1.5 text-moss-500">
-                    <Eye className="h-3.5 w-3.5" /> Public — anyone with the link can view
+                    <Eye className="h-3.5 w-3.5" /> Public, anyone with the link can view
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-haze">
-                    <EyeOff className="h-3.5 w-3.5" /> Private — Lintel sign-in required
+                    <EyeOff className="h-3.5 w-3.5" /> Private, Lintel sign-in required
                   </span>
                 )}
               </span>
-              <button className="text-keystone-300 hover:text-keystone-500" onClick={() => void togglePublic()}>
+              <button className="text-accent hover:text-accent-hover" onClick={() => void togglePublic()}>
                 {instance.isPublic ? "Make private" : "Make public"}
               </button>
             </div>
@@ -199,7 +199,7 @@ export function InstanceDetailPage() {
               <div className="mono space-y-1 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
                 <div>user: {credentials.username}</div>
                 <div className="break-all">pass: {credentials.password}</div>
-                <div className="pt-1 text-haze">Store these now — they are shown once.</div>
+                <div className="pt-1 text-haze">Store these now. They are shown once.</div>
               </div>
             ) : (
               <p className="text-xs text-haze">
@@ -232,12 +232,12 @@ export function InstanceDetailPage() {
             <KeyValue k="Rounds" v={instance.rounds} />
             <KeyValue k="Created" v={timeAgo(instance.createdAt)} />
             <KeyValue k="Health checked" v={instance.healthCheckedAt ? timeAgo(instance.healthCheckedAt) : "never"} />
-            <KeyValue k="Status message" v={instance.healthMessage || "—"} />
+            <KeyValue k="Status message" v={instance.healthMessage || "not reported"} />
           </div>
         </Card>
       </div>
 
-      <Card title="Operations" actions={<Link className="text-xs text-keystone-300 hover:text-keystone-500" to="/maintenance">Maintenance console</Link>}>
+      <Card title="Operations" actions={<Link className="text-xs text-accent hover:text-accent-hover" to="/maintenance">Maintenance console</Link>}>
         <div className="space-y-1">
           {(jobs.data?.jobs ?? []).slice(0, 8).map((job) => (
             <div key={job.id} className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm odd:bg-ink-900/40">

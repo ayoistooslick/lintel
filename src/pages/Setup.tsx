@@ -35,7 +35,7 @@ export function SetupPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-white">Setup</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-mist">Setup</h1>
           <p className="mt-1 text-sm text-haze">
             Configure tournaments and import data. Tabbycat does the actual work; we just validate everything first so nothing breaks.
           </p>
@@ -78,7 +78,7 @@ export function SetupPage() {
                 key={t.id}
                 onClick={() => setTab(t.id)}
                 className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
-                  tab === t.id ? "bg-keystone-500/20 text-white" : "text-haze hover:text-mist"
+                  tab === t.id ? "bg-signal/15 text-mist" : "text-haze hover:text-mist"
                 }`}
               >
                 <t.icon className="h-4 w-4" />
@@ -119,7 +119,7 @@ function RequestRow({ request }: { request: SetupRequestDto }) {
         </div>
         <div className="flex items-center gap-3">
           {report && (
-            <button className="text-xs text-keystone-300 hover:text-keystone-500" onClick={() => setOpen((v) => !v)}>
+            <button className="text-xs text-accent hover:text-accent-hover" onClick={() => setOpen((v) => !v)}>
               {open ? "Hide report" : "Validation report"}
             </button>
           )}
@@ -134,7 +134,7 @@ function RequestRow({ request }: { request: SetupRequestDto }) {
             </div>
           )}
           {report.issues.map((issue, idx) => (
-            <div key={idx} className={issue.severity === "error" ? "text-rose-500" : "text-keystone-300"}>
+            <div key={idx} className={issue.severity === "error" ? "text-rose-500" : "text-amber-500"}>
               [{issue.severity}] {issue.file ?? ""} {issue.row ? `row ${issue.row}` : ""} {issue.message}
             </div>
           ))}
@@ -332,7 +332,7 @@ function ConfigurePanel({ instance }: { instance: InstanceDto }) {
                 )}
               </div>
               {report.issues.map((issue, idx) => (
-                <div key={idx} className={issue.severity === "error" ? "text-xs text-rose-500" : "text-xs text-keystone-300"}>
+                <div key={idx} className={issue.severity === "error" ? "text-xs text-rose-500" : "text-xs text-amber-500"}>
                   [{issue.severity}] {issue.field ? `${issue.field}: ` : ""}
                   {issue.message}
                 </div>
@@ -363,7 +363,7 @@ function ConfigurePanel({ instance }: { instance: InstanceDto }) {
                     <span className="text-mist">{String(value)}</span>
                     {active && <Badge tone="warning">→ {active.value || "(empty)"}</Badge>}
                     <button
-                      className="text-keystone-300 hover:text-keystone-500"
+                      className="text-accent hover:text-accent-hover"
                       onClick={() =>
                         setChanges((c) =>
                           c.some((item) => item.key === key)
@@ -483,7 +483,7 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
             We check the files first for missing columns and broken references. Tabbycat does the actual import. Existing data stays
             safe because duplicates are skipped, so you can run this as many times as you need.
           </p>
-          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-line-strong bg-ink-900/40 px-4 py-6 text-sm text-haze hover:border-keystone-500/50 hover:text-mist">
+          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-line-strong bg-ink-900/40 px-4 py-6 text-sm text-haze hover:border-accent/50 hover:text-mist">
             <Upload className="h-4 w-4" />
             {busy ? "Uploading…" : "Choose CSV files"}
             <input
@@ -522,7 +522,7 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
               <div className="mb-1 flex items-center gap-2">
                 {report.ok ? (
                   <span className="inline-flex items-center gap-1.5 text-moss-500">
-                    <CheckCircle2 className="h-4 w-4" /> All good — {report.files.length} file(s), {" "}
+                    <CheckCircle2 className="h-4 w-4" /> All good, {report.files.length} file(s), {" "}
                     {report.files.reduce((a, f) => a + f.rows, 0)} row(s) ready to import
                   </span>
                 ) : (
@@ -533,7 +533,7 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
               </div>
               <div className="max-h-56 space-y-0.5 overflow-y-auto">
                 {report.issues.map((issue, idx) => (
-                  <div key={idx} className={issue.severity === "error" ? "text-xs text-rose-500" : "text-xs text-keystone-300"}>
+                  <div key={idx} className={issue.severity === "error" ? "text-xs text-rose-500" : "text-xs text-amber-500"}>
                     [{issue.severity}] {issue.file ? `${issue.file} ` : ""}
                     {issue.row ? `row ${issue.row}: ` : ""}
                     {issue.message}

@@ -3,6 +3,7 @@ import { Navigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Button, ErrorBanner, Field, Input } from "../components/ui";
+import { LogoHorizontal } from "../components/Logo";
 import type { UserDto } from "../shared/types";
 
 export function AuthPage() {
@@ -40,10 +41,7 @@ export function AuthPage() {
     <div className="grid min-h-screen lg:grid-cols-2">
       <div className="hidden flex-col justify-between p-10 lg:flex">
         <div className="flex items-center gap-3">
-          <span className="inline-block h-6 w-6 rounded-[3px] border-2 border-purple-400 border-b-0 relative">
-            <span className="absolute -top-2 left-1/2 h-2 w-1.5 -translate-x-1/2 bg-purple-400" />
-          </span>
-          <span className="text-lg font-semibold tracking-tight text-white">Lintel</span>
+          <LogoHorizontal className="h-7 w-auto text-mist" />
         </div>
         <div className="max-w-md">
           <h1 className="text-3xl font-semibold leading-tight tracking-tight">
@@ -56,16 +54,13 @@ export function AuthPage() {
             back things up, and update Tabbycat without losing your data.
           </p>
           <div className="mt-8 grid gap-3 text-sm text-haze">
-            <div className="flex items-start gap-3">
-              <span className="mt-2 h-1 w-4 shrink-0 bg-purple-400" />
+            <div className="flex items-start gap-3">                <span className="mt-2 h-1 w-4 shrink-0 bg-signal" />
               Real Tabbycat servers, one per tournament, locked to their own process and database.
             </div>
-            <div className="flex items-start gap-3">
-              <span className="mt-2 h-1 w-4 shrink-0 bg-purple-400" />
+            <div className="flex items-start gap-3">                <span className="mt-2 h-1 w-4 shrink-0 bg-signal" />
               Upload a CSV, get it checked first, then let Tabbycat import it for real.
             </div>
-            <div className="flex items-start gap-3">
-              <span className="mt-2 h-1 w-4 shrink-0 bg-purple-400" />
+            <div className="flex items-start gap-3">                <span className="mt-2 h-1 w-4 shrink-0 bg-signal" />
               Backups that are actually test-restored, and updates that roll back if something breaks.
             </div>
           </div>
@@ -76,7 +71,7 @@ export function AuthPage() {
         <form onSubmit={submit} className="panel w-full max-w-sm space-y-4 p-6">
           <div className="beam -mx-6 -mt-6 mb-2 rounded-t-lg" />
           <div>
-            <h2 className="text-lg font-semibold text-white">{mode === "login" ? "Sign in" : "Make yourself an account"}</h2>
+            <h2 className="text-lg font-semibold text-mist">{mode === "login" ? "Sign in" : "Make yourself an account"}</h2>
             <p className="mt-1 text-sm text-haze">
               {mode === "login" ? "Welcome back." : "The first person to sign up becomes the boss."}
             </p>

@@ -2,7 +2,7 @@
 
 Self-hosted tournament hosting for [Tabbycat](https://www.tabbycatdebate.org/).
 Lintel deploys, runs, backs up and updates real Tabbycat instances on a single
-machine — one process and one PostgreSQL database per tournament — behind an
+machine (one process and one PostgreSQL database per tournament) behind an
 authenticated reverse proxy at `/t/<slug>/`.
 
 ## What it does
@@ -10,16 +10,16 @@ authenticated reverse proxy at `/t/<slug>/`.
 - **Deploy a tournament in one click.** Real Tabbycat (official repo tags,
   e.g. `v2.11.0`) checked out, front-end assets built, migrations applied,
   tournament imported from CSV, gunicorn serving on a loopback port.
-- **Authenticated routing.** Tournaments are served under `/t/<slug>/`;
-  private tournaments require a Lintel session, public ones are open.
+- **Authenticated routing.** Tournaments are served under `/t/<slug>/`.
+  Private tournaments require a Lintel session, public ones are open.
 - **Lifecycle control.** Start, stop, health-check, version updates with
   automatic rollback, destroy.
 - **Verified backups.** `pg_dump -Fc` of the tournament database plus a media
   tarball, checked by restoring into a scratch database and comparing row
   counts. Restores keep a pre-restore copy and roll back if the instance does
   not come back healthy.
-- **Accounts & roles.** First registered account becomes admin; admins manage
-  users, quotas and the instance fleet. No default credentials ship.
+- **Accounts & roles.** First registered account becomes admin. Admins
+  manage users, quotas and the instance fleet. No default credentials ship.
 - **Job queue.** Long operations (deploy, update, backup, restore) run as
   background jobs with live progress events streamed to the UI.
 
@@ -27,11 +27,12 @@ authenticated reverse proxy at `/t/<slug>/`.
 
 - **Frontend:** React + Vite + Tailwind (`src/pages`, `src/components`).
 - **Backend:** Bun + Hono (`src/server`). Lintel's own metadata lives in a
-  small SQLite database (`bun:sqlite`); tournaments never touch it.
-- **Instance databases:** PostgreSQL — Tabbycat requires it (ArrayField/JSONB
-  and PostgreSQL-only migrations). One database per instance on a shared local
-  cluster, provisioned by `src/server/tabbycat/postgres.ts`.
-- **Hosting engine:** `src/server/providers/localProcess.ts` — per-version
+  small SQLite database (`bun:sqlite`). Tournaments never touch it.
+- **Instance databases:** PostgreSQL, because Tabbycat requires it
+  (ArrayField/JSONB and PostgreSQL-only migrations). One database per
+  instance on a shared local cluster, provisioned by
+  `src/server/tabbycat/postgres.ts`.
+- **Hosting engine:** `src/server/providers/localProcess.ts` with per-version
   uv-managed Python venvs, a shared git mirror, per-instance code/data trees
   under the data directory.
 
@@ -96,14 +97,14 @@ that starts an HTTP server on the port it is given.
 See `docs/environment.md` for every variable. The ones you almost always have
 to set on the hosting dashboard are:
 
-- `LINTEL_PG_URL` or the `LINTEL_PG_ADMIN_*` set — how Lintel reaches
+- `LINTEL_PG_URL` or the `LINTEL_PG_ADMIN_*` set: how Lintel reaches
   PostgreSQL.
-- `LINTEL_DATA_DIR` — where code, data, and backups live. Point this at your
+- `LINTEL_DATA_DIR`: where code, data, and backups live. Point this at your
   persistent volume.
-- `LINTEL_SECRET` — a long random string. This is used to derive keys for
-  encrypted instance credentials. Pick a new one for each deployment; do not
+- `LINTEL_SECRET`: a long random string. This is used to derive keys for
+  encrypted instance credentials. Pick a new one for each deployment. Do not
   reuse it across environments.
-- `LINTEL_BASE_URL` — the public URL of your deploy, used for CSRF and proxy
+- `LINTEL_BASE_URL`: the public URL of your deploy, used for CSRF and proxy
   URL construction.
 
 If you are running Lintel behind a proxy or on a non-root path, also set
@@ -156,5 +157,5 @@ itself.
   key derived from the master secret, and never logged.
 - The shared PostgreSQL application-role password is derived from the master
   secret and provisioned on boot.
-- Instance ports bind to loopback only; everything reaches the browser through
-  the authenticated `/t/<slug>/` proxy.
+- Instance ports bind to loopback only. Everything reaches the browser
+  through the authenticated `/t/<slug>/` proxy.

@@ -10,7 +10,7 @@ export function Button({
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "ghost" | "danger"; size?: "sm" | "md" }) {
   const variants: Record<string, string> = {
     primary:
-      "bg-purple-500 text-white hover:bg-purple-400 disabled:bg-ink-600 disabled:text-haze border border-purple-600/40",
+      "bg-primary text-on-primary hover:bg-primary-hover border border-primary disabled:opacity-50",
     secondary: "bg-ink-750 text-mist hover:bg-ink-700 border border-line-strong disabled:opacity-50",
     ghost: "bg-transparent text-haze hover:text-mist hover:bg-ink-800 border border-transparent disabled:opacity-50",
     danger: "bg-rose-600/15 text-rose-500 hover:bg-rose-600/25 border border-rose-600/40 disabled:opacity-50",
@@ -40,9 +40,9 @@ export function Card({ title, actions, children, className = "" }: { title?: Rea
 
 const badgeTones: Record<string, string> = {
   neutral: "bg-ink-750 text-haze border-line-strong",
-  info: "bg-lavender-500/10 text-lavender-400 border-lavender-500/30",
+  info: "bg-info/10 text-info border-info/30",
   success: "bg-moss-500/10 text-moss-500 border-moss-500/30",
-  warning: "bg-keystone-500/10 text-keystone-300 border-keystone-500/30",
+  warning: "bg-amber-400/10 text-amber-500 border-amber-400/30",
   danger: "bg-rose-500/10 text-rose-500 border-rose-500/30",
 };
 
@@ -58,7 +58,7 @@ export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
   const { className = "", ...rest } = props;
   return (
     <input
-      className={`w-full rounded-md border border-line-strong bg-ink-900 px-3 py-2 text-sm text-mist placeholder:text-faint focus:border-keystone-500 focus:outline-none ${className}`}
+      className={`w-full rounded-md border border-line-strong bg-ink-900 px-3 py-2 text-sm text-mist placeholder:text-faint focus:border-focus focus:outline-none ${className}`}
       {...rest}
     />
   );
@@ -68,7 +68,7 @@ export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
   const { className = "", ...rest } = props;
   return (
     <select
-      className={`w-full rounded-md border border-line-strong bg-ink-900 px-3 py-2 text-sm text-mist focus:border-keystone-500 focus:outline-none ${className}`}
+      className={`w-full rounded-md border border-line-strong bg-ink-900 px-3 py-2 text-sm text-mist focus:border-focus focus:outline-none ${className}`}
       {...rest}
     />
   );
@@ -78,7 +78,7 @@ export function TextArea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   const { className = "", ...rest } = props;
   return (
     <textarea
-      className={`w-full rounded-md border border-line-strong bg-ink-900 px-3 py-2 text-sm text-mist placeholder:text-faint focus:border-keystone-500 focus:outline-none ${className}`}
+      className={`w-full rounded-md border border-line-strong bg-ink-900 px-3 py-2 text-sm text-mist placeholder:text-faint focus:border-focus focus:outline-none ${className}`}
       {...rest}
     />
   );
@@ -114,7 +114,7 @@ export function SuccessBanner({ message }: { message: string | null | undefined 
 export function Spinner({ label }: { label?: string }) {
   return (
     <div className="flex items-center gap-2 text-sm text-haze">
-      <Loader2 className="h-4 w-4 animate-spin text-purple-400" />
+      <Loader2 className="h-4 w-4 animate-spin text-accent" />
       {label && <span>{label}</span>}
     </div>
   );
@@ -132,7 +132,7 @@ export function EmptyState({ title, body, action }: { title: string; body?: stri
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-950/80 p-4 backdrop-blur-sm" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4 backdrop-blur-sm" onClick={onClose}>
       <div className="panel w-full max-w-lg p-5 shadow-2xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <header className="mb-3 flex items-center justify-between">
           <h3 className="text-sm font-semibold">{title}</h3>

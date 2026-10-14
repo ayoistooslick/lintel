@@ -1,62 +1,180 @@
 @import "tailwindcss";
 
-@theme {
-  /* Lintel: purple and white, inspired by Tabbycat's interface */
-  --color-ink-950: #1a1a2e;
-  --color-ink-900: #252542;
-  --color-ink-850: #2d2d4f;
-  --color-ink-800: #3a3a5c;
-  --color-ink-750: #4a4a6e;
-  --color-ink-700: #5c5c82;
-  --color-ink-600: #727298;
-  --color-ink-500: #8a8aac;
-  --color-line: #2d2d4f;
-  --color-line-strong: #3d3d5c;
-  --color-mist: #f5f3ff;
-  --color-haze: #b8b5d4;
-  --color-faint: #6d6b8a;
-  --color-keystone-50: #ffffff;
-  --color-keystone-100: #f0edff;
-  --color-keystone-200: #d8d4ff;
-  --color-keystone-300: #b8b0ff;
-  --color-keystone-400: #8a7ef5;
-  --color-keystone-500: #6b5ce7;
-  --color-keystone-600: #5a4bd1;
-  --color-keystone-700: #4a3db8;
-  --color-moss-500: #4ade80;
-  --color-moss-600: #22c55e;
-  --color-rose-500: #f87171;
-  --color-rose-600: #ef4444;
-  --color-amber-400: #fbbf24;
-  --color-amber-500: #f59e0b;
-  --color-lavender-400: #c4b5fd;
-  --color-lavender-500: #a78bfa;
-  --font-sans: "Nunito", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+/*
+  Lintel theme tokens.
+
+  Brand palette: Ink Black #111111, Pure White #FFFFFF, Soft Gray #F5F5F5,
+  Graphite #292929, Muted Gray #737373, Signal Green #B8F36B.
+
+  Utilities inline these variables so swapping html.dark repaints the whole
+  app from one class. Light and dark define separate surface levels, borders,
+  text tiers, accent values and accessible success / warning / danger colors.
+*/
+
+@theme inline {
+  --font-sans: var(--ui-sans);
+  --font-display: var(--ui-display);
+  --font-mono: var(--ui-mono);
+
+  /* Surface levels */
+  --color-ink-950: var(--page);
+  --color-ink-900: var(--surface-1);
+  --color-ink-850: var(--surface-2);
+  --color-ink-800: var(--surface-3);
+  --color-ink-750: var(--surface-4);
+  --color-ink-700: var(--surface-5);
+  --color-ink-600: var(--surface-disabled);
+  --color-ink-500: var(--gray);
+
+  /* Borders */
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+
+  /* Text tiers */
+  --color-mist: var(--text-1);
+  --color-haze: var(--text-2);
+  --color-faint: var(--text-3);
+
+  /* Primary action: solid ink on light, solid white on dark */
+  --color-primary: var(--btn);
+  --color-primary-hover: var(--btn-hover);
+  --color-on-primary: var(--on-btn);
+
+  /* Signal green: fills, active indicators and accessible green text */
+  --color-signal: var(--signal);
+  --color-signal-hover: var(--signal-hover);
+  --color-on-signal: #111111;
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-focus: var(--focus);
+  --color-overlay: var(--overlay);
+
+  /* Semantic status colors */
+  --color-moss-400: var(--ok-400);
+  --color-moss-500: var(--ok-500);
+  --color-moss-600: var(--ok-600);
+  --color-rose-400: var(--danger-400);
+  --color-rose-500: var(--danger-500);
+  --color-rose-600: var(--danger-600);
+  --color-amber-400: var(--warn-400);
+  --color-amber-500: var(--warn-500);
+  --color-info: var(--info);
+}
+
+:root {
+  color-scheme: light;
+
+  --ui-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --ui-display: "Manrope", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --ui-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  /* Light surfaces: white page, soft gray panels */
+  --page: #ffffff;
+  --surface-1: #f5f5f5;
+  --surface-2: #eaeaea;
+  --surface-3: #e4e4e4;
+  --surface-4: #dedede;
+  --surface-5: #d4d4d4;
+  --surface-disabled: #cccccc;
+  --gray: #6b6b6b;
+  --border: #e5e5e5;
+  --border-strong: #cfcfcf;
+
+  --text-1: #111111;
+  --text-2: #565656;
+  --text-3: #6b6b6b;
+
+  --btn: #111111;
+  --btn-hover: #292929;
+  --on-btn: #ffffff;
+
+  --signal: #b8f36b;
+  --signal-hover: #a9e45f;
+  --accent: #3f6212;
+  --accent-hover: #324a0e;
+  --focus: #111111;
+  --overlay: rgba(17, 17, 17, 0.55);
+
+  --ok-400: #16a34a;
+  --ok-500: #15803d;
+  --ok-600: #166534;
+  --danger-400: #dc2626;
+  --danger-500: #b91c1c;
+  --danger-600: #991b1b;
+  --warn-400: #b45309;
+  --warn-500: #92400e;
+  --info: #1d4ed8;
+}
+
+html.dark {
+  color-scheme: dark;
+
+  /* Dark surfaces: ink black page, graphite panels */
+  --page: #111111;
+  --surface-1: #1a1a1a;
+  --surface-2: #212121;
+  --surface-3: #292929;
+  --surface-4: #303030;
+  --surface-5: #3a3a3a;
+  --surface-disabled: #444444;
+  --gray: #8a8a8a;
+  --border: #292929;
+  --border-strong: #3d3d3d;
+
+  --text-1: #ffffff;
+  --text-2: #a3a3a3;
+  --text-3: #8a8a8a;
+
+  --btn: #ffffff;
+  --btn-hover: #e8e8e8;
+  --on-btn: #111111;
+
+  --signal: #b8f36b;
+  --signal-hover: #c6f784;
+  --accent: #b8f36b;
+  --accent-hover: #cff894;
+  --focus: #b8f36b;
+  --overlay: rgba(0, 0, 0, 0.7);
+
+  --ok-400: #86efac;
+  --ok-500: #4ade80;
+  --ok-600: #22c55e;
+  --danger-400: #fca5a5;
+  --danger-500: #f87171;
+  --danger-600: #ef4444;
+  --warn-400: #fbbf24;
+  --warn-500: #f59e0b;
+  --info: #93c5fd;
 }
 
 html {
-  background: var(--color-ink-950);
-  color-scheme: dark;
+  background: var(--page);
 }
+
 body {
   margin: 0;
-  background:
-    radial-gradient(1200px 500px at 85% -10%, rgba(107, 92, 231, 0.08), transparent 60%),
-    radial-gradient(900px 420px at -10% 0%, rgba(167, 139, 250, 0.06), transparent 55%),
-    var(--color-ink-950);
-  color: var(--color-mist);
-  font-family: var(--font-sans);
+  background: var(--page);
+  color: var(--text-1);
+  font-family: var(--ui-sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--ui-display);
+}
+
 ::selection {
-  background: rgba(107, 92, 231, 0.4);
+  background: color-mix(in oklab, var(--signal) 45%, transparent);
 }
 
 *:focus-visible {
-  outline: 2px solid var(--color-keystone-500);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -65,20 +183,31 @@ body {
   height: 10px;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--color-ink-600);
+  background: var(--surface-5);
   border-radius: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 @layer components {
   .beam {
     height: 2px;
-    background: linear-gradient(90deg, var(--color-keystone-500), rgba(107, 92, 231, 0.1));
+    background: linear-gradient(90deg, var(--signal), color-mix(in oklab, var(--signal) 5%, transparent) 75%);
   }
   .panel {
-    @apply rounded-lg border border-line bg-ink-850/90 backdrop-blur-sm;
+    @apply rounded-lg border border-line bg-ink-900/90 backdrop-blur-sm;
   }
   .panel-muted {
     @apply rounded-lg border border-line bg-ink-900/60;
@@ -87,6 +216,6 @@ body {
     @apply text-[11px] font-semibold uppercase tracking-[0.14em] text-haze;
   }
   .mono {
-    font-family: var(--font-mono);
+    font-family: var(--ui-mono);
   }
 }

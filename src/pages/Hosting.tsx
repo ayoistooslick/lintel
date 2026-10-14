@@ -49,7 +49,7 @@ export function HostingPage() {
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Hosting</h1>
-          <p className="mt-1 text-sm text-haze">Managed Tabbycat instances — one isolated process, database and storage per tournament.</p>
+          <p className="mt-1 text-sm text-haze">Managed Tabbycat instances, one isolated process, database and storage per tournament.</p>
         </div>
         <Button onClick={() => setShowCreate((v) => !v)}>
           <Plus className="h-4 w-4" />
@@ -130,7 +130,7 @@ export function HostingPage() {
           <div key={instance.id} className="panel flex flex-wrap items-center justify-between gap-3 p-4">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <Link to={`/hosting/${instance.id}`} className="text-sm font-semibold hover:text-keystone-300">
+                <Link to={`/hosting/${instance.id}`} className="text-sm font-semibold hover:text-accent-hover">
                   {instance.name}
                 </Link>
                 <StatusPill status={instance.status} />
@@ -165,7 +165,7 @@ export function HostingPage() {
       </div>
 
       {deploying.length > 0 && (
-        <p className="text-xs text-haze">Instances marked “deploying” or “deleting” finish in the background — this page refreshes automatically.</p>
+        <p className="text-xs text-haze">Instances marked “deploying” or “deleting” finish in the background. This page refreshes automatically.</p>
       )}
     </div>
   );

@@ -35,7 +35,7 @@ export function JobProgress({
       <div className="mb-3 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-sm font-medium">
           {job?.status === "running" || job?.status === "queued" ? (
-            <CircleDashed className="h-4 w-4 animate-spin text-keystone-500" />
+            <CircleDashed className="h-4 w-4 animate-spin text-accent" />
           ) : job?.status === "succeeded" ? (
             <CheckCircle2 className="h-4 w-4 text-moss-500" />
           ) : job?.status === "failed" ? (
@@ -59,7 +59,7 @@ export function JobProgress({
               event.level === "error"
                 ? "text-rose-500"
                 : event.level === "warning"
-                  ? "text-keystone-300"
+                  ? "text-accent"
                   : event.level === "debug"
                     ? "text-faint"
                     : "text-haze"

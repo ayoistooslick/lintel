@@ -8,10 +8,25 @@ const SECRET_KEY_PATTERNS = [
   /credential/i,
 ];
 
+// Credential literals embedded inside otherwise ordinary strings, e.g. a
+// `CREATE ROLE ... PASSWORD '...'` statement passed as a subprocess argument.
+// Key-based redaction cannot catch these because the secret is a value inside
+// an array of strings, not a key.
+function redactString(value: string): string {
+  const quoted = value.replace(
+    /(PASSWORD\s+)(['"])([^'"]+)\2/gi,
+    (_m, head: string, quote: string) => `${head}${quote}[redacted]${quote}`,
+  );
+  const assigned = quoted
+    .replace(/(PGPASSWORD\s*=\s*)([^\s"']+)/gi, (_m, head: string) => `${head}[redacted]`)
+    .replace(/(--password[=\s]+)([^\s"']+)/gi, (_m, head: string) => `${head}[redacted]`);
+  return assigned;
+}
+
 /** Redact values that look sensitive before they reach logs. */
 export function redact(value: unknown): unknown {
   if (value === null || value === undefined) return value;
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return redactString(value);
   if (typeof value === "number" || typeof value === "boolean") return value;
   if (Array.isArray(value)) return value.map((v) => redact(v));
   if (typeof value === "object") {

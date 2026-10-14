@@ -21,7 +21,7 @@ LINTEL_SECRET_KEY=change-me-to-a-long-random-string
 LINTEL_DATA_DIR=./.lintel-data
 LINTEL_DB=./.lintel-data/lintel.sqlite3
 
-# Port range allocated to Tabbycat instances (bound on loopback only; exposed
+# Port range allocated to Tabbycat instances (bound on loopback only, exposed
 # through the authenticated /t/<slug>/ reverse proxy).
 LINTEL_PORT_RANGE_START=8100
 LINTEL_PORT_RANGE_END=8299
@@ -45,7 +45,7 @@ LINTEL_TABBYCAT_WORKERS=2
 LINTEL_AUTO_RESTART=true
 LINTEL_SCHEDULER_ENABLED=true
 
-# PostgreSQL (required — Tabbycat does not support SQLite). Lintel provisions
+# PostgreSQL (required, Tabbycat does not support SQLite). Lintel provisions
 # one database per instance on a shared local cluster.
 LINTEL_PG_HOST=127.0.0.1
 LINTEL_PG_PORT=5432
@@ -75,8 +75,8 @@ The hosting engine provisions real Tabbycat processes, so the host needs:
 | `git` | Clones the official Tabbycat repository (mirrored and cached)  |
 | `node`/`npm` | Builds Tabbycat's front-end assets (once per version)    |
 | `tar` | Packs and restores backup archives                              |
-| `sudo` as `postgres` | Local provisioning default; set `LINTEL_PG_ADMIN_*` to use an explicit admin connection instead |
+| `sudo` as `postgres` | Local provisioning default. Set `LINTEL_PG_ADMIN_*` to use an explicit admin connection instead |
 
 Run `bun run create-admin -- <email> <password>` to create an administrator
-account explicitly — Lintel ships no default admin credentials. The first
+account explicitly. Lintel ships no default admin credentials. The first
 registered account also becomes an administrator.

@@ -61,7 +61,7 @@ export function MaintenancePage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-white">Look after your tournaments</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-mist">Maintenance</h1>
           <p className="mt-1 text-sm text-haze">Health checks, backups you can trust, restores that work, and updates that roll back if something goes wrong.</p>
         </div>
         {list.length > 0 && (
@@ -157,14 +157,14 @@ export function MaintenancePage() {
                       </span>
                       <span className="flex gap-2">
                         <a
-                          className="inline-flex items-center gap-1 text-keystone-300 hover:text-keystone-500"
+                          className="inline-flex items-center gap-1 text-accent hover:text-accent-hover"
                           href={`/api/backups/${backup.id}/download`}
                         >
                           <Download className="h-3 w-3" />
                           Download
                         </a>
                         <button
-                          className="text-keystone-300 hover:text-keystone-500"
+                          className="text-accent hover:text-accent-hover"
                           onClick={() => {
                             setError(null);
                             api
@@ -175,7 +175,7 @@ export function MaintenancePage() {
                         >
                           Test it
                         </button>
-                        <button className="text-keystone-300 hover:text-keystone-500" onClick={() => setRestoreTarget(backup)}>
+                        <button className="text-accent hover:text-accent-hover" onClick={() => setRestoreTarget(backup)}>
                           Restore from this
                         </button>
                         <button className="text-rose-500 hover:text-rose-400" onClick={() => setDeleteTarget(backup)}>

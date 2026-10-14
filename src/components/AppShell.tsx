@@ -1,21 +1,40 @@
 import { useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
-import { Boxes, Hammer, Home, LifeBuoy, Menu, PiggyBank, Settings, Shield, X } from "lucide-react";
+import { Boxes, Hammer, Home, LifeBuoy, Menu, Moon, PiggyBank, Settings, Shield, Sun, X } from "lucide-react";
 import { useAuth } from "../lib/auth";
 import { api } from "../lib/api";
+import { LogoHorizontal } from "./Logo";
 
 const NAV = [
   { to: "/", label: "Home", icon: Home, end: true },
-  { to: "/hosting", label: "Tournaments", icon: Boxes },
+  { to: "/hosting", label: "Hosting", icon: Boxes },
   { to: "/setup", label: "Setup", icon: Hammer },
-  { to: "/maintenance", label: "Look after", icon: LifeBuoy },
-  { to: "/deposit", label: "Payments", icon: PiggyBank },
+  { to: "/maintenance", label: "Maintenance", icon: LifeBuoy },
+  { to: "/deposit", label: "Deposit", icon: PiggyBank },
 ];
+
+function useTheme() {
+  const [dark, setDark] = useState(() =>
+    typeof document !== "undefined" ? document.documentElement.classList.contains("dark") : true,
+  );
+  const toggle = () => {
+    const next = !dark;
+    document.documentElement.classList.toggle("dark", next);
+    try {
+      localStorage.setItem("lintel-theme", next ? "dark" : "light");
+    } catch {
+      /* storage may be unavailable */
+    }
+    setDark(next);
+  };
+  return { dark, toggle };
+}
 
 export function AppShell() {
   const { user, setUser } = useAuth();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+  const { dark, toggle: toggleTheme } = useTheme();
 
   const logout = async () => {
     await api.post("/api/auth/logout");
@@ -28,11 +47,9 @@ export function AppShell() {
       <header className="sticky top-0 z-40 border-b border-line bg-ink-950/85 backdrop-blur">
         <div className="beam" />
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4">
-          <div className="flex items-center gap-6">              <NavLink to="/" className="flex items-center gap-2.5">
-              <span className="inline-block h-5 w-5 rounded-[3px] border-2 border-purple-400 border-b-0 relative">
-                <span className="absolute -top-1.5 left-1/2 h-1.5 w-1 -translate-x-1/2 bg-purple-400" />
-              </span>
-              <span className="text-[15px] font-semibold tracking-tight text-white">Lintel</span>
+          <div className="flex items-center gap-6">
+            <NavLink to="/" className="flex items-center gap-2.5 text-mist" aria-label="Lintel home">
+              <LogoHorizontal className="h-5 w-auto" />
             </NavLink>
             <nav className="hidden items-center gap-1 md:flex">
               {NAV.map((item) => (
@@ -42,7 +59,7 @@ export function AppShell() {
                   end={item.end}
                   className={({ isActive }) =>
                     `flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors ${
-                      isActive ? "bg-purple-500/20 text-white" : "text-haze hover:bg-ink-850 hover:text-mist"
+                      isActive ? "bg-signal/15 text-mist" : "text-haze hover:bg-ink-850 hover:text-mist"
                     }`
                   }
                 >
@@ -59,7 +76,7 @@ export function AppShell() {
                 onClick={() => setMenuOpen((v) => !v)}
                 aria-label="Account menu"
               >
-                <span className="grid h-5 w-5 place-items-center rounded-full bg-keystone-500/20 text-[10px] font-semibold text-keystone-300">
+                <span className="grid h-5 w-5 place-items-center rounded-full bg-signal/20 text-[10px] font-semibold text-accent">
                   {(user?.name ?? user?.email ?? "?").slice(0, 1).toUpperCase()}
                 </span>
                 <span className="hidden max-w-[160px] truncate text-sm sm:block">{user?.name ?? user?.email}</span>
@@ -87,6 +104,14 @@ export function AppShell() {
                 </div>
               )}
             </div>
+            <button
+              className="rounded-md p-2 text-haze hover:bg-ink-850 hover:text-mist"
+              onClick={() => toggleTheme()}
+              aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
+              title={dark ? "Switch to light theme" : "Switch to dark theme"}
+            >
+              {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
             <button
               className="rounded-md p-2 text-haze hover:bg-ink-850 hover:text-mist md:hidden"
               onClick={() => setMenuOpen((v) => !v)}

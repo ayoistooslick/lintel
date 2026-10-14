@@ -3,8 +3,28 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Lintel — hosted Tabbycat tournaments, automated setup, and maintenance in one place." />
-    <title>Lintel — Tabbycat hosting</title>
+    <meta name="description" content="Lintel hosts, sets up and maintains Tabbycat debate tournaments in one place." />
+    <meta name="theme-color" content="#111111" />
+    <title>Lintel | Tabbycat hosting, setup and maintenance</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      // Apply the stored theme before first paint so the page never flashes.
+      (function () {
+        try {
+          var stored = localStorage.getItem("lintel-theme");
+          var dark = stored ? stored === "dark" : !window.matchMedia("(prefers-color-scheme: light)").matches;
+          document.documentElement.classList.toggle("dark", dark);
+        } catch (e) {
+          document.documentElement.classList.add("dark");
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

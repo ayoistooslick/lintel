@@ -28,13 +28,13 @@ export function HomePage() {
             Welcome back, friend
           </h1>
           <p className="mt-1 text-sm text-haze">
-            If you are not signed in yet, no worries — the sign-in page is just ahead.
+            If you are not signed in yet, no worries. The sign-in page is just ahead.
           </p>
         </div>
 
-        <Card className="border-2 border-purple-500/20">
+        <Card className="border-2 border-signal/20">
           <div className="text-left">
-            <h2 className="text-lg font-semibold text-white">Tabbycat happens. Lintel handles the messy bits.</h2>
+            <h2 className="text-lg font-semibold text-mist">Tabbycat happens. Lintel handles the messy bits.</h2>
             <p className="mt-4 text-sm leading-relaxed text-haze">
               Free tournament hosting for Tabbycat. Spin up a real Tabbycat server in a click, toss in your teams and motions from a
               CSV, keep an eye on how things are going, back stuff up safely, and update Tabbycat without having a heart attack. One
@@ -43,7 +43,7 @@ export function HomePage() {
             <div className="mt-6 flex flex-wrap gap-3">
               <Link
                 to="/auth?returnTo=/hosting"
-                className="inline-flex items-center gap-2 rounded-md border border-purple-600/40 bg-purple-500 px-4 py-2 text-sm font-medium text-white hover:bg-purple-400"
+                className="inline-flex items-center gap-2 rounded-md border border-primary bg-primary px-4 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover"
               >
                 Get a tournament going
                 <ArrowRight className="h-4 w-4" />
@@ -58,15 +58,15 @@ export function HomePage() {
 
             <div className="mt-8 grid gap-3 text-sm text-haze">
               <div className="flex items-start gap-3">
-                <span className="mt-2 h-1 w-4 shrink-0 bg-purple-400" />
+                <span className="mt-2 h-1 w-4 shrink-0 bg-signal" />
                 Real Tabbycat servers, one per tournament, locked to their own process and database.
               </div>
               <div className="flex items-start gap-3">
-                <span className="mt-2 h-1 w-4 shrink-0 bg-purple-400" />
+                <span className="mt-2 h-1 w-4 shrink-0 bg-signal" />
                 Upload a CSV, get it checked first, then let Tabbycat import it for real.
               </div>
               <div className="flex items-start gap-3">
-                <span className="mt-2 h-1 w-4 shrink-0 bg-purple-400" />
+                <span className="mt-2 h-1 w-4 shrink-0 bg-signal" />
                 Backups that are actually test-restored, and updates that roll back if something breaks.
               </div>
             </div>
@@ -75,24 +75,24 @@ export function HomePage() {
 
         <div className="grid gap-4 lg:grid-cols-3">
           <Card>
-            <h3 className="text-sm font-semibold text-white">Poke at a CSV before it touches a tournament</h3>
+            <h3 className="text-sm font-semibold text-mist">Poke at a CSV before it touches a tournament</h3>
             <p className="mt-1 text-xs leading-relaxed text-haze">
               Upload your Tabbycat CSV and Lintel tells you what is wrong with it before anything gets imported. No surprises in your
               tournament database.
             </p>
           </Card>
           <Card>
-            <h3 className="text-sm font-semibold text-white">Back up with a safety net, roll back with a plan B</h3>
+            <h3 className="text-sm font-semibold text-mist">Back up with a safety net, roll back with a plan B</h3>
             <p className="mt-1 text-xs leading-relaxed text-haze">
               Every backup gets checked by restoring it into a scratch database and comparing the row counts. Restores keep a copy of
               the current stuff, and if the restored tournament does not come back healthy, it puts things back on its own.
             </p>
           </Card>
           <Card>
-            <h3 className="text-sm font-semibold text-white">Update Tabbycat without losing your mind</h3>
+            <h3 className="text-sm font-semibold text-mist">Update Tabbycat without losing your mind</h3>
             <p className="mt-1 text-xs leading-relaxed text-haze">
               Updates grab a tested backup first, then freshen up the Tabbycat code and static files, and check health before calling
-              it done. If the tournament does not wake up healthy, the whole thing rolls back — code, database, and static files.
+              it done. If the tournament does not wake up healthy, the whole thing rolls back, code, database and static files.
             </p>
           </Card>
         </div>
@@ -108,7 +108,7 @@ export function HomePage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight text-white">
+        <h1 className="text-xl font-semibold tracking-tight text-mist">
           Welcome back, {user?.name?.split(" ")[0] ?? "friend"}
         </h1>
         <p className="mt-1 text-sm text-haze">
@@ -117,7 +117,7 @@ export function HomePage() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <Card title="Active tournaments" actions={<Link className="text-xs text-purple-300 hover:text-purple-200" to="/hosting">Manage hosting</Link>}>
+        <Card title="Active tournaments" actions={<Link className="text-xs text-accent hover:text-accent-hover" to="/hosting">Manage hosting</Link>}>
           {instances.loading && <Spinner label="Loading instances…" />}
           {!instances.loading && list.length === 0 && (
             <div className="text-sm text-haze">
@@ -132,7 +132,7 @@ export function HomePage() {
                 className="flex items-center justify-between gap-3 rounded-md border border-line bg-ink-900/60 px-3 py-2.5 hover:border-line-strong"
               >
                 <div>
-                  <div className="text-sm font-medium text-white">{instance.name}</div>
+                  <div className="text-sm font-medium text-mist">{instance.name}</div>
                   <div className="mono text-xs text-haze">/t/{instance.slug}/</div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -154,7 +154,7 @@ export function HomePage() {
               <div key={job.id} className="flex items-center justify-between gap-2 text-sm">
                 <span className="truncate text-mist">
                   <span className="text-haze">{job.type.replace(/\./g, " · ")}</span>
-                  {job.instanceId ? <span className="text-haze"> — {instanceName(job.instanceId)}</span> : null}
+                  {job.instanceId ? <span className="text-haze"> · {instanceName(job.instanceId)}</span> : null}
                 </span>
                 <span className="flex items-center gap-2">
                   <StatusPill status={job.status} />
@@ -175,7 +175,7 @@ export function HomePage() {
               <Link key={req.id} to={`/setup?instance=${req.instanceId}`} className="flex items-center justify-between gap-2 text-sm hover:bg-ink-800/40 rounded px-1 py-1">
                 <span className="truncate">
                   <span className="capitalize">{req.kind}</span>
-                  <span className="text-haze"> — {instanceName(req.instanceId)}</span>
+                  <span className="text-haze"> · {instanceName(req.instanceId)}</span>
                 </span>
                 <StatusPill status={req.status} />
               </Link>
@@ -192,7 +192,7 @@ export function HomePage() {
           <div className="space-y-3">
             {list.slice(0, 4).map((instance) => (
               <div key={instance.id} className="flex items-center justify-between gap-3 text-sm">
-                <span className="truncate text-white">{instance.name}</span>
+                <span className="truncate text-mist">{instance.name}</span>
                 <span className="flex items-center gap-2">
                   <StatusPill status={instance.healthStatus} label={instance.healthStatus} />
                   <span className="text-xs text-faint">{instance.healthCheckedAt ? timeAgo(instance.healthCheckedAt) : "never checked"}</span>
@@ -203,13 +203,13 @@ export function HomePage() {
           </div>
         </Card>
 
-        <Card title="Upcoming maintenance" actions={<Link className="text-xs text-purple-300 hover:text-purple-200" to="/maintenance">Open maintenance</Link>}>
+        <Card title="Upcoming maintenance" actions={<Link className="text-xs text-accent hover:text-accent-hover" to="/maintenance">Open maintenance</Link>}>
           <div className="space-y-1.5">
             {(activity.data?.upcomingMaintenance ?? []).slice(0, 5).map((sched) => (
               <div key={sched.id} className="flex items-center justify-between gap-2 text-sm">
                 <span>
                   {sched.kind === "health_check" ? "Health check" : "Scheduled backup"}{" "}
-                  <span className="text-haze">— {instanceName(sched.instanceId)}</span>
+                  <span className="text-haze">· {instanceName(sched.instanceId)}</span>
                 </span>
                 <span className="text-xs text-faint">in {Math.max(1, Math.round((sched.nextRunAt - Date.now()) / 60000))} min</span>
               </div>
@@ -249,10 +249,10 @@ export function HomePage() {
 
 function QuickAction({ to, icon: Icon, title, body }: { to: string; icon: typeof Boxes; title: string; body: string }) {
   return (
-    <Link to={to} className="group flex items-start gap-3 rounded-md border border-line bg-ink-900/60 px-3 py-2.5 hover:border-purple-500/40">
-      <Icon className="mt-0.5 h-4 w-4 text-purple-400" />
+    <Link to={to} className="group flex items-start gap-3 rounded-md border border-line bg-ink-900/60 px-3 py-2.5 hover:border-accent/40">
+      <Icon className="mt-0.5 h-4 w-4 text-accent" />
       <div>
-        <div className="text-sm font-medium group-hover:text-purple-300">{title}</div>
+        <div className="text-sm font-medium group-hover:text-accent-hover">{title}</div>
         <div className="text-xs text-haze">{body}</div>
       </div>
     </Link>

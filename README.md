@@ -8,7 +8,7 @@ authenticated reverse proxy at `/t/<slug>/`.
 ## What it does
 
 - **Deploy a tournament in one click.** Real Tabbycat (official repo tags,
-  e.g. `v2.11.0`) checked out, front-end assets built, migrations applied,
+  e.g. `v2.12.1`) checked out, front-end assets built, migrations applied,
   tournament imported from CSV, gunicorn serving on a loopback port.
 - **Authenticated routing.** Tournaments are served under `/t/<slug>/`.
   Private tournaments require a Lintel session, public ones are open.
@@ -52,7 +52,7 @@ bun run create-admin -- admin@example.com "a-strong-password"
 
 Open `http://localhost:3000`, sign in, and create a tournament instance.
 Optional: pre-warm a Tabbycat version cache with
-`bun scripts/prepare-version.ts v2.11.0`.
+`bun scripts/prepare-version.ts v2.12.1`.
 
 ## Tests
 
@@ -67,7 +67,7 @@ destroy against actual Tabbycat + PostgreSQL) is split into phases because
 each takes a while:
 
 ```bash
-bun scripts/prepare-version.ts v2.11.0   # warm the version cache once
+bun scripts/prepare-version.ts v2.12.1   # warm the version cache once
 for phase in deploys "backs up" destroys; do
   LINTEL_DATA_DIR=/tmp/lintel-it bun test --preload ./tests/setup.ts \
     tests/integration/deploy.test.ts -t "$phase"

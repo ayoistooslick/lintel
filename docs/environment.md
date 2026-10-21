@@ -33,8 +33,8 @@ LINTEL_BACKUP_RETENTION=30
 
 # Tabbycat source and versions offered for deployment.
 LINTEL_TABBYCAT_REPO=https://github.com/TabbycatDebate/tabbycat.git
-LINTEL_TABBYCAT_VERSIONS=v2.11.0
-LINTEL_DEFAULT_TABBYCAT_VERSION=v2.11.0
+LINTEL_TABBYCAT_VERSIONS=v2.12.1
+LINTEL_DEFAULT_TABBYCAT_VERSION=v2.12.1
 
 # Toolchain used by the hosting engine.
 LINTEL_UV_PATH=uv

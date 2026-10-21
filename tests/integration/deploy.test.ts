@@ -22,7 +22,7 @@ import { hashPassword } from "../../src/server/lib/crypto";
  *     tests/integration/deploy.test.ts -t "<phase>"
  *
  * Phases: "deploys" → "backs up" → "destroys". Requires a warm version cache
- * (bun scripts/prepare-version.ts v2.11.0).
+ * (bun scripts/prepare-version.ts v2.12.1).
  */
 const emit = (message: string) => {
   if (process.env.LINTEL_TEST_VERBOSE) console.log(`  · ${message}`);

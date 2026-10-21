@@ -71,7 +71,7 @@ export const config = {
   autoRestartInstances: boolEnv("LINTEL_AUTO_RESTART", true),
   tabbycatRepoUrl: process.env.LINTEL_TABBYCAT_REPO ?? "https://github.com/TabbycatDebate/tabbycat.git",
   /** Versions offered for new deployments (tags in the official repo). */
-  tabbycatVersions: (process.env.LINTEL_TABBYCAT_VERSIONS ?? "v2.11.0")
+  tabbycatVersions: (process.env.LINTEL_TABBYCAT_VERSIONS ?? "v2.12.1")
     .split(",")
     .map((v) => v.trim())
     .filter(Boolean),

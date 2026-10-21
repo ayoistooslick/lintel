@@ -2,7 +2,7 @@ import { ensureVersionReady } from "../src/server/tabbycat/prepare";
 
 const version = process.argv[2];
 if (!version) {
-  console.error("Usage: bun scripts/prepare-version.ts <tag>   e.g. v2.11.0");
+  console.error("Usage: bun scripts/prepare-version.ts <tag>   e.g. v2.12.1");
   process.exit(1);
 }
 

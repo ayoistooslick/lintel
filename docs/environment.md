@@ -6,8 +6,15 @@ first run and persists it inside the data directory. **Never commit real
 secrets.**
 
 ```bash
-# Port the Lintel server binds to (Freebuff injects PORT automatically).
+# Port the Lintel server binds to. PORT is preferred; SERVER_PORT is the
+# Pterodactyl allocation fallback.
 PORT=3000
+
+# Optional public hostname supplied by the panel or reverse proxy. Do not set
+# this to 0.0.0.0. If omitted, the startup log reports the allocation IP and
+# port when SERVER_IP is available but does not claim a public URL.
+LINTEL_PUBLIC_HOSTNAME=
+LINTEL_PUBLIC_SCHEME=http
 
 # Public base URL used in links sent to browsers (no trailing slash).
 LINTEL_BASE_URL=http://localhost:3000
@@ -17,7 +24,8 @@ LINTEL_BASE_URL=http://localhost:3000
 # once and persisted (0600) at <data dir>/master.key.
 LINTEL_SECRET_KEY=change-me-to-a-long-random-string
 
-# Where Lintel keeps its database, instance files, backups and uploads.
+# Where Lintel keeps its database, instance files, backups and uploads. Mount
+# this entire directory on persistent panel storage.
 LINTEL_DATA_DIR=./.lintel-data
 LINTEL_DB=./.lintel-data/lintel.sqlite3
 
@@ -80,3 +88,35 @@ The hosting engine provisions real Tabbycat processes, so the host needs:
 Run `bun run create-admin -- <email> <password>` to create an administrator
 account explicitly. Lintel ships no default admin credentials. The first
 registered account also becomes an administrator.
+
+## Panel deployment checklist
+
+The repository is a Bun application, so a Python-oriented panel must still
+provide Node.js/npm. Install dependencies once from the repository directory:
+
+```bash
+npm install --include=dev
+```
+
+Use this Startup Command:
+
+```bash
+bash scripts/panel-start.sh
+```
+
+The server binds to `0.0.0.0` and reads `PORT` first, then `SERVER_PORT`, then
+`LINTEL_PORT`. `SERVER_IP` or `P_SERVER_IP` is used only for diagnostic output;
+it is never treated as proof of public reachability. Set
+`LINTEL_PUBLIC_HOSTNAME` only when the panel or reverse proxy provides a real
+hostname. The exact public URL is then `scheme://hostname:port`, unless the
+panel terminates TLS or maps the allocation through a different external port.
+
+Persist the whole `LINTEL_DATA_DIR` directory. It contains the Lintel SQLite
+metadata database, the Tabbycat source and virtual environments, per-instance
+data and media, uploads, logs, and backup archives. A panel allocation alone
+does not guarantee persistence across container recreation.
+
+The panel also needs PostgreSQL 13+, its client tools, `uv`, Python 3.11,
+Git, Node.js/npm, `tar`, and either passwordless `sudo -u postgres` access or
+the explicit `LINTEL_PG_ADMIN_*` connection variables. No external managed
+database is substituted for PostgreSQL.

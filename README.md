@@ -147,9 +147,33 @@ and a non-persistent disk will lose them on restart.
 
 If the host runs PostgreSQL on the same box and you can run commands as the
 PostgreSQL system user, passwordless `sudo -u postgres psql` is the easiest
-path. If not, set `LINTEL_PG_ADMIN_USER`, `LINTEL_PG_ADMIN_PASSWORD`, and
-the host/port/database details so Lintel can provision instance databases
-itself.
+path. If not, set `LINTEL_PG_ADMIN_USER`, `LINTEL_PG_ADMIN_PASSWORD`, and the
+host/port/database details so Lintel can provision instance databases itself.
+
+### Python hosting panels based on Pterodactyl
+
+Lintel itself is a Bun application; the panel being marketed as a Python panel
+does not change the runtime required by this repository. The panel image must
+provide Node.js/npm so Bun can be launched, plus the Tabbycat prerequisites
+listed in `docs/environment.md`.
+
+From the repository directory, run the installation command once whenever the
+dependencies change:
+
+```bash
+npm install --include=dev
+```
+
+Set the panel Startup Command to:
+
+```bash
+bash scripts/panel-start.sh
+```
+
+The launcher resolves the repository directory from its own location, checks
+that dependencies are installed, and keeps the Bun server in the foreground.
+Lintel applies its own metadata migrations before listening; the Tabbycat
+instance migrations run asynchronously during each instance deployment.
 
 ## Security notes
 

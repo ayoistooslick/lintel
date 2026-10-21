@@ -50,9 +50,14 @@ function resolveMasterSecret(): { secret: string; generated: boolean } {
 const master = resolveMasterSecret();
 
 export const config = {
-  port: intEnv("PORT", intEnv("LINTEL_PORT", 3000)),
-  host: process.env.LINTEL_HOST ?? "0.0.0.0",
-  baseUrl: (process.env.LINTEL_BASE_URL ?? `http://localhost:${intEnv("PORT", intEnv("LINTEL_PORT", 3000))}`).replace(/\/+$/, ""),
+  port: intEnv("PORT", intEnv("SERVER_PORT", intEnv("LINTEL_PORT", 3000))),
+  host: "0.0.0.0",
+  publicHostname: process.env.LINTEL_PUBLIC_HOSTNAME ?? process.env.PUBLIC_HOSTNAME ?? "",
+  allocationIp: process.env.SERVER_IP ?? process.env.P_SERVER_IP ?? "",
+  baseUrl: (process.env.LINTEL_BASE_URL ??
+    (process.env.LINTEL_PUBLIC_HOSTNAME ?? process.env.PUBLIC_HOSTNAME
+      ? `${process.env.LINTEL_PUBLIC_SCHEME ?? "http"}://${process.env.LINTEL_PUBLIC_HOSTNAME ?? process.env.PUBLIC_HOSTNAME}:${intEnv("PORT", intEnv("SERVER_PORT", intEnv("LINTEL_PORT", 3000)))}`
+      : `http://localhost:${intEnv("PORT", intEnv("SERVER_PORT", intEnv("LINTEL_PORT", 3000)))}`)).replace(/\/+$/, ""),
   secretKey: master.secret,
   secretKeyGenerated: master.generated,
   dataDir,

@@ -51,7 +51,13 @@ function serveSpa(req: Request): Response {
 }
 
 async function main() {
-  log.info("starting Lintel", { port: config.port, dataDir: config.dataDir });
+  log.info("starting Lintel", {
+    bindAddress: config.host,
+    port: config.port,
+    dataDir: config.dataDir,
+    publicHostname: config.publicHostname || undefined,
+    allocationIp: config.allocationIp || undefined,
+  });
   const migrations = runMigrations();
   if (migrations.applied.length > 0) log.info("applied migrations", { versions: migrations.applied });
   if (config.secretKeyGenerated) {
@@ -86,7 +92,18 @@ async function main() {
     },
   });
 
-  log.info("listening", { url: `http://0.0.0.0:${server.port}` });
+  const configuredUrl = config.publicHostname
+    ? `${process.env.LINTEL_PUBLIC_SCHEME ?? "http"}://${config.publicHostname}:${server.port}`
+    : null;
+  log.info("listening", {
+    bindAddress: config.host,
+    port: server.port,
+    accessUrl: configuredUrl ?? undefined,
+    allocation: config.allocationIp ? `${config.allocationIp}:${server.port}` : undefined,
+    publicUrlNote: configuredUrl
+      ? "Using LINTEL_PUBLIC_HOSTNAME; verify the panel allocation and external routing match this hostname."
+      : "Public hostname is not configured. Use the panel allocation IP and port to construct the access URL; 0.0.0.0 is only the bind address.",
+  });
 
   // Background reconciliation and prerequisite probing (non-fatal).
   void reconcileInstances()

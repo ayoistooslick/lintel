@@ -38,26 +38,52 @@ export function finishMaintenanceTask(
   summary?: string,
   detail?: Record<string, unknown>,
 ): void {
+  // Only a task that is still open is updated, so a late failure cannot
+  // overwrite a result that already succeeded.
   getDb()
-    .query("UPDATE maintenance_tasks SET status = ?, summary = COALESCE(?, summary), detail = ?, finished_at = ? WHERE id = ?")
+    .query(
+      "UPDATE maintenance_tasks SET status = ?, summary = COALESCE(?, summary), detail = ?, finished_at = ? WHERE id = ? AND status = 'running'",
+    )
     .run(status, summary ?? null, json(detail ?? {}), now(), id);
 }
 
-/** Clear stale in-progress maintenance tasks whose backing job no longer exists. */
+/**
+ * Close out in-progress maintenance tasks whose backing job is gone (for
+ * example after an application restart). Without this, a task that lost its job
+ * stays "running" forever and the Maintenance page shows work that is not
+ * happening.
+ */
 export function clearStaleMaintenanceTasks(instanceId: string, limit = 50): string[] {
   const stale = getDb()
-    .query("SELECT id FROM maintenance_tasks WHERE instance_id = ? AND status = 'running' ORDER BY created_at ASC LIMIT ?")
-    .all(instanceId, limit) as { id: string }[];
+    .query(
+      "SELECT id, job_id FROM maintenance_tasks WHERE instance_id = ? AND status = 'running' ORDER BY created_at ASC LIMIT ?",
+    )
+    .all(instanceId, limit) as { id: string; job_id: string | null }[];
   const cleared: string[] = [];
   for (const row of stale) {
-    const stillRunning = getDb()
-      .query("SELECT id FROM jobs WHERE id = ? AND status IN ('queued','running')").get(row.id) as { id: string } | undefined;
+    // Compare against the job the task recorded; a missing job_id means the
+    // task has no backer at all.
+    const stillRunning = row.job_id
+      ? (getDb()
+          .query("SELECT id FROM jobs WHERE id = ? AND status IN ('queued','running')")
+          .get(row.job_id) as { id: string } | undefined)
+      : undefined;
     if (!stillRunning) {
-      finishMaintenanceTask(row.id, "failed", undefined, { note: "Backing job no longer exists; dropped" });
+      finishMaintenanceTask(row.id, "failed", "This operation was interrupted and did not finish", {
+        note: "Its background job no longer exists",
+      });
       cleared.push(row.id);
     }
   }
   return cleared;
+}
+
+/** Same as above for every instance; used once at startup. */
+export function clearAllStaleMaintenanceTasks(): string[] {
+  const ids = getDb()
+    .query("SELECT DISTINCT instance_id FROM maintenance_tasks WHERE status = 'running'")
+    .all() as { instance_id: string }[];
+  return ids.flatMap((row) => clearStaleMaintenanceTasks(row.instance_id));
 }
 
 export function listMaintenanceTasks(instanceId: string, limit = 100): MaintenanceTaskRow[] {

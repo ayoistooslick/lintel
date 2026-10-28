@@ -3,9 +3,10 @@ import path from "node:path";
 import { config } from "./config";
 import { createLogger } from "./lib/logger";
 import { getDb } from "./db";
-import { listAllInstances, updateInstance, type InstanceRow } from "./instances/service";
+import { listAllInstances, reassignPortIfConflictingWithPanel, updateInstance, type InstanceRow } from "./instances/service";
 import { isProcessAlive } from "./tabbycat/exec";
-import { probeInstance } from "./tabbycat/runtime";
+import { probeInstance, writeInstanceSettings } from "./tabbycat/runtime";
+import { clearAllStaleMaintenanceTasks } from "./maintenance/tasks";
 import { enqueueJob, getJob } from "./jobs/queue";
 
 const log = createLogger("boot");
@@ -27,10 +28,47 @@ export async function reconcileInstances(): Promise<void> {
       });
     }
   }
+  // Maintenance work that lost its job is closed out, so the UI never shows a
+  // task as running when nothing is doing the work.
+  const cleared = clearAllStaleMaintenanceTasks();
+  if (cleared.length > 0) log.info("closed out interrupted maintenance tasks", { count: cleared.length });
+
+  // Older versions stored an encrypted copy of each tournament's administrator
+  // password. Lintel signs owners in with a server-side session instead and
+  // never reads that column again, so the leftover ciphertext is removed rather
+  // than kept at rest.
+  const legacySecrets = getDb()
+    .query("UPDATE instances SET admin_password_enc = NULL WHERE admin_password_enc IS NOT NULL")
+    .run();
+  if (legacySecrets.changes > 0) {
+    log.info("removed stored instance administrator passwords", { count: legacySecrets.changes });
+  }
 }
 
 async function reconcileOne(instance: InstanceRow): Promise<void> {
+  // A panel restart claims its own port before instances are brought back, so a
+  // tournament that was handed that port must be moved to a free one first —
+  // otherwise it can never bind again.
+  const reassigned = reassignPortIfConflictingWithPanel(instance);
+  instance = reassigned.instance;
+
   const codeExists = existsSync(path.join(instance.dir, "code", "tabbycat", "manage.py"));
+
+  // Refresh the generated Django settings so an instance always runs with the
+  // settings module this version of Lintel expects. When a running instance's
+  // settings actually changed (typically after a Lintel upgrade), restart it so
+  // the live process picks the new module up instead of serving stale values.
+  let settingsChanged = false;
+  if (codeExists) {
+    try {
+      settingsChanged = writeInstanceSettings(instance);
+    } catch (err) {
+      log.warn("could not refresh generated settings", {
+        instance: instance.slug,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
 
   if (instance.status === "deploying") {
     const job = instance.deploy_job_id ? getJob(instance.deploy_job_id) : null;
@@ -62,6 +100,21 @@ async function reconcileOne(instance: InstanceRow): Promise<void> {
       const probe = await probeInstance(instance);
       if (probe.ok) {
         log.info("instance survived restart", { instance: instance.slug, pid: instance.pid });
+        if (settingsChanged) {
+          const pendingRestart = getDb()
+            .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running')")
+            .get(instance.id);
+          if (!pendingRestart) {
+            log.info("restarting instance to pick up updated settings", { instance: instance.slug });
+            enqueueJob({
+              type: "instance.restart",
+              instanceId: instance.id,
+              ownerId: instance.user_id,
+              payload: { instanceId: instance.id },
+              priority: 30,
+            });
+          }
+        }
         return;
       }
     }

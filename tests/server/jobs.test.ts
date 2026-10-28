@@ -11,9 +11,10 @@ import {
   recoverInterruptedJobs,
 } from "../../src/server/jobs/queue";
 import { runScheduler } from "../../src/server/jobs/worker";
+import { resolveJobOwner } from "../../src/server/jobs/handlers";
 import { getDb, now } from "../../src/server/db";
 import { config } from "../../src/server/config";
-import { createInstanceRow } from "../../src/server/instances/service";
+import { createInstanceRow, updateInstance } from "../../src/server/instances/service";
 import { freshDb, insertUserDirect } from "./helpers";
 
 describe("job queue", () => {
@@ -130,5 +131,44 @@ describe("job queue", () => {
     runScheduler();
     const still = getDb().query("SELECT COUNT(*) AS c FROM jobs WHERE type = 'maintenance.health_check'").get() as { c: number };
     expect(still.c).toBe(1);
+  });
+
+  test("scheduled backups are attributed to the instance owner, not to a blank user", () => {
+    // Regression: the scheduler used to enqueue maintenance.backup jobs with
+    // ownerId NULL, and the handler then wrote "" into backups.user_id (NOT
+    // NULL, FK to users). Every scheduled backup failed with
+    // "FOREIGN KEY constraint failed" on every run.
+    const userId = insertUserDirect("scheduled-backup-owner@example.test");
+    const instance = createInstanceRow({
+      userId,
+      name: "Scheduled",
+      slug: "scheduled-tourn",
+      version: config.defaultTabbycatVersion,
+      rounds: 4,
+      dir: "/tmp/scheduled-tourn",
+    });
+    updateInstance(instance.id, { status: "running" });
+    getDb()
+      .query(
+        `INSERT INTO schedules (id, instance_id, kind, enabled, interval_minutes, next_run_at, last_run_at, created_at)
+         VALUES ('sch_backup', ?, 'backup', 1, 1440, ?, NULL, ?)`,
+      )
+      .run(instance.id, now() - 1000, now());
+    runScheduler();
+    const job = getDb()
+      .query("SELECT * FROM jobs WHERE type = 'maintenance.backup' AND instance_id = ?")
+      .get(instance.id) as { owner_id: string | null } | undefined;
+    expect(job).toBeDefined();
+    expect(job!.owner_id).toBe(userId);
+  });
+
+  test("resolveJobOwner falls back to the instance owner for ownerless jobs", () => {
+    const owner = { user_id: "usr_instance_owner" };
+    expect(resolveJobOwner("usr_job", owner)).toBe("usr_job");
+    // Ownerless scheduled jobs take the instance owner so FK-required rows
+    // (backups.user_id) can be written.
+    expect(resolveJobOwner(null, owner)).toBe("usr_instance_owner");
+    expect(resolveJobOwner(undefined, owner)).toBe("usr_instance_owner");
+    expect(resolveJobOwner(null, null)).toBe("");
   });
 });

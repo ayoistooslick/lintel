@@ -46,9 +46,9 @@ const badgeTones: Record<string, string> = {
   danger: "bg-rose-500/10 text-rose-500 border-rose-500/30",
 };
 
-export function Badge({ tone = "neutral", children }: { tone?: keyof typeof badgeTones; children: ReactNode }) {
+export function Badge({ tone = "neutral", children, className = "" }: { tone?: keyof typeof badgeTones; children: ReactNode; className?: string }) {
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeTones[tone]}`}>
+    <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeTones[tone]} ${className}`}>
       {children}
     </span>
   );

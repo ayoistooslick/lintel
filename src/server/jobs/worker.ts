@@ -20,18 +20,21 @@ const log = createLogger("worker");
 let workerId = `w-${newId("w").slice(2)}`;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+let recoveryTimer: ReturnType<typeof setInterval> | null = null;
 const inFlight = new Set<string>();
 
 export function startWorker(): void {
   if (pollTimer) return;
-  const recovered = recoverInterruptedJobs();
-  if (recovered.requeued || recovered.failed) {
-    log.info("recovered interrupted jobs", recovered);
-  }
+  runRecovery();
   pollTimer = setInterval(() => {
     void tick();
   }, config.jobPollIntervalMs);
   pollTimer.unref?.();
+  // Jobs orphaned by a restart stay "running" with a stale heartbeat. Recover
+  // them periodically rather than waiting for the next boot, but never touch
+  // jobs this process is still executing.
+  recoveryTimer = setInterval(() => runRecovery(), 30_000);
+  recoveryTimer.unref?.();
   if (config.schedulerEnabled) {
     schedulerTimer = setInterval(() => {
       runScheduler();
@@ -42,11 +45,24 @@ export function startWorker(): void {
   log.info("job worker started", { workerId, concurrency: config.jobConcurrency });
 }
 
+function runRecovery(): void {
+  try {
+    const recovered = recoverInterruptedJobs({ excludeIds: new Set(inFlight) });
+    if (recovered.requeued || recovered.failed) {
+      log.info("recovered interrupted jobs", recovered);
+    }
+  } catch (err) {
+    log.error("interrupted-job recovery failed", { message: err instanceof Error ? err.message : String(err) });
+  }
+}
+
 export function stopWorker(): void {
   if (pollTimer) clearInterval(pollTimer);
   if (schedulerTimer) clearInterval(schedulerTimer);
+  if (recoveryTimer) clearInterval(recoveryTimer);
   pollTimer = null;
   schedulerTimer = null;
+  recoveryTimer = null;
 }
 
 async function tick(): Promise<void> {
@@ -100,7 +116,7 @@ export function runScheduler(): void {
   try {
     const due = getDb()
       .query(
-        `SELECT s.* FROM schedules s
+        `SELECT s.*, i.user_id AS owner_user_id FROM schedules s
          LEFT JOIN instances i ON i.id = s.instance_id
          WHERE s.enabled = 1 AND s.next_run_at <= ?
            AND (s.instance_id IS NULL OR (i.deleted_at IS NULL AND i.status IN ('running','error')))
@@ -111,6 +127,7 @@ export function runScheduler(): void {
       instance_id: string | null;
       kind: "health_check" | "backup";
       interval_minutes: number;
+      owner_user_id: string | null;
     }[];
 
     for (const schedule of due) {
@@ -129,7 +146,7 @@ export function runScheduler(): void {
         enqueueJob({
           type,
           instanceId: schedule.instance_id,
-          ownerId: null,
+          ownerId: schedule.owner_user_id ?? null,
           payload: schedule.kind === "backup" ? { kind: "scheduled", label: "scheduled daily backup" } : {},
           priority: 200,
           maxAttempts: 2,

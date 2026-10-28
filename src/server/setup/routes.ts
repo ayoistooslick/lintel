@@ -4,7 +4,9 @@ import path from "node:path";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { config } from "../config";
 import { getDb, json, now, parseJson } from "../db";
-import { badRequest, conflict, forbidden, notFound } from "../lib/errors";
+import { AppError, badRequest, conflict, forbidden, notFound } from "../lib/errors";
+import { readTournamentConfig } from "../tabbycat/config";
+import { describeInstanceFailure, InstanceScriptError } from "../tabbycat/python";
 import { recordAudit } from "../lib/audit";
 import { newId } from "../lib/ids";
 import { currentUser, parseBody } from "../lib/guards";
@@ -46,22 +48,39 @@ function ownedRequest(c: { req: { param: (k: string) => string } }, userId: stri
   return request;
 }
 
+/**
+ * A single setting's new value. Values keep their JSON type (the setting may be
+ * a yes/no, a number, text, or a list), because Tabbycat's preferences are
+ * typed and coercing everything to a string is what made earlier validation
+ * disagree with the instance.
+ */
+const changeValueSchema = z.union([
+  z.string().max(20_000),
+  z.number(),
+  z.boolean(),
+  z.array(z.string().max(500)).max(64),
+]);
+
 const configureSchema = z.object({
   name: z
     .string()
     .trim()
-    .min(1)
-    .max(100)
-    .refine((v) => !v.startsWith("-"), "Name cannot start with a dash")
+    .min(1, "Enter a tournament name.")
+    .max(100, "Tournament names must be 100 characters or fewer.")
+    .optional(),
+  shortName: z
+    .string()
+    .trim()
+    .max(25, "The short name must be 25 characters or fewer.")
     .optional(),
   changes: z
     .array(
       z.object({
-        key: z.string().trim().min(1).max(200),
-        value: z.string().max(2000),
+        key: z.string().trim().min(1, "Every change needs a setting name.").max(200),
+        value: changeValueSchema,
       }),
     )
-    .max(50)
+    .max(200)
     .default([]),
 });
 
@@ -102,6 +121,29 @@ function toSetupDto(row: {
 export function registerSetupRoutes(app: Hono<AppEnv>) {
   app.get("/api/setup/items", (c) => c.json({ items: IMPORT_ITEM_KINDS }));
 
+  /**
+   * The tournament's current settings, read straight from the instance so the
+   * page shows real values, real labels and the choices its Tabbycat version
+   * defines. Reading goes through PostgreSQL, so it also works while the
+   * tournament is stopped.
+   */
+  app.get("/api/instances/:id/tournament-settings", async (c) => {
+    const user = currentUser(c);
+    const instance = ownedInstance(c, user.id, user.role === "admin");
+    if (!["running", "stopped", "error"].includes(instance.status)) {
+      throw conflict("Deploy this tournament before reading its settings.");
+    }
+    try {
+      const settings = await readTournamentConfig(instance);
+      return c.json({ config: settings });
+    } catch (err) {
+      throw new AppError(
+        "conflict",
+        err instanceof InstanceScriptError ? err.message : describeInstanceFailure(String(err)),
+      );
+    }
+  });
+
   app.get("/api/instances/:id/setup/requests", (c) => {
     const user = currentUser(c);
     const instance = ownedInstance(c, user.id, user.role === "admin");
@@ -124,7 +166,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
     let payload: Record<string, unknown>;
     if (kind === "configure") {
       const body = parseBody(configureSchema, raw);
-      payload = { name: body.name, changes: body.changes };
+      payload = { name: body.name, shortName: body.shortName, changes: body.changes };
     } else {
       const body = parseBody(importSchema, raw);
       for (const uploadId of body.uploadIds) {
@@ -149,7 +191,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
       action: "setup.create_request",
       targetType: "setup_request",
       targetId: id,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
       meta: { kind, instance: instance.slug },
     });
     const row = getDb().query("SELECT * FROM setup_requests WHERE id = ?").get(id) as Parameters<typeof toSetupDto>[0];
@@ -202,7 +244,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
       action: "setup.apply",
       targetType: "setup_request",
       targetId: request.id,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
     });
     return c.json({ job: toJobDto(job) }, 201);
   });

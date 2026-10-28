@@ -2,10 +2,26 @@ import path from "node:path";
 import { existsSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { config } from "../config";
 import { getDb, json, now, parseJson } from "../db";
-import { getInstance, updateInstance, type InstanceRow } from "../instances/service";
+import { getInstance, releaseInstancePort, updateInstance, type InstanceRow } from "../instances/service";
 import { instanceEnv, instancePaths } from "../tabbycat/runtime";
 import { venvDir, type Emit } from "../tabbycat/prepare";
 import { runCommandOrThrow } from "../tabbycat/exec";
+import {
+  readTournamentConfig,
+  validateTournamentChanges,
+  applyTournamentChanges,
+  summarizeIssues,
+  TabbycatConfigError,
+} from "../tabbycat/config";
+import {
+  preferenceValueMap,
+  validatePreferenceChanges,
+  validatePreferenceRelationships,
+  validateTournamentName,
+  type NormalizedChange,
+  type PreferenceIssue,
+  type TournamentConfig,
+} from "../../shared/preferences";
 import {
   deployInstance,
   destroyInstance,
@@ -19,6 +35,7 @@ import { finishMaintenanceTask, startMaintenanceTask } from "../maintenance/task
 import { validateUploads, type ImportItemKind } from "../setup/csv";
 import { newId } from "../lib/ids";
 import type { JobRow } from "./queue";
+import type { ValidationReport } from "../../shared/types";
 
 export interface JobContext {
   job: JobRow;
@@ -29,77 +46,13 @@ export interface JobContext {
 
 export type JobHandler = (ctx: JobContext) => Promise<unknown>;
 
-function manageEnv(instance: InstanceRow): Record<string, string> {
-  return { ...instanceEnv(instance) };
+/** Turn an engine failure into a sentence a tournament organiser can act on. */
+function describeConfigFailure(err: unknown): string {
+  if (err instanceof TabbycatConfigError) return err.message;
+  const message = err instanceof Error ? err.message : String(err);
+  return `Could not read the tournament's settings: ${message}`;
 }
 
-async function runManageStdin(
-  instance: InstanceRow,
-  args: string[],
-  stdin: string,
-  emit: Emit,
-  step: string,
-): Promise<string> {
-  const paths = instancePaths(instance);
-  const venvPython = path.join(venvDir(instance.tabbycat_version), "bin", "python");
-  emit(`$ manage.py ${args.join(" ")}`, { step });
-  const res = await runCommandOrThrow(venvPython, ["manage.py", ...args], {
-    cwd: paths.djangoDir,
-    timeoutMs: 300_000,
-    env: manageEnv(instance),
-    input: stdin,
-    onLine: (l) => emit(l, { level: "debug", step }),
-  });
-  return res.stdout;
-}
-
-async function fetchPreferences(instance: InstanceRow): Promise<Record<string, unknown>> {
-  const paths = instancePaths(instance);
-  const venvPython = path.join(venvDir(instance.tabbycat_version), "bin", "python");
-  // exportconfig --compact outputs JSON but Django's Decimal type isn't JSON
-  // serializable. Use a Python wrapper that handles Decimal -> string conversion.
-  const pythonScript = `
-import json
-import sys
-from decimal import Decimal
-
-class DecimalEncoder(json.JSONEncoder):
-    def default(self, obj):
-        if isinstance(obj, Decimal):
-            return str(obj)
-        return super().default(obj)
-
-# Run exportconfig and capture output
-from django.core.management import call_command
-from io import StringIO
-
-old_stdout = sys.stdout
-sys.stdout = captured = StringIO()
-try:
-    call_command('exportconfig', '--compact')
-finally:
-    sys.stdout = old_stdout
-
-output = captured.getvalue()
-# exportconfig may print log lines; find the JSON object
-start = output.find('{')
-end = output.rfind('}')
-if start == -1 or end == -1:
-    print('{}')
-else:
-    json_str = output[start:end+1]
-    data = json.loads(json_str)
-    print(json.dumps(data, cls=DecimalEncoder))
-`;
-  const res = await runCommandOrThrow(venvPython, ["-c", pythonScript], {
-    cwd: paths.djangoDir,
-    timeoutMs: 120_000,
-    env: manageEnv(instance),
-  });
-  const stdout = res.stdout.trim();
-  if (!stdout) throw new Error("Could not read tournament preferences from the instance");
-  return JSON.parse(stdout) as Record<string, unknown>;
-}
 
 function ensureSchedules(instanceId: string): void {
   const db = getDb();
@@ -125,6 +78,22 @@ function ensureSchedules(instanceId: string): void {
 // Handlers
 // ---------------------------------------------------------------------------
 
+/**
+ * Resolve who a maintenance job should be attributed to.
+ *
+ * Some maintenance jobs (scheduled backups, health checks) are enqueued by the
+ * scheduler without a user. Rows written for them still need a real user id:
+ * `backups.user_id` is NOT NULL with a foreign key to users, so writing ""
+ * fails with `FOREIGN KEY constraint failed` on every run. Fall back to the
+ * instance's owner.
+ */
+export function resolveJobOwner(
+  jobOwnerId: string | null | undefined,
+  instance: { user_id: string } | null | undefined,
+): string {
+  return jobOwnerId ?? instance?.user_id ?? "";
+}
+
 const deploy: JobHandler = async ({ job, payload, emit, heartbeat }) => {
   const instanceId = job.instance_id ?? (payload.instanceId as string);
   const result = await deployInstance(instanceId, (m, o) => {
@@ -147,7 +116,10 @@ const remove: JobHandler = async ({ job, emit }) => {
     .all(instanceId) as { id: string }[];
   for (const b of backups) deleteBackupFile(b.id);
   getDb().query("DELETE FROM schedules WHERE instance_id = ?").run(instanceId);
+  getDb().query("DELETE FROM uploads WHERE instance_id = ?").run(instanceId);
   updateInstance(instanceId, { status: "deleted", deleted_at: now(), pid: null });
+  // Give the port back to the pool so a future tournament can use it.
+  releaseInstancePort(instanceId);
   return { deleted: true, backupsRemoved: backups.length };
 };
 
@@ -197,12 +169,17 @@ const backup: JobHandler = async ({ job, payload, emit, heartbeat }) => {
   const instanceId = job.instance_id!;
   const kind = (payload.kind as "manual" | "scheduled" | "pre-update" | "pre-restore") ?? "manual";
   const label = (payload.label as string) ?? "";
-  const result = await createBackup(instanceId, job.owner_id ?? "", kind, (m, o) => {
+  // Scheduled backups are enqueued without an owner. Attribute them to the
+  // instance's owner so the backups table (user_id NOT NULL, FK to users)
+  // accepts the row instead of failing with a FOREIGN KEY error on every run.
+  const instance = getInstance(instanceId);
+  const ownerId = resolveJobOwner(job.owner_id, instance);
+  if (ownerId === "") throw new Error("Cannot record who owns this backup because the instance owner is unknown");
+  const result = await createBackup(instanceId, ownerId, kind, (m, o) => {
     heartbeat();
     emit(m, o);
   }, label);
-  const retention = config.maxInstances > 0 ? Number(process.env.LINTEL_BACKUP_RETENTION ?? 30) : 30;
-  const pruned = pruneBackups(instanceId, Number.isFinite(retention) ? retention : 30);
+  const pruned = pruneBackups(instanceId, config.backupRetention);
   if (pruned.length > 0) emit(`Pruned ${pruned.length} old backup(s) beyond the retention limit`, { step: "prune" });
   return { backupId: result.id, sha256: result.sha256, sizeBytes: result.size_bytes, pruned };
 };
@@ -240,13 +217,13 @@ const update: JobHandler = async ({ job, payload, emit, heartbeat }) => {
   const instance = getInstance(instanceId)!;
   const task = startMaintenanceTask({
     instanceId,
-    userId: job.owner_id,
+    userId: resolveJobOwner(job.owner_id, instance),
     kind: "update",
     jobId: job.id,
     summary: `Update ${instance.tabbycat_version} → ${target}`,
   });
   emit("Taking a pre-update backup", { step: "update" });
-  const pre = await createBackup(instanceId, job.owner_id ?? "", "pre-update", (m, o) => {
+  const pre = await createBackup(instanceId, resolveJobOwner(job.owner_id, instance), "pre-update", (m, o) => {
     heartbeat();
     emit(m, o);
   }, `pre-update ${instance.tabbycat_version}`);
@@ -273,11 +250,29 @@ const setupValidate: JobHandler = async ({ payload, emit }) => {
     | { id: string; instance_id: string; kind: string; payload: string }
     | undefined;
   if (!request) throw new Error("Setup request not found");
-  const instance = getInstance(request.instance_id)!;
-  const reqPayload = parseJson<{ changes?: { key: string; value: string }[]; uploads?: string[] }>(request.payload, {});
+  const reqPayload = parseJson<{
+    name?: string;
+    shortName?: string;
+    changes?: { key: string; value: unknown }[];
+    uploads?: string[];
+  }>(request.payload, {});
   getDb().query("UPDATE setup_requests SET status = 'draft', updated_at = ? WHERE id = ?").run(now(), requestId);
 
-  let report;
+  const instance = getInstance(request.instance_id);
+  if (!instance) {
+    const report: ValidationReport = {
+      ok: false,
+      checkedAt: now(),
+      files: [],
+      issues: [{ severity: "error", message: "This tournament no longer exists, so there is nothing to change." }],
+    };
+    getDb()
+      .query("UPDATE setup_requests SET status = 'invalid', validation_report = ?, updated_at = ? WHERE id = ?")
+      .run(json(report), now(), requestId);
+    return report;
+  }
+
+  let report: ValidationReport;
   if (request.kind === "import") {
     const files = (reqPayload.uploads ?? []).map((uploadId) => {
       const row = getDb().query("SELECT filename, path FROM uploads WHERE id = ?").get(uploadId) as
@@ -291,51 +286,7 @@ const setupValidate: JobHandler = async ({ payload, emit }) => {
       step: "validate",
     });
   } else {
-    const issues: { message: string; severity: "error" | "warning"; field?: string }[] = [];
-    let current: Record<string, unknown> = {};
-    try {
-      emit("Reading the tournament's current preferences", { step: "validate" });
-      current = await fetchPreferences(instance);
-    } catch (err) {
-      issues.push({
-        message: `Could not read preferences from the instance: ${err instanceof Error ? err.message : err}`,
-        severity: "error",
-      });
-    }
-    for (const change of reqPayload.changes ?? []) {
-      if (!(change.key in current)) {
-        issues.push({
-          field: change.key,
-          message: `"${change.key}" is not a valid tournament preference`,
-          severity: "error",
-        });
-        continue;
-      }
-      const existing = current[change.key];
-      const value = change.value;
-      const coerces =
-        typeof existing === "boolean"
-          ? ["true", "false", "1", "0", "yes", "no"].includes(value.toLowerCase())
-          : typeof existing === "number"
-            ? !Number.isNaN(Number(value))
-            : true;
-      if (!coerces) {
-        issues.push({
-          field: change.key,
-          message: `"${value}" is not valid for ${change.key} (expected ${typeof existing})`,
-          severity: "error",
-        });
-      }
-    }
-    report = {
-      ok: issues.every((i) => i.severity !== "error"),
-      checkedAt: now(),
-      files: [] as { filename: string; rows: number; kind: string }[],
-      issues,
-    };
-    emit(`Validated ${(reqPayload.changes ?? []).length} setting change(s): ${issues.filter((i) => i.severity === "error").length} error(s)`, {
-      step: "validate",
-    });
+    report = await validateConfigureRequest(instance, reqPayload, emit);
   }
 
   getDb()
@@ -344,72 +295,158 @@ const setupValidate: JobHandler = async ({ payload, emit }) => {
   return report;
 };
 
+/**
+ * Validate a tournament configuration change.
+ *
+ * Three layers run in order, and each one is a real check rather than a repeat
+ * of the last:
+ *
+ *   1. the tournament's own current settings are read from the instance;
+ *   2. metadata checks (type, choices, list limits) plus the cross-field rules
+ *      Tabbycat's settings form applies are evaluated against those values;
+ *   3. the instance itself validates every value through the preference's own
+ *      Django form field and serializer.
+ *
+ * The values that pass are recorded in the report, and that is exactly what
+ * the apply step later writes, so a change can never be validated as one thing
+ * and applied as another.
+ */
+async function validateConfigureRequest(
+  instance: InstanceRow,
+  reqPayload: { name?: string; shortName?: string; changes?: { key: string; value: unknown }[] },
+  emit: Emit,
+): Promise<ValidationReport> {
+  const changes = reqPayload.changes ?? [];
+  const issues: PreferenceIssue[] = [];
+  emit("Reading the tournament's current settings", { step: "validate" });
+
+  let config: TournamentConfig | undefined;
+  try {
+    config = await readTournamentConfig(instance);
+  } catch (err) {
+    return {
+      ok: false,
+      checkedAt: now(),
+      files: [],
+      issues: [{ severity: "error", message: describeConfigFailure(err) }],
+    };
+  }
+
+  // Tournament name and short name live in Tabbycat, not in Lintel's records.
+  let name: string | null = null;
+  let shortName: string | null = null;
+  if (reqPayload.name !== undefined && reqPayload.name !== null) {
+    const checked = validateTournamentName(reqPayload.name, "name");
+    if (!checked.ok) issues.push({ field: "name", severity: "error", message: checked.message });
+    else name = checked.value;
+  }
+  if (reqPayload.shortName !== undefined && reqPayload.shortName !== null) {
+    const checked = validateTournamentName(reqPayload.shortName, "shortName");
+    if (!checked.ok) issues.push({ field: "shortName", severity: "error", message: checked.message });
+    else shortName = checked.value;
+  }
+
+  const local = validatePreferenceChanges(config.preferences, changes);
+  issues.push(...local.issues);
+
+  if (local.ok) {
+    issues.push(...validatePreferenceRelationships(local.normalized, preferenceValueMap(config)));
+  }
+
+  let normalized: NormalizedChange[] = local.normalized;
+  const hasErrors = () => issues.some((i) => i.severity === "error");
+  if (!hasErrors() && (normalized.length > 0 || name !== null || shortName !== null)) {
+    try {
+      const authoritative = await validateTournamentChanges(instance, {
+        changes: normalized,
+        name,
+        shortName,
+      });
+      config = authoritative.config;
+      for (const issue of authoritative.issues) {
+        if (!issues.some((existing) => existing.field === issue.field && existing.message === issue.message)) {
+          issues.push(issue);
+        }
+      }
+    } catch (err) {
+      issues.push({ severity: "error", message: describeConfigFailure(err) });
+    }
+  }
+
+  const errors = issues.filter((i) => i.severity === "error").length;
+  emit(
+    errors === 0
+      ? `Checked ${normalized.length} setting(s) against the installed Tabbycat: all good`
+      : `Checked ${changes.length} change(s): ${errors} problem(s) to fix before saving`,
+    { level: errors === 0 ? "info" : "warning", step: "validate" },
+  );
+
+  return {
+    ok: !hasErrors(),
+    checkedAt: now(),
+    files: [],
+    issues,
+    preferenceConfig: config,
+    normalizedChanges: hasErrors() ? [] : normalized,
+    name,
+    shortName,
+  };
+}
+
 const setupConfigure: JobHandler = async ({ job, payload, emit, heartbeat }) => {
   const requestId = payload.requestId as string;
-  const request = getDb().query("SELECT * FROM setup_requests WHERE id = ?").get(requestId) as {
-    instance_id: string;
-    payload: string;
-  };
-  const instance = getInstance(request.instance_id)!;
-  const reqPayload = parseJson<{ name?: string; changes?: { key: string; value: string }[] }>(request.payload, {});
+  const request = getDb().query("SELECT * FROM setup_requests WHERE id = ?").get(requestId) as
+    | { instance_id: string; payload: string; validation_report: string | null }
+    | undefined;
+  if (!request) throw new Error("Setup request not found");
+  const instance = getInstance(request.instance_id);
+  if (!instance) throw new Error("This tournament no longer exists, so nothing was changed.");
+
+  const report = parseJson<ValidationReport | null>(request.validation_report, null);
+  if (!report?.ok) {
+    throw new Error("These changes have not passed validation yet, so nothing was applied.");
+  }
+
+  // Apply exactly the values that validation approved, never a re-read of the
+  // form, so what was checked is what gets written.
+  const changes: NormalizedChange[] = report.normalizedChanges ?? [];
+  const name = report.name ?? null;
+  const shortName = report.shortName ?? null;
+
   getDb().query("UPDATE setup_requests SET status = 'running', job_id = ? WHERE id = ?").run(job.id, requestId);
 
   try {
-    if (reqPayload.name && reqPayload.name !== instance.name) {
-      emit("Updating the tournament name", { step: "configure" });
-      heartbeat();
-      await runManageStdin(
-        instance,
-        ["shell"],
-        `
-import os
-from tournaments.models import Tournament
-t = Tournament.objects.get(slug=os.environ["LINTEL_T_SLUG"])
-t.name = os.environ["LINTEL_T_NAME"]
-t.short_name = os.environ["LINTEL_T_SHORT_NAME"]
-t.save()
-print("renamed")
-`,
-        emit,
-        "configure",
-      ).catch(async (err) => {
-        // runManageStdin doesn't know the slug env; retry with full env below.
-        throw err;
-      });
-    }
-    const changes = reqPayload.changes ?? [];
     if (changes.length > 0) {
-      emit(`Applying ${changes.length} tournament setting(s)`, { step: "configure" });
-      heartbeat();
-      const stagingDir = path.join(instancePaths(instance).root, "setup");
-      mkdirSync(stagingDir, { recursive: true });
-      const configFile = path.join(stagingDir, `config-${requestId}.json`);
-      const configObj: Record<string, unknown> = {};
-      const current = await fetchPreferences(instance);
-      for (const change of changes) {
-        const existing = current[change.key];
-        if (typeof existing === "boolean") {
-          configObj[change.key] = ["true", "1", "yes"].includes(change.value.toLowerCase());
-        } else if (typeof existing === "number") {
-          configObj[change.key] = Number(change.value);
-        } else {
-          configObj[change.key] = change.value;
-        }
-      }
-      writeFileSync(configFile, JSON.stringify(configObj, null, 2));
-      await runManageStdin(instance, ["importconfig", configFile], "", emit, "configure");
-      rmSync(configFile, { force: true });
+      emit(`Saving ${changes.length} tournament setting(s)`, { step: "configure" });
     }
+    if (name !== null) emit(`Renaming the tournament to "${name}"`, { step: "configure" });
+    if (shortName !== null) emit(`Setting the short name to "${shortName}"`, { step: "configure" });
+    heartbeat();
+
+    const result = await applyTournamentChanges(instance, { changes, name, shortName });
+    if (!result.ok) {
+      throw new Error(summarizeIssues(result.issues));
+    }
+
+    // Keep Lintel's own list in step with the tournament's real name.
+    if (name !== null && name !== instance.name) {
+      updateInstance(instance.id, { name });
+    }
+
     getDb()
       .query("UPDATE setup_requests SET status = 'succeeded', error = NULL, updated_at = ? WHERE id = ?")
       .run(now(), requestId);
-    emit("Configuration applied", { step: "configure" });
-    return { applied: changes.length };
+    emit(
+      `Saved and verified ${result.applied.length} setting(s)${name !== null ? " and the tournament name" : ""}`,
+      { step: "configure" },
+    );
+    return { applied: result.applied, renamed: name };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    emit(`Nothing was changed: ${message}`, { level: "error", step: "configure" });
     getDb()
       .query("UPDATE setup_requests SET status = 'failed', error = ?, updated_at = ? WHERE id = ?")
-      .run(message, now(), requestId);
+      .run(message.slice(0, 4000), now(), requestId);
     throw err;
   }
 };
@@ -446,20 +483,20 @@ const setupImport: JobHandler = async ({ job, payload, emit, heartbeat }) => {
     const items: string[] = [];
     for (const file of files) {
       const kind = file.filename.toLowerCase().replace(/\.csv$/, "") as ImportItemKind;
-      const parsedText = file.text;
-      // Normalize: ensure trailing blank line (Tabbycat requires it).
-      const normalized = parsedText.replace(/\s*$/, "\n\n");
-      // Re-serialize via parse to guarantee well-formed CSV.
-      const reparsed = validateUploads([{ filename: file.filename, text: normalized }]);
-      void reparsed;
+      // Tabbycat's anorak importer requires the file to end with a blank line;
+      // everything else is written through exactly as uploaded, so what was
+      // validated is precisely what gets imported.
+      const normalized = file.text.replace(/\s*$/, "\n\n");
       writeFileSync(path.join(stagingDir, `${kind}.csv`), normalized);
       items.push(kind);
     }
 
     emit(`Importing ${items.join(", ")} into ${instance.slug}`, { step: "import" });
-    await runManageStdin(
-      instance,
+    const venvPython = path.join(venvDir(instance.tabbycat_version), "bin", "python");
+    await runCommandOrThrow(
+      venvPython,
       [
+        "manage.py",
         "importtournament",
         stagingDir,
         "--importer",
@@ -470,9 +507,12 @@ const setupImport: JobHandler = async ({ job, payload, emit, heartbeat }) => {
         "--items",
         ...items,
       ],
-      "",
-      emit,
-      "import",
+      {
+        cwd: instancePaths(instance).djangoDir,
+        timeoutMs: 600_000,
+        env: instanceEnv(instance),
+        onLine: (line) => emit(line, { level: "debug", step: "import" }),
+      },
     );
     heartbeat();
 
@@ -496,6 +536,23 @@ export const handlers: Record<string, JobHandler> = {
   "instance.start": start,
   "instance.stop": stop,
   "instance.restart": restart,
+  "instance.redeploy": async ({ job, emit, heartbeat }) => {
+    const instance = getInstance(job.instance_id!);
+    if (!instance) throw new Error("Instance not found");
+    if (instance.status === "running") {
+      await stopRunningInstance(instance.id, emit);
+      heartbeat();
+    }
+    if (instance.status === "deploying") {
+      emit(`Instance is already deploying; restarting its deployment`, { step: "redeploy" });
+    }
+    const result = await deployInstance(instance.id, (m, o) => {
+      heartbeat();
+      emit(m, o);
+    });
+    ensureSchedules(instance.id);
+    return result;
+  },
   "maintenance.health_check": healthCheck,
   "maintenance.backup": backup,
   "maintenance.restore": restore,
@@ -505,4 +562,4 @@ export const handlers: Record<string, JobHandler> = {
   "setup.import": setupImport,
 };
 
-export { ensureSchedules, fetchPreferences };
+export { ensureSchedules };

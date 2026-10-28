@@ -47,8 +47,17 @@ describe("authorization", () => {
     });
     expect(del.status).toBe(403);
 
-    const creds = await api(app, "GET", `/api/instances/${instance.id}/admin-credentials`, { user: bob });
-    expect(creds.status).toBe(403);
+    // Signing in to someone else's tournament, reading its settings, or
+    // creating a setup request for it must all be refused.
+    const signIn = await api(app, "POST", `/api/instances/${instance.id}/tabbycat-session`, { user: bob });
+    expect(signIn.status).toBe(403);
+    const settings = await api(app, "GET", `/api/instances/${instance.id}/tournament-settings`, { user: bob });
+    expect(settings.status).toBe(403);
+    const setup = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
+      user: bob,
+      body: { kind: "configure", changes: [] },
+    });
+    expect(setup.status).toBe(403);
   });
 
   test("admins can inspect any instance but role changes cannot self-demote", async () => {

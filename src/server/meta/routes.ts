@@ -26,6 +26,12 @@ export function registerMetaRoutes(app: Hono<AppEnv>) {
     });
   });
 
+  app.get("/api/hosting/status", async (c) => {
+    currentUser(c);
+    const available = await import("../tabbycat/postgres").then((m) => m.isPostgresAvailableForHosting());
+    return c.json({ hostingAvailable: available, note: available ? undefined : "PostgreSQL is not reachable; hosting new tournaments requires a running PostgreSQL cluster Lintel can talk to." });
+  });
+
   app.get("/api/versions", (c) => {
     currentUser(c);
     return c.json({

@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { ArrowRight, Boxes, Hammer, LifeBuoy } from "lucide-react";
+import { AlertTriangle, ArrowRight, Boxes, Hammer, LifeBuoy } from "lucide-react";
 import { useApi, type InstanceDto, type JobDto } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Badge, Card, Spinner, StatusPill, timeAgo } from "../components/ui";
@@ -15,6 +15,8 @@ export function HomePage() {
   const { user } = useAuth();
   const instances = useApi<{ instances: InstanceDto[] }>("/api/instances", { pollMs: 5000 });
   const activity = useApi<ActivityPayload>("/api/activity", { pollMs: 5000 });
+  const hosting = useApi<{ hostingAvailable: boolean; note?: string }>("/api/hosting/status");
+  const hostingUnavailable = hosting.data?.note ?? "PostgreSQL is not reachable. Start a PostgreSQL cluster Lintel can talk to, or set the hosting connection variables so Lintel can provision role and instance databases.";
 
   const list = instances.data?.instances ?? [];
   const active = list.filter((i) => i.status === "running");
@@ -115,6 +117,19 @@ export function HomePage() {
           {user?.email} · {user?.role === "admin" ? "you are the boss" : "organizer"}
         </p>
       </div>
+
+      {!hosting.data?.hostingAvailable && (
+        <div className="rounded-md border border-amber-500/30 bg-amber-500/5 p-4">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+            <div>
+              <div className="font-medium text-sm text-mist">Hosting is not available right now</div>
+              <p className="mt-1 text-sm leading-relaxed text-haze">{hostingUnavailable}</p>
+              <p className="mt-2 text-xs text-haze">Lintel itself is running and your account is fine. Only the part that creates and runs Tabbycat tournaments needs PostgreSQL.</p>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card title="Active tournaments" actions={<Link className="text-xs text-accent hover:text-accent-hover" to="/hosting">Manage hosting</Link>}>

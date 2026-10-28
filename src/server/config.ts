@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
 import path from "node:path";
+import { createLogger } from "./lib/logger";
 
 function intEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -49,15 +50,48 @@ function resolveMasterSecret(): { secret: string; generated: boolean } {
 
 const master = resolveMasterSecret();
 
+const port = intEnv("PORT", intEnv("SERVER_PORT", intEnv("LINTEL_PORT", 3000)));
+
+/**
+ * The public base URL is typically injected as a preview URL like
+ * `https://8104-<workspace>.e2b.app`, with the port embedded in the first
+ * hostname label. When the panel later starts on a different port, that URL
+ * goes stale and every tournament link Lintel hands out points at a dead
+ * address. Normalize that first label back onto the port Lintel really listens
+ * on, and log the normalization so operators can see it.
+ */
+function resolveBaseUrl(): string {
+  const raw = (
+    process.env.LINTEL_BASE_URL ??
+    (process.env.LINTEL_PUBLIC_HOSTNAME ?? process.env.PUBLIC_HOSTNAME
+      ? `${process.env.LINTEL_PUBLIC_SCHEME ?? "http"}://${process.env.LINTEL_PUBLIC_HOSTNAME ?? process.env.PUBLIC_HOSTNAME}`
+      : `http://localhost:${port}`)
+  ).replace(/\/+$/, "");
+  try {
+    const url = new URL(raw);
+    const label = url.hostname.match(/^(\d+)-(.+)$/);
+    if (label && Number(label[1]) !== port) {
+      const previous = url.origin;
+      url.hostname = `${port}-${label[2]}`;
+      createLogger("config").info("normalized the public base URL onto the panel's actual port", {
+        configured: previous,
+        used: url.origin,
+        port,
+      });
+      return url.origin;
+    }
+  } catch {
+    // An unusable URL is reported at startup rather than half-repaired.
+  }
+  return raw;
+}
+
 export const config = {
-  port: intEnv("PORT", intEnv("SERVER_PORT", intEnv("LINTEL_PORT", 3000))),
+  port,
   host: "0.0.0.0",
   publicHostname: process.env.LINTEL_PUBLIC_HOSTNAME ?? process.env.PUBLIC_HOSTNAME ?? "",
   allocationIp: process.env.SERVER_IP ?? process.env.P_SERVER_IP ?? "",
-  baseUrl: (process.env.LINTEL_BASE_URL ??
-    (process.env.LINTEL_PUBLIC_HOSTNAME ?? process.env.PUBLIC_HOSTNAME
-      ? `${process.env.LINTEL_PUBLIC_SCHEME ?? "http"}://${process.env.LINTEL_PUBLIC_HOSTNAME ?? process.env.PUBLIC_HOSTNAME}:${intEnv("PORT", intEnv("SERVER_PORT", intEnv("LINTEL_PORT", 3000)))}`
-      : `http://localhost:${intEnv("PORT", intEnv("SERVER_PORT", intEnv("LINTEL_PORT", 3000)))}`)).replace(/\/+$/, ""),
+  baseUrl: resolveBaseUrl(),
   secretKey: master.secret,
   secretKeyGenerated: master.generated,
   dataDir,
@@ -71,6 +105,16 @@ export const config = {
   portRangeEnd: intEnv("LINTEL_PORT_RANGE_END", 8299),
   maxInstances: intEnv("LINTEL_MAX_INSTANCES", 10),
   jobConcurrency: intEnv("LINTEL_JOB_CONCURRENCY", 2),
+  backupRetention: intEnv("LINTEL_BACKUP_RETENTION", 30),
+  /**
+   * Proxies whose X-Forwarded-For header may be trusted. Empty (the default)
+   * means the header is ignored, so callers cannot forge their own address to
+   * dodge rate limits.
+   */
+  trustedProxies: (process.env.LINTEL_TRUSTED_PROXIES ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean),
   jobPollIntervalMs: intEnv("LINTEL_JOB_POLL_MS", 700),
   schedulerEnabled: boolEnv("LINTEL_SCHEDULER_ENABLED", true),
   autoRestartInstances: boolEnv("LINTEL_AUTO_RESTART", true),
@@ -87,10 +131,49 @@ export const config = {
   nodeMaxWorkers: intEnv("LINTEL_TABBYCAT_WORKERS", 2),
   logLineLimit: intEnv("LINTEL_LOG_LINE_LIMIT", 2000),
   isTest: process.env.NODE_ENV === "test" || process.env.LINTEL_TEST === "1",
+  /**
+   * PostgreSQL is now optional for the app process itself. When the operator
+   * provides an explicit admin connection, Lintel can still provision roles and
+   * instance databases against it. Otherwise it starts with PostgreSQL reported
+   * as unavailable and lets the admin surface describe the gap.
+   */
+  pgAdminUser: process.env.LINTEL_PG_ADMIN_USER ?? "",
+  pgAdminHost: process.env.LINTEL_PG_ADMIN_HOST ?? "",
+  pgAdminPort: process.env.LINTEL_PG_ADMIN_PORT ?? "",
+  pgAdminPassword: process.env.LINTEL_PG_ADMIN_PASSWORD ?? "",
+  pgAdminDb: process.env.LINTEL_PG_ADMIN_DB ?? "",
+  /**
+   * The chat assistant calls any OpenAI-compatible /chat/completions endpoint
+   * (OpenRouter's free open-source models by default; Baseten, Groq, a local
+   * Ollama, or anything else accepted by LINTEL_AI_BASE_URL). Only the model,
+   * base URL and key are configurable — there is deliberately no provider SDK.
+   */
+  aiBaseUrl: process.env.LINTEL_AI_BASE_URL ?? "https://openrouter.ai/api/v1",
+  aiApiKey: process.env.LINTEL_AI_API_KEY ?? "",
+  aiModel: process.env.LINTEL_AI_MODEL ?? "meta-llama/llama-3.3-70b-instruct:free",
+  aiMaxToolRounds: intEnv("LINTEL_AI_TOOL_ROUNDS", 6),
 };
 
 if (!config.defaultTabbycatVersion) {
   config.defaultTabbycatVersion = config.tabbycatVersions[0]!;
+}
+
+if (config.tabbycatVersions.length === 0) {
+  throw new Error("LINTEL_TABBYCAT_VERSIONS must list at least one Tabbycat release tag.");
+}
+if (config.portRangeEnd < config.portRangeStart) {
+  throw new Error(
+    `LINTEL_PORT_RANGE_END (${config.portRangeEnd}) must not be lower than LINTEL_PORT_RANGE_START (${config.portRangeStart}).`,
+  );
+}
+if (config.jobConcurrency < 1) {
+  throw new Error("LINTEL_JOB_CONCURRENCY must be at least 1.");
+}
+if (config.maxInstances < 1) {
+  throw new Error("LINTEL_MAX_INSTANCES must be at least 1.");
+}
+if (config.backupRetention < 1) {
+  throw new Error("LINTEL_BACKUP_RETENTION must be at least 1.");
 }
 
 for (const dir of [

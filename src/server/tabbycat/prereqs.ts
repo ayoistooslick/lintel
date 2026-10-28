@@ -27,8 +27,9 @@ export async function checkPrerequisites(force = false): Promise<Prerequisite[]>
     detail: py && py.code === 0 ? py.stdout.trim() : `uv could not find Python ${config.pythonVersion} (it is downloaded on demand)`,
   });
 
-  // Tabbycat requires PostgreSQL; the cluster is started and the application
-  // role is provisioned on demand.
+  // Lintel's own metadata lives in a local SQLite file, so the app process can
+  // run with no PostgreSQL at all. Tabbycat does require PostgreSQL, so the
+  // hosting engine is the thing that needs it.
   let pgOk = false;
   let pgDetail = "";
   try {
@@ -38,7 +39,10 @@ export async function checkPrerequisites(force = false): Promise<Prerequisite[]>
   } catch (err) {
     pgDetail = err instanceof Error ? err.message : String(err);
   }
-  if (pgOk) {
+
+  // If the cluster is reachable (or we have an explicit admin connection),
+  // also confirm the client tooling exists.
+  if (pgOk || process.env.LINTEL_PG_ADMIN_USER) {
     for (const tool of ["psql", "pg_dump", "pg_restore"]) {
       const res = await runCommand(tool, ["--version"], { timeoutMs: 10_000 });
       items.push({

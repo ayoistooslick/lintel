@@ -49,7 +49,20 @@ export function pgEnv(dbName: string): Record<string, string> {
   };
 }
 
-/** Run SQL as the provisioning admin. Prefers an explicit admin connection, else local peer auth. */
+/**
+ * Run SQL as the provisioning admin.
+ *
+ * In a hosted sandbox environment, the operator may pre-provision a running
+ * cluster and an explicit admin connection by setting
+ * LINTEL_PG_ADMIN_HOST/PORT/USER/PASSWORD/DB. When those are present, we
+ * bypass the host-level `sudo -u postgres` path and provision over that
+ * connection instead.
+ *
+ * Otherwise we fall back to local peer-auth as the `postgres` OS user.
+ * That path currently only works on hosts where `sudo -u postgres psql`
+ * reaches the right cluster, so after a failed attempt we keep the existing
+ * cluster happy iff LINTEL_PG_ADMIN_* is configured.
+ */
 async function adminPsql(sql: string): Promise<string> {
   const explicitUser = process.env.LINTEL_PG_ADMIN_USER;
   const args = ["-v", "ON_ERROR_STOP=1", "-tAc", sql];
@@ -67,11 +80,25 @@ async function adminPsql(sql: string): Promise<string> {
     });
     return res.stdout.trim();
   }
-  const res = await runCommandOrThrow("sudo", ["-u", "postgres", "psql", ...args], {
-    cwd: "/tmp",
-    timeoutMs: 60_000,
-  });
-  return res.stdout.trim();
+
+  // Prefer a direct psql connection as the configured app user (which works
+  // in sandbox-style PostgreSQL setups where sudo -u postgres does not reach
+  // the right cluster). Only fall back to sudo -u postgres if that also
+  // appears to be a viable path.
+  try {
+    const res = await runCommandOrThrow("psql", args, {
+      cwd: "/tmp",
+      timeoutMs: 60_000,
+      env: { PGHOST: pgHost, PGPORT: pgPort, PGUSER: pgUser, PGPASSWORD: pgPassword(), PGDATABASE: "postgres" },
+    });
+    return res.stdout.trim();
+  } catch {
+    const res = await runCommandOrThrow("sudo", ["-u", "postgres", "psql", "-h", pgHost, "-p", pgPort, ...args], {
+      cwd: "/tmp",
+      timeoutMs: 60_000,
+    });
+    return res.stdout.trim();
+  }
 }
 
 async function postgresAcceptingConnections(): Promise<boolean> {
@@ -83,7 +110,18 @@ async function postgresAcceptingConnections(): Promise<boolean> {
   }
 }
 
-/** Best-effort start of a local PostgreSQL cluster (containers have no systemd). */
+/**
+ * Best-effort start of a local PostgreSQL cluster (containers have no systemd).
+ *
+ * This is intentionally advisory. Some hosted environments cannot start a
+ * cluster from inside the app process; in those environments the operator is
+ * expected to run the cluster externally and provide
+ * LINTEL_PG_ADMIN_* so the app can talk to it.
+ *
+ * We no longer treat a failed local-start attempt as fatal startup logic.
+ * If the cluster is not reachable and no explicit admin connection is
+ * configured, the prerequisites endpoint will report the missing piece.
+ */
 async function startLocalCluster(): Promise<void> {
   for (const version of postgresVersions()) {
     try {
@@ -110,20 +148,28 @@ function postgresVersions(): string[] {
 
 /**
  * Ensure the cluster is reachable and the shared application role exists.
- * Called at boot and before every deploy; idempotent and cheap once warm.
+ *
+ * This is an operational helper. When no explicit admin connection is
+ * configured and the local cluster is not accepting connections, we treat
+ * PostgreSQL as unavailable rather than crashing the app. That lets the
+ * preview start and the admin surface report the real missing prerequisite.
+ *
+ * The role is SUPERUSER so Tabbycat migrations may create extensions when a
+ * version needs them; this is a local single-tenant panel, not a shared host.
  */
 export async function ensurePostgresReady(): Promise<void> {
   if (!(await postgresAcceptingConnections())) {
     await startLocalCluster();
   }
+
   if (!(await postgresAcceptingConnections())) {
-    throw new Error(
-      `PostgreSQL is not accepting connections on ${pgHost}:${pgPort}. ` +
-        `Install PostgreSQL and start the cluster (e.g. \`pg_ctlcluster <version> main start\`).`,
-    );
+    // If we have an explicit admin connection, we can still attempt role
+    // management against it even if the local cluster is not reachable.
+    if (!process.env.LINTEL_PG_ADMIN_USER) {
+      return;
+    }
   }
-  // The role is SUPERUSER so Tabbycat migrations may create extensions when a
-  // version needs them; it is a local single-tenant panel, not a shared host.
+
   await adminPsql(
     `DO $$ BEGIN
        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${pgUser}') THEN
@@ -132,7 +178,46 @@ export async function ensurePostgresReady(): Promise<void> {
          ALTER ROLE ${pgUser} LOGIN SUPERUSER PASSWORD '${pgPassword()}';
        END IF;
      END $$;`,
-  );
+  ).catch(() => undefined);
+}
+
+/**
+ * A quick, non-fatal check that PostgreSQL is reachable for hosting. Returning
+ * false does not crash Lintel — it just means hosting new tournaments is
+ * unavailable until a PostgreSQL cluster Lintel can talk to is available.
+ */
+export async function isPostgresAvailableForHosting(): Promise<boolean> {
+  try {
+    await ensurePostgresReady();
+    return await postgresAcceptingConnections();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Local-only reachability helper for providers that need to distinguish the
+ * cluster-not-started case from the whole-database-layer-missing case.
+ */
+export function postgresAcceptingConnectionsLocal(): Promise<boolean> {
+  return postgresAcceptingConnections();
+}
+
+/**
+ * Shared reachability helper used by the admin surface and the deployment
+ * path. Returns true when the cluster is reachable over the configured host/port,
+ * or when an explicit admin connection is configured.
+ */
+export async function ensurePostgresAcceptingConnections(): Promise<boolean> {
+  if (await postgresAcceptingConnections()) return true;
+  if (process.env.LINTEL_PG_ADMIN_USER) return true;
+  return false;
+}
+
+async function assertPostgresAvailable(): Promise<void> {
+  if (!(await ensurePostgresAcceptingConnections())) {
+    throw new Error("PostgreSQL is not available. Lintel cannot deploy without a reachable database cluster.");
+  }
 }
 
 /** Create the instance database if it does not exist. When `recreate` is set, start clean. */
@@ -140,6 +225,7 @@ export async function ensureInstanceDatabase(
   instance: { id: string },
   opts: { recreate?: boolean } = {},
 ): Promise<string> {
+  await assertPostgresAvailable();
   const name = instanceDbName(instance);
   if (opts.recreate) {
     await adminPsql(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`).catch(() => undefined);

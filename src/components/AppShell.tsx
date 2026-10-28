@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
-import { Boxes, Hammer, Home, LifeBuoy, Menu, Moon, PiggyBank, Settings, Shield, Sun, X } from "lucide-react";
+import { Boxes, Hammer, Home, LifeBuoy, Menu, Moon, PiggyBank, Settings, Shield, Sparkles, Sun, X } from "lucide-react";
 import { useAuth } from "../lib/auth";
 import { api } from "../lib/api";
 import { LogoHorizontal } from "./Logo";
 
 const NAV = [
   { to: "/", label: "Home", icon: Home, end: true },
+  { to: "/assistant", label: "Assistant", icon: Sparkles },
   { to: "/hosting", label: "Hosting", icon: Boxes },
   { to: "/setup", label: "Setup", icon: Hammer },
   { to: "/maintenance", label: "Maintenance", icon: LifeBuoy },

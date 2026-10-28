@@ -6,6 +6,7 @@ export type ErrorCode =
   | "conflict"
   | "rate_limited"
   | "validation_failed"
+  | "service_unavailable"
   | "internal";
 
 const STATUS: Record<ErrorCode, number> = {
@@ -16,6 +17,7 @@ const STATUS: Record<ErrorCode, number> = {
   conflict: 409,
   rate_limited: 429,
   validation_failed: 422,
+  service_unavailable: 503,
   internal: 500,
 };
 
@@ -49,6 +51,9 @@ export function conflict(message: string, details?: unknown): AppError {
 }
 export function validationFailed(message: string, details?: unknown): AppError {
   return new AppError("validation_failed", message, details);
+}
+export function serviceUnavailable(message: string, details?: unknown): AppError {
+  return new AppError("service_unavailable", message, details);
 }
 
 export function errorMessage(err: unknown): string {

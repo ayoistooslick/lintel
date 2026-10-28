@@ -55,6 +55,14 @@ CACHES = {
     }
 }
 
+# Tournament preferences are edited from Lintel, which runs in a separate
+# process from gunicorn. dynamic-preferences caches values per process and only
+# invalidates them in the process that performed the write, so a cached value
+# would keep being served after a settings change. Reading through to the
+# database keeps the running server in step with what Lintel saved.
+DYNAMIC_PREFERENCES = dict(globals().get("DYNAMIC_PREFERENCES", {}))
+DYNAMIC_PREFERENCES["ENABLE_CACHE"] = False
+
 # Sensible timeouts for a shared host.
 CONN_MAX_AGE = 0
 `;

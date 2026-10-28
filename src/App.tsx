@@ -10,6 +10,7 @@ import { MaintenancePage } from "./pages/Maintenance";
 import { DepositPage } from "./pages/Deposit";
 import { AccountPage } from "./pages/Account";
 import { AdminPage } from "./pages/Admin";
+import { AssistantPage } from "./pages/Assistant";
 
 export function App() {
   return (
@@ -23,6 +24,7 @@ export function App() {
         }
       >
         <Route path="/" element={<HomePage />} />
+        <Route path="/assistant" element={<AssistantPage />} />
         <Route path="/hosting" element={<HostingPage />} />
         <Route path="/hosting/:id" element={<InstanceDetailPage />} />
         <Route path="/setup" element={<SetupPage />} />

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { CheckCircle2, FileUp, Search, Settings2, Upload, XCircle } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
+import { CheckCircle2, FileUp, Settings2, Upload, XCircle } from "lucide-react";
 import { api, ApiError, useApi, useJob } from "../lib/api";
 import {
   Badge,
@@ -8,48 +8,64 @@ import {
   Card,
   EmptyState,
   ErrorBanner,
-  Field,
-  Input,
   Select,
   Spinner,
   StatusPill,
   timeAgo,
 } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
+import { TournamentSettings } from "../components/TournamentSettings";
 import type { InstanceDto, JobDto, SetupRequestDto, ValidationReport } from "../shared/types";
+
+const READY_STATUSES = ["running", "stopped", "error"];
 
 export function SetupPage() {
   const [params, setParams] = useSearchParams();
-  const instances = useApi<{ instances: InstanceDto[] }>("/api/instances");
-  const list = useMemo(() => (instances.data?.instances ?? []).filter((i) => ["running", "stopped", "error"].includes(i.status)), [instances.data]);
-  const selectedId = params.get("instance") ?? list[0]?.id ?? null;
+  const instances = useApi<{ instances: InstanceDto[] }>("/api/instances", { pollMs: 8000 });
+  const list = useMemo(
+    () => (instances.data?.instances ?? []).filter((i) => READY_STATUSES.includes(i.status)),
+    [instances.data],
+  );
+  const requested = params.get("instance");
+  const selectedId = requested && list.some((i) => i.id === requested) ? requested : (list[0]?.id ?? null);
   const instance = list.find((i) => i.id === selectedId) ?? null;
 
-  const requests = useApi<{ requests: SetupRequestDto[] }>(selectedId ? `/api/instances/${selectedId}/setup/requests` : null, {
-    pollMs: 5000,
-  });
+  const requests = useApi<{ requests: SetupRequestDto[] }>(
+    selectedId ? `/api/instances/${selectedId}/setup/requests` : null,
+    { pollMs: 8000 },
+  );
 
-  const [tab, setTab] = useState<"configure" | "import">("configure");
+  const [tab, setTab] = useState<"settings" | "import">("settings");
+
+  // Keep the selected tournament in the URL so a link can point at it.
+  useEffect(() => {
+    if (instance && requested !== instance.id) {
+      setParams({ instance: instance.id }, { replace: true });
+    }
+  }, [instance, requested, setParams]);
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight text-mist">Setup</h1>
           <p className="mt-1 text-sm text-haze">
-            Configure tournaments and import data. Tabbycat does the actual work; we just validate everything first so nothing breaks.
+            Change how your tournament behaves and bring in your teams, speakers and motions — without opening Tabbycat.
           </p>
         </div>
         {list.length > 0 && (
-          <div className="w-64">
+          <div className="w-full sm:w-64">
+            <label className="label-caps mb-1 block" htmlFor="setup-instance">
+              Tournament
+            </label>
             <Select
+              id="setup-instance"
               value={selectedId ?? ""}
-              onChange={(e) => setParams({ instance: e.target.value })}
-              aria-label="Select instance"
+              onChange={(event) => setParams({ instance: event.target.value })}
             >
-              {list.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.name} ({i.status})
+              {list.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name} ({item.status})
                 </option>
               ))}
             </Select>
@@ -57,11 +73,21 @@ export function SetupPage() {
         )}
       </div>
 
-      {instances.loading && <Spinner label="Loading instances…" />}
-      {list.length === 0 && !instances.loading && (
+      {instances.loading && <Spinner label="Loading tournaments…" />}
+      {instances.error && <ErrorBanner message={instances.error} />}
+
+      {!instances.loading && list.length === 0 && (
         <EmptyState
-          title="No tournament ready for setup"
-          body="Create a tournament first from the Hosting page. Then come back here to configure it or import data."
+          title="No tournament is ready for setup yet"
+          body="Host a tournament first. Once its deployment finishes you can change its settings and import data from here."
+          action={
+            <Link
+              to="/hosting"
+              className="inline-flex items-center rounded-md border border-primary bg-primary px-3.5 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover"
+            >
+              Go to hosting
+            </Link>
+          }
         />
       )}
 
@@ -70,33 +96,46 @@ export function SetupPage() {
           <div className="flex gap-1 rounded-lg border border-line bg-ink-900/60 p-1">
             {(
               [
-                { id: "configure", label: "Configure tournament", icon: Settings2 },
-                { id: "import", label: "Import CSV data", icon: FileUp },
+                { id: "settings", label: "Tournament settings", icon: Settings2 },
+                { id: "import", label: "Import data from CSV", icon: FileUp },
               ] as const
-            ).map((t) => (
+            ).map((item) => (
               <button
-                key={t.id}
-                onClick={() => setTab(t.id)}
-                className={`flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
-                  tab === t.id ? "bg-signal/15 text-mist" : "text-haze hover:text-mist"
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                aria-pressed={tab === item.id}
+                className={`flex min-w-0 flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
+                  tab === item.id ? "bg-signal/15 text-mist" : "text-haze hover:text-mist"
                 }`}
               >
-                <t.icon className="h-4 w-4" />
-                {t.label}
+                <item.icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
               </button>
             ))}
           </div>
 
-          {tab === "configure" ? <ConfigurePanel instance={instance} /> : <ImportPanel instance={instance} />}
+          {/*
+            Both panels stay mounted and are only hidden, so switching tabs
+            never silently discards changes the user has already typed.
+          */}
+          <div className={tab === "settings" ? undefined : "hidden"} aria-hidden={tab !== "settings"}>
+            <TournamentSettings instance={instance} />
+          </div>
+          <div className={tab === "import" ? undefined : "hidden"} aria-hidden={tab !== "import"}>
+            <ImportPanel instance={instance} />
+          </div>
 
-          <Card title="Request history">
-            {requests.loading && <Spinner label="Loading requests…" />}
+          <Card title="Setup history" className="tight">
+            {requests.loading && <Spinner label="Loading history…" />}
             <div className="space-y-2">
-              {(requests.data?.requests ?? []).slice(0, 10).map((req) => (
-                <RequestRow key={req.id} request={req} />
+              {(requests.data?.requests ?? []).slice(0, 10).map((request) => (
+                <RequestRow key={request.id} request={request} />
               ))}
               {requests.data && requests.data.requests.length === 0 && (
-                <div className="text-sm text-haze">No setup requests for this instance yet.</div>
+                <div className="text-sm text-haze">
+                  Nothing yet. Changes you check or imports you run will be listed here.
+                </div>
               )}
             </div>
           </Card>
@@ -109,36 +148,51 @@ export function SetupPage() {
 function RequestRow({ request }: { request: SetupRequestDto }) {
   const [open, setOpen] = useState(false);
   const report = request.validationReport;
+  const errors = (report?.issues ?? []).filter((issue) => issue.severity === "error");
+  const warnings = (report?.issues ?? []).filter((issue) => issue.severity === "warning");
+  const label = request.kind === "configure" ? "Settings change" : "Data import";
+
   return (
     <div className="rounded-md border border-line bg-ink-900/50 px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-        <div className="flex items-center gap-2">
-          <span className="capitalize">{request.kind}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-mist">{label}</span>
           <StatusPill status={request.status} />
+          {errors.length > 0 && <Badge tone="danger">{errors.length} problem(s)</Badge>}
+          {errors.length === 0 && warnings.length > 0 && <Badge tone="warning">{warnings.length} note(s)</Badge>}
           <span className="text-xs text-faint">{timeAgo(request.createdAt)}</span>
         </div>
-        <div className="flex items-center gap-3">
-          {report && (
-            <button className="text-xs text-accent hover:text-accent-hover" onClick={() => setOpen((v) => !v)}>
-              {open ? "Hide report" : "Validation report"}
-            </button>
-          )}
-        </div>
+        {(report || request.error) && (
+          <button
+            type="button"
+            className="text-xs text-accent hover:text-accent-hover"
+            onClick={() => setOpen((value) => !value)}
+            aria-expanded={open}
+          >
+            {open ? "Hide details" : "Show details"}
+          </button>
+        )}
       </div>
       {request.error && <div className="mt-1 text-xs text-rose-500">{request.error}</div>}
       {open && report && (
         <div className="mt-2 space-y-1 border-t border-line pt-2 text-xs">
           {report.files.length > 0 && (
             <div className="text-haze">
-              Files: {report.files.map((f) => `${f.filename} (${f.rows} rows)`).join(", ")}
+              Files: {report.files.map((file) => `${file.filename} (${file.rows} rows)`).join(", ")}
             </div>
           )}
-          {report.issues.map((issue, idx) => (
-            <div key={idx} className={issue.severity === "error" ? "text-rose-500" : "text-amber-500"}>
-              [{issue.severity}] {issue.file ?? ""} {issue.row ? `row ${issue.row}` : ""} {issue.message}
+          {report.issues.map((issue, index) => (
+            <div
+              key={index}
+              className={issue.severity === "error" ? "text-rose-500" : "text-amber-500"}
+            >
+              {issue.file ? `${issue.file} ` : ""}
+              {issue.field ? `${issue.field}: ` : ""}
+              {issue.row ? `row ${issue.row}: ` : ""}
+              {issue.message}
             </div>
           ))}
-          {report.issues.length === 0 && <div className="text-moss-500">No issues found.</div>}
+          {report.issues.length === 0 && <div className="text-moss-500">No problems found.</div>}
         </div>
       )}
     </div>
@@ -146,260 +200,20 @@ function RequestRow({ request }: { request: SetupRequestDto }) {
 }
 
 // ---------------------------------------------------------------------------
-// Configure
+// CSV import
 // ---------------------------------------------------------------------------
 
-function ConfigurePanel({ instance }: { instance: InstanceDto }) {
-  const [name, setName] = useState("");
-  const [changes, setChanges] = useState<{ key: string; value: string }[]>([]);
-  const [preferences, setPreferences] = useState<Record<string, unknown> | null>(null);
-  const [filter, setFilter] = useState("");
-  const [requestId, setRequestId] = useState<string | null>(null);
-  const [jobId, setJobId] = useState<string | null>(null);
-  const [phase, setPhase] = useState<"idle" | "creating" | "validating" | "validated" | "applying">("idle");
-  const [report, setReport] = useState<ValidationReport | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const job = useJob(jobId);
-
-  const loadCurrent = async () => {
-    setError(null);
-    setPhase("creating");
-    try {
-      const created = await api.post<{ request: SetupRequestDto }>(`/api/instances/${instance.id}/setup/requests`, {
-        kind: "configure",
-        name: undefined,
-        changes: [],
-      });
-      setRequestId(created.request.id);
-      const started = await api.post<{ job: JobDto }>(`/api/setup/requests/${created.request.id}/validate`);
-      setJobId(started.job.id);
-      setPhase("validating");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to start validation");
-      setPhase("idle");
-    }
-  };
-
-  // When the validate job finishes, pull the report (and preferences).
-  useEffect(() => {
-    if (!job.done || !requestId || phase !== "validating") return;
-    void (async () => {
-      try {
-        const res = await api.get<{ request: SetupRequestDto }>(`/api/setup/requests/${requestId}`);
-        setReport(res.request.validationReport);
-        if (res.request.validationReport?.preferences) {
-          setPreferences(res.request.validationReport.preferences);
-        }
-        setPhase("validated");
-        if (job.job?.status === "failed") setError(job.job.error ?? "Validation failed");
-      } catch (err) {
-        setError(err instanceof ApiError ? err.message : "Failed to load the validation report");
-        setPhase("idle");
-      }
-    })();
-  }, [job.done, job.job?.status, requestId, phase]);
-
-  const validateChanges = async () => {
-    setError(null);
-    setReport(null);
-    setPhase("creating");
-    try {
-      const created = await api.post<{ request: SetupRequestDto }>(`/api/instances/${instance.id}/setup/requests`, {
-        kind: "configure",
-        name: name || undefined,
-        changes,
-      });
-      setRequestId(created.request.id);
-      const started = await api.post<{ job: JobDto }>(`/api/setup/requests/${created.request.id}/validate`);
-      setJobId(started.job.id);
-      setPhase("validating");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to start validation");
-      setPhase("idle");
-    }
-  };
-
-  const apply = async () => {
-    if (!requestId) return;
-    setError(null);
-    setPhase("applying");
-    try {
-      const started = await api.post<{ job: JobDto }>(`/api/setup/requests/${requestId}/apply`);
-      setJobId(started.job.id);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to apply");
-      setPhase("validated");
-    }
-  };
-
-  useEffect(() => {
-    if (phase === "applying" && job.done) {
-      if (job.job?.status === "succeeded") setPhase("idle");
-      else {
-        setError(job.job?.error ?? "Apply failed");
-        setPhase("validated");
-      }
-    }
-  }, [phase, job.done, job.job?.status, job.job?.error]);
-
-  const shownPreferences = preferences
-    ? Object.entries(preferences).filter(([key]) => key.toLowerCase().includes(filter.toLowerCase()))
-    : [];
-  const changeFor = (key: string) => changes.find((c) => c.key === key);
-
-  return (
-    <div className="space-y-4">
-      <Card
-        title="Tournament configuration"
-        actions={
-          <Button variant="secondary" size="sm" onClick={() => void loadCurrent()} disabled={phase === "validating" || phase === "creating"}>
-            Load current settings
-          </Button>
-        }
-      >
-        <div className="space-y-4">
-          <ErrorBanner message={error} />
-          <Field label="Tournament name" hint="Leave empty to keep the current name.">
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={instance.name} />
-          </Field>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="label-caps">Setting changes</span>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => setChanges((c) => [...c, { key: "", value: "" }])}
-              >
-                Add setting
-              </Button>
-            </div>
-            {changes.map((change, idx) => (
-              <div key={idx} className="flex gap-2">
-                <Input
-                  className="flex-1"
-                  placeholder="preference key, e.g. tournament__competition"
-                  value={change.key}
-                  onChange={(e) =>
-                    setChanges((c) => c.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item)))
-                  }
-                />
-                <Input
-                  className="flex-1"
-                  placeholder="value"
-                  value={change.value}
-                  onChange={(e) =>
-                    setChanges((c) => c.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)))
-                  }
-                />
-                <Button size="sm" variant="ghost" onClick={() => setChanges((c) => c.filter((_, i) => i !== idx))}>
-                  Remove
-                </Button>
-              </div>
-            ))}
-            {changes.length === 0 && (
-              <p className="text-xs text-haze">
-                Load current settings to see what is available, or add your own key and value. The system checks that keys exist
-                before applying anything, so you cannot break things by accident.
-              </p>
-            )}
-          </div>
-
-          <div className="flex gap-2">
-            <Button onClick={() => void validateChanges()} disabled={phase === "validating" || phase === "creating"}>
-              Validate changes
-            </Button>
-            <Button
-              variant="primary"
-              onClick={() => void apply()}
-              disabled={phase !== "validated" || !report?.ok || job.job?.status === "running"}
-            >
-              Apply to tournament
-            </Button>
-          </div>
-
-          {report && (
-            <div className="rounded-md border border-line bg-ink-900/60 p-3 text-sm">
-              <div className="mb-1 flex items-center gap-2">
-                {report.ok ? (
-                  <span className="inline-flex items-center gap-1.5 text-moss-500">
-                    <CheckCircle2 className="h-4 w-4" /> Validation passed
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 text-rose-500">
-                    <XCircle className="h-4 w-4" /> Validation failed
-                  </span>
-                )}
-              </div>
-              {report.issues.map((issue, idx) => (
-                <div key={idx} className={issue.severity === "error" ? "text-xs text-rose-500" : "text-xs text-amber-500"}>
-                  [{issue.severity}] {issue.field ? `${issue.field}: ` : ""}
-                  {issue.message}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </Card>
-
-      {preferences && (
-        <Card title={`Known preferences (${shownPreferences.length})`}>
-          <div className="mb-3 flex items-center gap-2">
-            <Search className="h-4 w-4 text-haze" />
-            <Input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter preferences…"
-              className="max-w-xs"
-            />
-          </div>
-          <div className="mono max-h-96 space-y-1 overflow-y-auto pr-2 text-xs">
-            {shownPreferences.map(([key, value]) => {
-              const active = changeFor(key);
-              return (
-                <div key={key} className="flex items-center justify-between gap-3 rounded px-2 py-1 odd:bg-ink-900/40">
-                  <span className="truncate text-haze">{key}</span>
-                  <span className="flex items-center gap-2">
-                    <span className="text-mist">{String(value)}</span>
-                    {active && <Badge tone="warning">→ {active.value || "(empty)"}</Badge>}
-                    <button
-                      className="text-accent hover:text-accent-hover"
-                      onClick={() =>
-                        setChanges((c) =>
-                          c.some((item) => item.key === key)
-                            ? c.filter((item) => item.key !== key)
-                            : [...c, { key, value: String(value) }],
-                        )
-                      }
-                    >
-                      {active ? "Revert" : "Edit"}
-                    </button>
-                  </span>
-                </div>
-              );
-            })}
-            {shownPreferences.length === 0 && <div className="text-haze">No preferences match the filter.</div>}
-          </div>
-        </Card>
-      )}
-
-      {jobId && (
-        <JobProgress
-          jobId={jobId}
-          title={phase === "applying" ? "Applying configuration" : "Validating configuration"}
-        />
-      )}
-    </div>
-  );
+interface UploadInfo {
+  id: string;
+  filename: string;
+  kind: string;
+  sizeBytes: number;
 }
-
-// ---------------------------------------------------------------------------
-// Import
-// ---------------------------------------------------------------------------
 
 function ImportPanel({ instance }: { instance: InstanceDto }) {
-  const [uploads, setUploads] = useState<{ id: string; filename: string; kind: string; sizeBytes: number }[]>([]);
+  const [uploads, setUploads] = useState<UploadInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [requestId, setRequestId] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
@@ -410,66 +224,98 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
   const uploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setError(null);
+    setNotice(null);
     setBusy(true);
+    const rejected: string[] = [];
     try {
       for (const file of Array.from(files)) {
-        const res = await api.upload<{ upload: { id: string; filename: string; kind: string; sizeBytes: number } }>(
-          `/api/instances/${instance.id}/uploads`,
-          file,
-        );
-        setUploads((prev) => [...prev.filter((u) => u.kind !== res.upload.kind), res.upload]);
+        try {
+          const res = await api.upload<{ upload: UploadInfo }>(
+            `/api/instances/${instance.id}/uploads`,
+            file,
+          );
+          setUploads((previous) => [
+            ...previous.filter((item) => item.kind !== res.upload.kind),
+            res.upload,
+          ]);
+        } catch (err) {
+          rejected.push(`${file.name}: ${err instanceof ApiError ? err.message : "upload failed"}`);
+        }
       }
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Upload failed");
+      if (rejected.length > 0) setError(rejected.join(" "));
     } finally {
       setBusy(false);
     }
   };
 
+  const removeUpload = async (upload: UploadInfo) => {
+    setError(null);
+    setUploads((previous) => previous.filter((item) => item.id !== upload.id));
+    try {
+      await api.del(`/api/uploads/${upload.id}`);
+    } catch (err) {
+      setError(
+        `Could not delete ${upload.filename}: ${err instanceof ApiError ? err.message : "unknown error"}`,
+      );
+    }
+  };
+
   const validate = async () => {
     setError(null);
+    setNotice(null);
     setReport(null);
     try {
-      const created = await api.post<{ request: SetupRequestDto }>(`/api/instances/${instance.id}/setup/requests`, {
-        kind: "import",
-        uploadIds: uploads.map((u) => u.id),
-      });
+      const created = await api.post<{ request: SetupRequestDto }>(
+        `/api/instances/${instance.id}/setup/requests`,
+        { kind: "import", uploadIds: uploads.map((upload) => upload.id) },
+      );
       setRequestId(created.request.id);
       const started = await api.post<{ job: JobDto }>(`/api/setup/requests/${created.request.id}/validate`);
       setJobId(started.job.id);
       setPhase("validating");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not start validation");
+      setError(err instanceof ApiError ? err.message : "Could not start the check.");
     }
   };
 
   useEffect(() => {
     if (!job.done || !requestId || phase !== "validating") return;
     void (async () => {
-      const res = await api.get<{ request: SetupRequestDto }>(`/api/setup/requests/${requestId}`);
-      setReport(res.request.validationReport);
-      setPhase("validated");
-      if (job.job?.status === "failed") setError(job.job.error ?? "Validation failed");
+      try {
+        const res = await api.get<{ request: SetupRequestDto }>(`/api/setup/requests/${requestId}`);
+        setReport(res.request.validationReport);
+        setPhase("validated");
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : "Could not load the check results.");
+        setPhase("idle");
+      }
     })();
   }, [job.done, requestId, phase]);
 
   const apply = async () => {
     if (!requestId) return;
     setError(null);
-    setPhase("applying");
     try {
       const started = await api.post<{ job: JobDto }>(`/api/setup/requests/${requestId}/apply`);
       setJobId(started.job.id);
+      setPhase("applying");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to apply");
+      setError(err instanceof ApiError ? err.message : "Could not start the import.");
       setPhase("validated");
     }
   };
 
   useEffect(() => {
-    if (phase === "applying" && job.done) {
-      setPhase(job.job?.status === "succeeded" ? "idle" : "validated");
-      if (job.job?.status === "failed") setError(job.job.error ?? "Import failed");
+    if (phase !== "applying" || !job.done) return;
+    if (job.job?.status === "succeeded") {
+      setNotice("Imported. Your tournament now has this data.");
+      setPhase("idle");
+      setUploads([]);
+      setReport(null);
+      setRequestId(null);
+    } else {
+      setError(job.job?.error ?? "The import did not finish. Your existing data is unchanged.");
+      setPhase("validated");
     }
   }, [phase, job.done, job.job?.status, job.job?.error]);
 
@@ -478,30 +324,50 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
       <Card title="Import tournament data (CSV)">
         <div className="space-y-4">
           <ErrorBanner message={error} />
-          <p className="text-sm text-haze">
-            Upload Tabbycat CSV files. Name each file after what it contains: institutions.csv, teams.csv, speakers.csv, and so on.
-            We check the files first for missing columns and broken references. Tabbycat does the actual import. Existing data stays
-            safe because duplicates are skipped, so you can run this as many times as you need.
+          {notice && <div className="rounded-md border border-moss-600/40 bg-moss-600/10 px-3 py-2 text-sm text-moss-500">{notice}</div>}
+
+          <p className="text-sm leading-relaxed text-haze">
+            Upload Tabbycat CSV files, one per kind of data. Name each file after what it holds — for example{" "}
+            <span className="mono text-xs">institutions.csv</span>,{" "}
+            <span className="mono text-xs">teams.csv</span>,{" "}
+            <span className="mono text-xs">speakers.csv</span>,{" "}
+            <span className="mono text-xs">venues.csv</span>. Lintel checks every file first, and Tabbycat only starts
+            importing once the check passes, so a typo cannot leave your tournament half-loaded.
           </p>
-          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-line-strong bg-ink-900/40 px-4 py-6 text-sm text-haze hover:border-accent/50 hover:text-mist">
+
+          <label
+            className={`flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-line-strong bg-ink-900/40 px-4 py-6 text-sm hover:border-accent/50 hover:text-mist ${
+              busy ? "text-haze" : "text-haze"
+            }`}
+          >
             <Upload className="h-4 w-4" />
             {busy ? "Uploading…" : "Choose CSV files"}
             <input
               type="file"
-              accept=".csv"
+              accept=".csv,text/csv"
               multiple
               className="hidden"
-              onChange={(e) => void uploadFiles(e.target.files)}
+              disabled={busy || phase !== "idle"}
+              onChange={(event) => {
+                void uploadFiles(event.target.files);
+                event.target.value = "";
+              }}
             />
           </label>
+
           {uploads.length > 0 && (
             <div className="space-y-1">
-              {uploads.map((u) => (
-                <div key={u.id} className="flex items-center justify-between rounded-md border border-line bg-ink-900/50 px-3 py-1.5 text-sm">
-                  <span className="mono text-xs">{u.filename}</span>
+              {uploads.map((upload) => (
+                <div
+                  key={upload.id}
+                  className="flex items-center justify-between gap-2 rounded-md border border-line bg-ink-900/50 px-3 py-1.5 text-sm"
+                >
+                  <span className="mono truncate text-xs">{upload.filename}</span>
                   <button
-                    className="text-xs text-rose-500 hover:text-rose-400"
-                    onClick={() => setUploads((prev) => prev.filter((item) => item.id !== u.id))}
+                    type="button"
+                    className="shrink-0 text-xs text-rose-500 hover:text-rose-400"
+                    onClick={() => void removeUpload(upload)}
+                    disabled={phase !== "idle"}
                   >
                     Remove
                   </button>
@@ -509,45 +375,58 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
               ))}
             </div>
           )}
-          <div className="flex gap-2">
-            <Button onClick={() => void validate()} disabled={uploads.length === 0 || phase === "validating"}>
-              Validate uploads
+
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => void validate()} disabled={uploads.length === 0 || phase !== "idle"}>
+              {phase === "validating" ? "Checking…" : "Check the files"}
             </Button>
-            <Button onClick={() => void apply()} disabled={phase !== "validated" || !report?.ok}>
-              Apply import
+            <Button
+              variant="primary"
+              onClick={() => void apply()}
+              disabled={phase !== "validated" || !report?.ok}
+            >
+              {phase === "applying" ? "Importing…" : "Import into the tournament"}
             </Button>
           </div>
+
           {report && (
             <div className="rounded-md border border-line bg-ink-900/60 p-3 text-sm">
               <div className="mb-1 flex items-center gap-2">
                 {report.ok ? (
                   <span className="inline-flex items-center gap-1.5 text-moss-500">
-                    <CheckCircle2 className="h-4 w-4" /> All good, {report.files.length} file(s), {" "}
-                    {report.files.reduce((a, f) => a + f.rows, 0)} row(s) ready to import
+                    <CheckCircle2 className="h-4 w-4" />
+                    Ready to import: {report.files.length} file(s),{" "}
+                    {report.files.reduce((total, file) => total + file.rows, 0)} row(s)
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-rose-500">
-                    <XCircle className="h-4 w-4" /> Fix the errors below before continuing
+                    <XCircle className="h-4 w-4" />
+                    Fix the problems below, then check again
                   </span>
                 )}
               </div>
               <div className="max-h-56 space-y-0.5 overflow-y-auto">
-                {report.issues.map((issue, idx) => (
-                  <div key={idx} className={issue.severity === "error" ? "text-xs text-rose-500" : "text-xs text-amber-500"}>
-                    [{issue.severity}] {issue.file ? `${issue.file} ` : ""}
+                {report.issues.map((issue, index) => (
+                  <div
+                    key={index}
+                    className={issue.severity === "error" ? "text-xs text-rose-500" : "text-xs text-amber-500"}
+                  >
+                    {issue.file ? `${issue.file} ` : ""}
                     {issue.row ? `row ${issue.row}: ` : ""}
                     {issue.message}
                   </div>
                 ))}
-                {report.issues.length === 0 && <div className="text-xs text-moss-500">No issues found.</div>}
+                {report.issues.length === 0 && (
+                  <div className="text-xs text-moss-500">No problems found.</div>
+                )}
               </div>
             </div>
           )}
         </div>
       </Card>
 
-      {jobId && (
-        <JobProgress jobId={jobId} title={phase === "applying" ? "Importing data" : "Validating data"} />
+      {jobId && phase !== "idle" && (
+        <JobProgress jobId={jobId} title={phase === "applying" ? "Importing data" : "Checking the files"} />
       )}
     </div>
   );

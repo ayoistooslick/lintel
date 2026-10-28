@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, ExternalLink, Eye, EyeOff, KeyRound, Power, RotateCw, Trash2 } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, KeyRound, LogIn, Power, RotateCw, Settings2, Trash2 } from "lucide-react";
 import { api, ApiError, useApi } from "../lib/api";
 import { Button, Card, ConfirmDialog, ErrorBanner, KeyValue, Spinner, StatusPill, timeAgo } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
@@ -14,19 +14,22 @@ export function InstanceDetailPage() {
     { pollMs: 3000 },
   );
   const jobs = useApi<{ jobs: JobDto[] }>(id ? `/api/instances/${id}/jobs` : null, { pollMs: 4000 });
-  const logs = useApi<{ lines: string[]; truncated: boolean }>(id ? `/api/instances/${id}/logs` : null, { pollMs: 5000 });
+  const logs = useApi<{ lines: string[]; truncated: boolean }>(id ? `/api/instances/${id}/logs` : null, {
+    pollMs: 5000,
+  });
+  const versions = useApi<{ versions: string[]; default: string }>("/api/versions");
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [showDelete, setShowDelete] = useState(false);
   const [showUpdate, setShowUpdate] = useState(false);
+  const [showReset, setShowReset] = useState(false);
   const [updateVersion, setUpdateVersion] = useState("");
-  const [credentials, setCredentials] = useState<{ username: string; password: string; loginPath: string } | null>(null);
-  const [credError, setCredError] = useState<string | null>(null);
+  const [accessNotice, setAccessNotice] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const instance = data?.instance;
-  const versions = useApi<{ versions: string[]; default: string }>("/api/versions");
 
   const runAction = async (action: "start" | "stop" | "restart" | "redeploy") => {
     if (!id) return;
@@ -37,49 +40,110 @@ export function InstanceDetailPage() {
       setActiveJobId(res.job.id);
       refresh();
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : "Action failed");
+      setActionError(err instanceof ApiError ? err.message : "That action could not be started.");
     } finally {
       setBusyAction(null);
     }
   };
 
   const togglePublic = async () => {
-    if (!instance) return;
+    if (!instance || busyAction !== null) return;
+    setActionError(null);
+    setBusyAction("visibility");
     try {
       await api.patch(`/api/instances/${instance.id}`, { isPublic: !instance.isPublic });
       refresh();
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : "Could not update visibility");
+      setActionError(err instanceof ApiError ? err.message : "Could not change who can view this tournament.");
+    } finally {
+      setBusyAction(null);
     }
   };
 
-  const revealCredentials = async () => {
-    if (!id) return;
-    setCredError(null);
+  /**
+   * Sign in to the tournament itself. Lintel creates the session on the server
+   * and sets it as a cookie for this tournament's URL, so no password is ever
+   * shown, stored in the browser, or put in a link.
+   */
+  const openTabbycat = async () => {
+    if (!instance) return;
+    setActionError(null);
+    setAccessNotice(null);
+    setBusyAction("signin");
+    const tab = window.open("", "_blank");
     try {
-      const res = await api.get<{ username: string; password: string; loginPath: string }>(`/api/instances/${id}/admin-credentials`);
-      setCredentials(res);
+      const res = await api.post<{ url: string; account: string }>(
+        `/api/instances/${instance.id}/tabbycat-session`,
+      );
+      if (tab) tab.location.replace(res.url);
+      else window.location.assign(res.url);
+      setAccessNotice(`Signed in as ${res.account}. You can manage the tournament directly.`);
     } catch (err) {
-      setCredError(err instanceof ApiError ? err.message : "Could not read credentials");
+      tab?.close();
+      setActionError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not sign you in to the tournament. Try again, or open the tournament login page instead.",
+      );
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const resetAdminPassword = async () => {
     if (!id) return;
-    setCredError(null);
+    setActionError(null);
+    setBusyAction("reset");
     try {
-      const res = await api.post<{ username: string; password: string }>(`/api/instances/${id}/reset-admin-password`);
-      setCredentials({ ...res, loginPath: instance ? `/t/${instance.slug}/accounts/login/` : "" });
+      const res = await api.post<{ account: string; message: string }>(
+        `/api/instances/${id}/reset-admin-password`,
+      );
+      setAccessNotice(res.message);
+      setShowReset(false);
     } catch (err) {
-      setCredError(err instanceof ApiError ? err.message : "Password reset failed");
+      setActionError(err instanceof ApiError ? err.message : "Could not reset the administrator password.");
+    } finally {
+      setBusyAction(null);
     }
   };
 
-  if (loading && !instance) return <Spinner label="Loading instance…" />;
-  if (error) return <ErrorBanner message={error} />;
-  if (!instance) return <ErrorBanner message="Instance not found" />;
+  const confirmDelete = async () => {
+    if (!instance) return;
+    setBusyAction("delete");
+    setActionError(null);
+    try {
+      const res = await api.del<{ job: JobDto }>(`/api/instances/${instance.id}`, {
+        confirm: instance.slug,
+      });
+      setActiveJobId(res.job.id);
+      setShowDelete(false);
+      setDeleting(true);
+    } catch (err) {
+      setShowDelete(false);
+      setActionError(err instanceof ApiError ? err.message : "The tournament could not be deleted.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
-  const latestJob = activeJobId ? null : (jobs.data?.jobs ?? []).find((j) => j.status === "running" || j.status === "queued");
+  if (loading && !instance) return <Spinner label="Loading tournament…" />;
+  if (error) return <ErrorBanner message={error} />;
+  if (!instance) {
+    return (
+      <div className="space-y-4">
+        <ErrorBanner message="This tournament could not be found. It may have been deleted." />
+        <Link to="/hosting" className="text-sm text-accent hover:text-accent-hover">
+          Back to hosting
+        </Link>
+      </div>
+    );
+  }
+
+  const pendingJob =
+    activeJobId !== null
+      ? null
+      : (jobs.data?.jobs ?? []).find((job) => job.status === "running" || job.status === "queued");
+  const sweepJob = activeJobId ?? (instance.status === "deploying" ? instance.deployJobId : null) ?? pendingJob?.id ?? null;
 
   return (
     <div className="space-y-5">
@@ -89,13 +153,15 @@ export function InstanceDetailPage() {
       </Link>
 
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-xl font-semibold tracking-tight">{instance.name}</h1>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="truncate text-xl font-semibold tracking-tight">{instance.name}</h1>
             <StatusPill status={instance.status} />
-            {instance.status === "running" && <StatusPill status={instance.healthStatus} label={instance.healthStatus} />}
+            {instance.status === "running" && (
+              <StatusPill status={instance.healthStatus} label={instance.healthStatus} />
+            )}
           </div>
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-haze">
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-haze">
             <span className="mono">/t/{instance.slug}/</span>
             <span>{instance.tabbycatVersion}</span>
             <span>port {instance.port}</span>
@@ -105,15 +171,10 @@ export function InstanceDetailPage() {
         <div className="flex flex-wrap items-center gap-2">
           {instance.status === "running" && (
             <>
-              <a
-                href={instance.urlPath}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-md border border-signal-hover bg-signal px-3 py-2 text-sm font-medium text-on-signal hover:bg-signal-hover"
-              >
-                <ExternalLink className="h-4 w-4" />
-                Open tournament
-              </a>
+              <Button onClick={() => void openTabbycat()} disabled={busyAction !== null}>
+                <LogIn className="h-4 w-4" />
+                {busyAction === "signin" ? "Signing in…" : "Open Tabbycat"}
+              </Button>
               <Button variant="secondary" onClick={() => void runAction("restart")} disabled={busyAction !== null}>
                 <RotateCw className="h-4 w-4" />
                 Restart
@@ -146,82 +207,122 @@ export function InstanceDetailPage() {
         </div>
       </div>
 
-      <ErrorBanner message={actionError} />
+      {actionError && <ErrorBanner message={actionError} />}
+      {accessNotice && (
+        <div className="rounded-md border border-moss-600/40 bg-moss-600/10 px-3 py-2 text-sm text-moss-500">
+          {accessNotice}
+        </div>
+      )}
       {instance.lastError && instance.status !== "running" && <ErrorBanner message={instance.lastError} />}
 
       <JobProgress
-        jobId={activeJobId ?? instance.deployJobId ?? latestJob?.id ?? null}
-        title={activeJobId ? "Operation" : latestJob ? latestJob.type : "Deployment"}
-        onDone={() => {
+        jobId={sweepJob}
+        title={deleting ? "Deleting tournament" : activeJobId ? "Operation" : pendingJob ? pendingJob.type : "Deployment"}
+        onDone={(job) => {
+          if (deleting) {
+            setDeleting(false);
+            if (job.status === "succeeded") {
+              navigate("/hosting");
+              return;
+            }
+            setActionError(
+              job.error ??
+                "The tournament could not be fully deleted. It is still listed here; try deleting it again.",
+            );
+          }
           refresh();
           jobs.refresh();
         }}
       />
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <Card title="Access">
+        <Card title="Sharing">
           <div className="space-y-3">
             <div>
-              <div className="label-caps mb-1">Tournament URL</div>
+              <div className="label-caps mb-1">Tournament address</div>
               <div className="mono flex items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
                 <span className="truncate">{instance.url}</span>
-                <button className="text-haze hover:text-mist" onClick={() => void navigator.clipboard?.writeText(instance.url)} title="Copy URL">
+                <button
+                  type="button"
+                  className="shrink-0 text-haze hover:text-mist"
+                  onClick={() => void navigator.clipboard?.writeText(instance.url)}
+                >
                   Copy
                 </button>
               </div>
             </div>
-            <div className="flex items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
               <span>
                 {instance.isPublic ? (
                   <span className="inline-flex items-center gap-1.5 text-moss-500">
-                    <Eye className="h-3.5 w-3.5" /> Public, anyone with the link can view
+                    <Eye className="h-3.5 w-3.5" /> Public — anyone with the link can view
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-haze">
-                    <EyeOff className="h-3.5 w-3.5" /> Private, Lintel sign-in required
+                    <EyeOff className="h-3.5 w-3.5" /> Private — Lintel sign-in required
                   </span>
                 )}
               </span>
-              <button className="text-accent hover:text-accent-hover" onClick={() => void togglePublic()}>
+              <button
+                type="button"
+                className="text-accent hover:text-accent-hover disabled:opacity-50"
+                onClick={() => void togglePublic()}
+                disabled={busyAction !== null}
+              >
                 {instance.isPublic ? "Make private" : "Make public"}
               </button>
             </div>
-            <p className="text-xs text-haze">
-              Scoring and administration happen inside Tabbycat itself; this link serves your instance through Lintel's authenticated proxy.
+            <p className="text-xs leading-relaxed text-haze">
+              Making a tournament public only affects who can <em>view</em> it. Administrators always need Lintel access.
             </p>
           </div>
         </Card>
 
-        <Card title="Tabbycat administrator">
+        <Card title="Tabbycat account">
           <div className="space-y-3">
-            {credError && <ErrorBanner message={credError} />}
-            {credentials ? (
-              <div className="mono space-y-1 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
-                <div>user: {credentials.username}</div>
-                <div className="break-all">pass: {credentials.password}</div>
-                <div className="pt-1 text-haze">Store these now. They are shown once.</div>
-              </div>
-            ) : (
-              <p className="text-xs text-haze">
-                Each instance gets its own Tabbycat superuser. Reveal the stored credentials or rotate the password.
-              </p>
-            )}
+            <p className="text-sm leading-relaxed text-haze">
+              {instance.hasAdminAccount ? (
+                <>
+                  Lintel signs you in to Tabbycat as{" "}
+                  <span className="mono text-mist">{instance.adminAccount ?? "admin"}</span> — the same account that
+                  manages rounds, draws and results. There is no password to copy or store.
+                </>
+              ) : (
+                <>
+                  This tournament does not have an administrator account yet. Redeploy it and Lintel will create one.
+                </>
+              )}
+            </p>
             <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" size="sm" onClick={() => void revealCredentials()}>
-                <Eye className="h-3.5 w-3.5" />
-                Reveal credentials
-              </Button>
-              <Button variant="secondary" size="sm" onClick={() => void resetAdminPassword()}>
-                <KeyRound className="h-3.5 w-3.5" />
-                Reset password
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void openTabbycat()}
+                disabled={busyAction !== null || instance.status !== "running"}
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                Sign in
               </Button>
               <Link
                 to={`/setup?instance=${instance.id}`}
-                className="inline-flex items-center rounded-md border border-line-strong bg-ink-750 px-2.5 py-1.5 text-xs text-mist hover:bg-ink-700"
+                className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-2.5 py-1.5 text-xs text-mist hover:bg-ink-700"
               >
-                Open setup
+                <Settings2 className="h-3.5 w-3.5" />
+                Tournament settings
               </Link>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => setShowReset(true)}
+                disabled={busyAction !== null || instance.status === "pending" || instance.status === "deploying"}
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                Reset password
+              </Button>
             </div>
+            {instance.status !== "running" && (
+              <p className="text-xs text-haze">Start the tournament to sign in to it.</p>
+            )}
           </div>
         </Card>
 
@@ -237,31 +338,54 @@ export function InstanceDetailPage() {
         </Card>
       </div>
 
-      <Card title="Operations" actions={<Link className="text-xs text-accent hover:text-accent-hover" to="/maintenance">Maintenance console</Link>}>
+      <Card
+        title="Operations"
+        actions={
+          <Link className="text-xs text-accent hover:text-accent-hover" to={`/maintenance?instance=${instance.id}`}>
+            Maintenance console
+          </Link>
+        }
+      >
         <div className="space-y-1">
           {(jobs.data?.jobs ?? []).slice(0, 8).map((job) => (
-            <div key={job.id} className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm odd:bg-ink-900/40">
+            <div
+              key={job.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm odd:bg-ink-900/40"
+            >
               <span className="mono text-xs text-haze">{job.type}</span>
               <span className="flex items-center gap-2">
-                {job.error && <span className="max-w-[280px] truncate text-xs text-rose-500">{job.error}</span>}
+                {job.error && (
+                  <span className="max-w-[280px] truncate text-xs text-rose-500" title={job.error}>
+                    {job.error}
+                  </span>
+                )}
                 <StatusPill status={job.status} />
                 <span className="text-xs text-faint">{timeAgo(job.createdAt)}</span>
               </span>
             </div>
           ))}
-          {jobs.data && jobs.data.jobs.length === 0 && <div className="text-sm text-haze">No operations yet.</div>}
+          {jobs.data && jobs.data.jobs.length === 0 && <div className="text-sm text-haze">Nothing has run yet.</div>}
         </div>
       </Card>
 
-      <Card title="Application log" actions={<Button size="sm" variant="ghost" onClick={() => logs.refresh()}>Refresh</Button>}>
+      <Card
+        title="Server log"
+        actions={
+          <Button size="sm" variant="ghost" onClick={() => logs.refresh()}>
+            Refresh
+          </Button>
+        }
+      >
         <div className="mono max-h-80 overflow-y-auto rounded-md border border-line bg-ink-950/80 p-3 text-xs leading-relaxed text-haze">
-          {(logs.data?.lines ?? []).length === 0 && <div className="text-faint">No log output yet.</div>}
-          {(logs.data?.lines ?? []).map((line, idx) => (
-            <div key={idx} className="whitespace-pre-wrap break-all">
+          {(logs.data?.lines ?? []).length === 0 && <div className="text-faint">No output yet.</div>}
+          {(logs.data?.lines ?? []).map((line, index) => (
+            <div key={index} className="whitespace-pre-wrap break-all">
               {line}
             </div>
           ))}
-          {logs.data?.truncated && <div className="mt-2 text-faint">(showing the most recent portion of the log)</div>}
+          {logs.data?.truncated && (
+            <div className="mt-2 text-faint">(showing the most recent part of the log)</div>
+          )}
         </div>
       </Card>
 
@@ -275,23 +399,35 @@ export function InstanceDetailPage() {
           confirmLabel="Delete permanently"
           body={
             <>
-              This stops the instance, deletes its database, media and code, and removes its backups. This cannot be undone.
+              <p>
+                This stops the tournament and deletes its database, its uploaded media, its files and all of its
+                backups. <strong>This cannot be undone.</strong>
+              </p>
+              <p className="mt-2">
+                If you only want to stop it for now, use <strong>Stop</strong> instead — that keeps everything and you
+                can start it again later.
+              </p>
             </>
           }
           onCancel={() => setShowDelete(false)}
-          onConfirm={async () => {
-            setBusyAction("delete");
-            try {
-              const res = await api.del<{ job: JobDto }>(`/api/instances/${instance.id}`, { confirm: instance.slug });
-              setActiveJobId(res.job.id);
-              setShowDelete(false);
-              setTimeout(() => navigate("/hosting"), 1500);
-            } catch (err) {
-              setActionError(err instanceof ApiError ? err.message : "Delete failed");
-            } finally {
-              setBusyAction(null);
-            }
-          }}
+          onConfirm={() => void confirmDelete()}
+        />
+      )}
+
+      {showReset && (
+        <ConfirmDialog
+          title="Reset the Tabbycat administrator password?"
+          busy={busyAction === "reset"}
+          confirmLabel="Reset password"
+          body={
+            <p>
+              The tournament's administrator password is replaced with a new one and anyone who is currently signed in
+              to Tabbycat is signed out. The new password is not shown anywhere — use <strong>Open Tabbycat</strong> to
+              sign back in through Lintel.
+            </p>
+          }
+          onCancel={() => setShowReset(false)}
+          onConfirm={() => void resetAdminPassword()}
         />
       )}
 
@@ -302,47 +438,60 @@ export function InstanceDetailPage() {
           phrase={instance.slug}
           phraseLabel={`Type "${instance.slug}" to confirm`}
           confirmLabel="Update"
+          error={actionError}
           body={
             <div className="space-y-3">
               <p>
-                A pre-update backup is created first. The instance is migrated to the new version; if it does not become healthy, the
-                previous version is restored automatically.
+                A backup is taken first. The tournament is then moved to the new version, and if it does not come back
+                healthy the previous version is restored automatically.
               </p>
-              <select
-                className="w-full rounded-md border border-line-strong bg-ink-900 px-3 py-2 text-sm"
-                value={updateVersion}
-                onChange={(e) => setUpdateVersion(e.target.value)}
-              >
-                <option value="">Select a version…</option>
-                {(versions.data?.versions ?? [])
-                  .filter((v) => v !== instance.tabbycatVersion)
-                  .map((v) => (
-                    <option key={v} value={v}>
-                      {v}
-                    </option>
-                  ))}
-              </select>
+              <label className="block space-y-1.5">
+                <span className="label-caps">New version</span>
+                <select
+                  className="w-full rounded-md border border-line-strong bg-ink-900 px-3 py-2 text-sm"
+                  value={updateVersion}
+                  onChange={(event) => setUpdateVersion(event.target.value)}
+                >
+                  <option value="">Choose a version…</option>
+                  {(versions.data?.versions ?? [])
+                    .filter((version) => version !== instance.tabbycatVersion)
+                    .map((version) => (
+                      <option key={version} value={version}>
+                        {version}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              {(versions.data?.versions ?? []).filter((version) => version !== instance.tabbycatVersion).length ===
+                0 && (
+                <p className="text-xs text-amber-500">
+                  No other Tabbycat version is available to update to. An administrator can add versions to
+                  LINTEL_TABBYCAT_VERSIONS.
+                </p>
+              )}
             </div>
           }
           onCancel={() => setShowUpdate(false)}
-          onConfirm={async () => {
+          onConfirm={() => {
             if (!updateVersion) {
-              setActionError("Choose a target version");
+              setActionError("Choose the version you want to update to.");
               return;
             }
+            setActionError(null);
             setBusyAction("update");
-            try {
-              const res = await api.post<{ job: JobDto }>(`/api/instances/${instance.id}/update`, {
+            void api
+              .post<{ job: JobDto }>(`/api/instances/${instance.id}/update`, {
                 targetVersion: updateVersion,
                 confirm: instance.slug,
-              });
-              setActiveJobId(res.job.id);
-              setShowUpdate(false);
-            } catch (err) {
-              setActionError(err instanceof ApiError ? err.message : "Update failed to start");
-            } finally {
-              setBusyAction(null);
-            }
+              })
+              .then((res) => {
+                setActiveJobId(res.job.id);
+                setShowUpdate(false);
+              })
+              .catch((err) =>
+                setActionError(err instanceof ApiError ? err.message : "The update could not be started."),
+              )
+              .finally(() => setBusyAction(null));
           }}
         />
       )}

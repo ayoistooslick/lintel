@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { config } from "./config";
 import { createLogger } from "./lib/logger";
 import { runMigrations } from "./db/migrate";
-import { createApp } from "./http/app";
+import { createApp, securityHeaders } from "./http/app";
 import { handleTournamentRequest } from "./http/proxy";
 import { startWorker } from "./jobs/worker";
 import { reconcileInstances } from "./boot";
@@ -15,13 +15,7 @@ const log = createLogger("server");
 
 const distDir = path.join(process.cwd(), "dist");
 
-function staticHeaders(): Record<string, string> {
-  return {
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "same-origin",
-    "X-Frame-Options": "SAMEORIGIN",
-  };
-}
+const staticHeaders = securityHeaders;
 
 function serveSpa(req: Request): Response {
   const url = new URL(req.url);
@@ -79,14 +73,17 @@ async function main() {
     port: config.port,
     hostname: config.host,
     idleTimeout: 120,
-    fetch: async (req) => {
+    fetch: async (req, server) => {
       const url = new URL(req.url);
+      // The real socket address is passed through to the app so rate limits key
+      // on something a caller cannot forge with an X-Forwarded-For header.
+      const peerAddress = server.requestIP(req)?.address ?? "";
       if (url.pathname.startsWith("/t/")) {
         const proxied = await handleTournamentRequest(req, url);
         if (proxied) return proxied;
       }
       if (url.pathname.startsWith("/api/")) {
-        return app.fetch(req);
+        return app.fetch(req, { peerAddress });
       }
       return serveSpa(req);
     },

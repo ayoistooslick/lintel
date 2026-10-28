@@ -4,12 +4,15 @@ import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Button, ErrorBanner, Field, Input } from "../components/ui";
 import { LogoHorizontal } from "../components/Logo";
+import { safeReturnPath } from "../shared/preferences";
 import type { UserDto } from "../shared/types";
 
 export function AuthPage() {
   const { user, loading, setUser } = useAuth();
   const [params] = useSearchParams();
-  const returnTo = params.get("returnTo") || "/";
+  // Only same-site paths are followed, so a crafted ?returnTo= link cannot send
+  // a freshly signed-in person to another website.
+  const returnTo = safeReturnPath(params.get("returnTo"));
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
@@ -21,6 +24,7 @@ export function AuthPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -29,9 +33,15 @@ export function AuthPage() {
           ? await api.post<{ user: UserDto }>("/api/auth/login", { email, password })
           : await api.post<{ user: UserDto }>("/api/auth/register", { email, name, password });
       setUser(res.user);
+      // A full navigation (rather than a client-side route change) makes sure
+      // the new session cookie is in place for the page being opened.
       window.location.assign(returnTo);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Something went wrong");
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not reach Lintel. Check your connection and try again.",
+      );
     } finally {
       setBusy(false);
     }

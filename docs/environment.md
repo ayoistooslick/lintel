@@ -19,14 +19,17 @@ LINTEL_PUBLIC_SCHEME=http
 # Public base URL used in links sent to browsers (no trailing slash).
 LINTEL_BASE_URL=http://localhost:3000
 
-# Master secret (>= 16 chars). Used to derive per-instance Django secrets and
-# encrypt stored instance admin passwords. If unset, a random key is generated
-# once and persisted (0600) at <data dir>/master.key.
+# Master secret (>= 16 chars). Used to derive keys for session tokens, encrypted
+# per-instance secrets, and (in the hosting mode only) per-instance Django secrets.
+# If unset, a random key is generated once and persisted (0600) at <data dir>/master.key.
 LINTEL_SECRET_KEY=change-me-to-a-long-random-string
 
 # Where Lintel keeps its database, instance files, backups and uploads. Mount
 # this entire directory on persistent panel storage.
 LINTEL_DATA_DIR=./.lintel-data
+# Lintel's *own* metadata already lives in a local SQLite file. Set LINTEL_DB
+# only if you want that file placed somewhere specific; it is not Tabbycat's
+# database (Tabbycat is PostgreSQL-only).
 LINTEL_DB=./.lintel-data/lintel.sqlite3
 
 # Port range allocated to Tabbycat instances (bound on loopback only, exposed
@@ -37,7 +40,17 @@ LINTEL_PORT_RANGE_END=8299
 # Resource limits.
 LINTEL_MAX_INSTANCES=10
 LINTEL_JOB_CONCURRENCY=2
+# How many verified backups to keep per instance. Older ones are pruned after
+# a successful backup; the count includes pre-update and pre-restore copies.
 LINTEL_BACKUP_RETENTION=30
+
+# Addresses of proxies whose X-Forwarded-For header may be believed, used for
+# rate limiting and audit records (comma separated). Leave this empty unless
+# Lintel really is behind a proxy: with it empty, the header is ignored and the
+# real socket address is used, so nobody can forge their own address to avoid a
+# rate limit. When Lintel sits behind nginx/Cloudflare, set the proxy's own
+# address, e.g. LINTEL_TRUSTED_PROXIES=127.0.0.1,::1
+LINTEL_TRUSTED_PROXIES=
 
 # Tabbycat source and versions offered for deployment.
 LINTEL_TABBYCAT_REPO=https://github.com/TabbycatDebate/tabbycat.git
@@ -53,24 +66,84 @@ LINTEL_TABBYCAT_WORKERS=2
 LINTEL_AUTO_RESTART=true
 LINTEL_SCHEDULER_ENABLED=true
 
-# PostgreSQL (required, Tabbycat does not support SQLite). Lintel provisions
-# one database per instance on a shared local cluster.
+# --- Hosting mode (Tabbycat tournaments) -------------------------------------------------------
+# Lintel itself runs from a single local SQLite file and does not need PostgreSQL.
+# Hosting Tabbycat tournaments does: each tournament gets its own PostgreSQL
+# database, and Lintel provisions roles and databases on demand.
+#
+# If PostgreSQL is reachable, hosting works. If it is not, Lintel keeps running
+# (sign up, sign in, manage your account and your instance records), and only
+# the hosting path reports clearly that PostgreSQL is required.
+#
+# Quick local hosting mode (one machine, trust-based, no explicit admin password):
 LINTEL_PG_HOST=127.0.0.1
 LINTEL_PG_PORT=5432
 LINTEL_PG_USER=lintel
 # Optional superuser connection used for provisioning (role/database creation).
 # When unset, Lintel provisions over the local peer-auth socket as the
-# `postgres` OS user via sudo.
+# `postgres` OS user via sudo (so the host needs passwordless `sudo -u postgres`).
 # LINTEL_PG_ADMIN_USER=postgres
 # LINTEL_PG_ADMIN_HOST=/var/run/postgresql
 # LINTEL_PG_ADMIN_PORT=5432
 # LINTEL_PG_ADMIN_PASSWORD=
 # LINTEL_PG_ADMIN_DB=postgres
+
+# --- Local files-only mode (no PostgreSQL reachable) ------------------------------------------
+# When PostgreSQL is genuinely unavailable, set this so Lintel declares hosting
+# unavailable itself instead of waiting or crashing.
+# LINTEL_HOSTING_AVAILABLE=false
 ```
 
 The shared `lintel` application role's password is derived from the master key
 (`LINTEL_SECRET_KEY`), so changing the master key re-provisions it
-automatically on the next boot.
+automatically on the next boot in hosting mode.
+
+## Two ways to run Lintel
+
+Lintel has two practical modes, and they are intentionally different:
+
+### 1. Lintel-only mode (filesystem, no PostgreSQL)
+
+Lintel's own metadata — your account, your instances, jobs, backups metadata,
+settings — already lives in a local SQLite file inside `LINTEL_DATA_DIR`. In
+this mode Lintel boots with no PostgreSQL at all. You can sign up, sign in,
+and manage your account and your instance records from a single persistent
+directory. The SQLite file is the database for *Lintel*.
+
+What this mode does **not** do: host live Tabbycat tournaments. Each Tabbycat
+tournament needs its own PostgreSQL database, and Tabbycat's models and
+migrations are PostgreSQL-only (ArrayFields, JSONB, extensions). So a
+"filesystem" Lintel cannot run a tournament against only SQLite.
+
+When hosting is unavailable, Lintel says so clearly on the home page, the
+system-status page, and when someone tries to create a tournament: the request
+is still recorded, but it is not deployed, and the error is a clear message
+rather than an internal server error.
+
+Use this mode when you cannot or do not want to run PostgreSQL on the host —
+for example as a portable admin tool against an existing data directory, or as
+a staging surface before PostgreSQL is available.
+
+### 2. Hosting mode (Tabbycat tournaments)
+
+When PostgreSQL is reachable, Lintel provisions one PostgreSQL database per
+tournament and runs the tournament's own gunicorn process, one process and one
+database per tournament, behind the authenticated `/t/<slug>/` proxy.
+
+You can run this mode in two ways:
+
+- **Local trust mode:** a single machine where `sudo -u postgres` works, and
+  `LINTEL_PG_HOST`/`LINTEL_PG_PORT`/`LINTEL_PG_USER` point at the same cluster.
+  Lintel provisions the shared application role over that connection.
+- **Explicit admin connection:** set `LINTEL_PG_ADMIN_USER`/`LINTEL_PG_ADMIN_HOST`/
+  `LINTEL_PG_ADMIN_PORT`/`LINTEL_PG_ADMIN_PASSWORD`/`LINTEL_PG_ADMIN_DB` and
+  Lintel provisions over that connection instead of relying on local `sudo -u postgres`.
+
+### Which mode am I in?
+
+Check `/api/hosting/status` or `/api/admin/system`. If `hostingAvailable` is
+`false`, Lintel only runs in Lintel-only mode and hosting is unavailable until
+PostgreSQL is reachable or an explicit admin connection is configured.
 
 ## Host prerequisites
 
@@ -118,5 +191,6 @@ does not guarantee persistence across container recreation.
 
 The panel also needs PostgreSQL 13+, its client tools, `uv`, Python 3.11,
 Git, Node.js/npm, `tar`, and either passwordless `sudo -u postgres` access or
-the explicit `LINTEL_PG_ADMIN_*` connection variables. No external managed
-database is substituted for PostgreSQL.
+the explicit `LINTEL_PG_ADMIN_*` connection variables for hosting. No external
+managed database is substituted for PostgreSQL, and the hosting mode does not
+run without it.

@@ -20,8 +20,10 @@ import {
 } from "./service";
 import { enqueueJob, getJob, listEvents, listJobsForInstance, toJobDto, cancelJob } from "../jobs/queue";
 import { instancePaths } from "../tabbycat/runtime";
-import { decryptSecret, encryptSecret } from "../lib/crypto";
-import { randomToken } from "../lib/ids";
+import { createTabbycatSignIn, rotateTabbycatAdminPassword } from "../tabbycat/admin";
+import { describeInstanceFailure, InstanceScriptError } from "../tabbycat/python";
+import { applyTournamentChanges, summarizeIssues } from "../tabbycat/config";
+import { AppError } from "../lib/errors";
 
 function ownedInstance(c: { req: { param: (k: string) => string } }, userId: string, isAdmin: boolean): InstanceRow {
   const id = c.req.param("id");
@@ -72,6 +74,8 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       throw badRequest(`Version ${version} is not available. Choose one of: ${config.tabbycatVersions.join(", ")}`);
     }
 
+    const deployRequiresPostgres = !await import("../tabbycat/postgres").then((m) => m.isPostgresAvailableForHosting());
+
     const instance = createInstanceRow({
       userId: user.id,
       name: body.name,
@@ -80,6 +84,27 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       rounds: body.rounds,
       dir: path.join(config.instancesDir, slug),
     });
+
+    if (deployRequiresPostgres) {
+      // Lintel can still record the requested instance even when hosting is
+      // unavailable. A deploy job is not queued unless PostgreSQL is reachable,
+      // because the hosting engine is the thing that needs it.
+      updateInstance(instance.id, { status: "pending", last_error: "Hosting is unavailable: PostgreSQL is not reachable. Start a PostgreSQL cluster Lintel can talk to, or set LINTEL_PG_ADMIN_* so Lintel can provision role and instance databases." });
+      recordAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        action: "instance.create",
+        targetType: "instance",
+        targetId: instance.id,
+        ip: clientIp(c),
+        meta: { slug, version, rounds: body.rounds, hosting: "unavailable" },
+      });
+      return c.json(
+        { instance: toInstanceDto(getInstance(instance.id)!), note: "Your instance was recorded, but it could not be set up because PostgreSQL is not reachable. Hosting requires a running PostgreSQL cluster Lintel can talk to." },
+        422,
+      );
+    }
+
     const job = enqueueJob({
       type: "instance.deploy",
       ownerId: user.id,
@@ -94,7 +119,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       action: "instance.create",
       targetType: "instance",
       targetId: instance.id,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
       meta: { slug, version, rounds: body.rounds },
     });
     return c.json({ instance: toInstanceDto(getInstance(instance.id)!), job: toJobDto(job) }, 201);
@@ -196,7 +221,28 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
     const instance = ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(patchSchema, await c.req.json().catch(() => ({})));
     const patch: Partial<InstanceRow> = {};
-    if (body.name !== undefined) patch.name = body.name;
+
+    // The tournament's name lives in Tabbycat, not in Lintel's records. Rename
+    // it there first so the two can never disagree, and only update Lintel's
+    // own copy once the tournament has accepted the new name.
+    if (body.name !== undefined && body.name !== instance.name) {
+      const deployed = existsSync(path.join(instance.dir, "code", "tabbycat", "manage.py"));
+      if (deployed && ["running", "stopped", "error"].includes(instance.status)) {
+        let result;
+        try {
+          result = await applyTournamentChanges(instance, { changes: [], name: body.name });
+        } catch (err) {
+          throw new AppError(
+            "conflict",
+            err instanceof InstanceScriptError ? err.message : describeInstanceFailure(String(err)),
+          );
+        }
+        if (!result.ok) {
+          throw new AppError("bad_request", summarizeIssues(result.issues));
+        }
+      }
+      patch.name = body.name;
+    }
     if (body.isPublic !== undefined) patch.is_public = body.isPublic ? 1 : 0;
     updateInstance(instance.id, patch);
     recordAudit({
@@ -205,7 +251,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       action: "instance.update",
       targetType: "instance",
       targetId: instance.id,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
       meta: body as Record<string, unknown>,
     });
     return c.json({ instance: toInstanceDto(getInstance(instance.id)!) });
@@ -222,10 +268,13 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       .get(instance.id);
     if (pending) throw conflict("Another operation is already in progress for this instance");
 
+    // The standalone /api/instances/:id/<action> routes enqueue the same job,
+    // so both paths behave identically.
     if (body.action === "redeploy") {
       if (instance.status === "running") throw conflict("Stop the instance before redeploying");
       updateInstance(instance.id, { status: "deploying", last_error: null });
     }
+
     const job = enqueueJob({
       type: jobType,
       ownerId: user.id,
@@ -239,7 +288,113 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       action: `instance.${body.action}`,
       targetType: "instance",
       targetId: instance.id,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
+    });
+    return c.json({ job: toJobDto(job) }, 201);
+  });
+
+  app.post("/api/instances/:id/redeploy", async (c) => {
+    const user = currentUser(c);
+    const instance = ownedInstance(c, user.id, user.role === "admin");
+    if (instance.status === "running") throw conflict("Stop the instance before redeploying");
+    const pending = getDb()
+      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running') AND type IN ('instance.deploy','instance.delete','instance.start','instance.stop','instance.restart','maintenance.restore','maintenance.update')")
+      .get(instance.id);
+    if (pending) throw conflict("Another operation is already in progress for this instance");
+    updateInstance(instance.id, { status: "deploying", last_error: null });
+    const job = enqueueJob({
+      type: "instance.redeploy",
+      ownerId: user.id,
+      instanceId: instance.id,
+      payload: { instanceId: instance.id },
+      priority: 60,
+    });
+    recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: "instance.redeploy",
+      targetType: "instance",
+      targetId: instance.id,
+      ip: clientIp(c),
+    });
+    return c.json({ job: toJobDto(job) }, 201);
+  });
+
+  app.post("/api/instances/:id/start", async (c) => {
+    const user = currentUser(c);
+    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const pending = getDb()
+      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running') AND type IN ('instance.deploy','instance.delete','instance.start','instance.stop','instance.restart','maintenance.restore','maintenance.update')")
+      .get(instance.id);
+    if (pending) throw conflict("Another operation is already in progress for this instance");
+    const hostOk = await import("../tabbycat/postgres").then((m) => m.isPostgresAvailableForHosting());
+    if (!hostOk) throw new AppError("conflict", "Hosting is unavailable: PostgreSQL is not reachable, so this instance cannot be started. Start a PostgreSQL cluster Lintel can talk to, or set LINTEL_PG_ADMIN_* so Lintel can provision role and instance databases.");
+    const job = enqueueJob({
+      type: "instance.start",
+      ownerId: user.id,
+      instanceId: instance.id,
+      payload: { instanceId: instance.id },
+      priority: 60,
+    });
+    recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: "instance.start",
+      targetType: "instance",
+      targetId: instance.id,
+      ip: clientIp(c),
+    });
+    return c.json({ job: toJobDto(job) }, 201);
+  });
+
+  app.post("/api/instances/:id/stop", async (c) => {
+    const user = currentUser(c);
+    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const pending = getDb()
+      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running') AND type IN ('instance.deploy','instance.delete','instance.start','instance.stop','instance.restart','maintenance.restore','maintenance.update')")
+      .get(instance.id);
+    if (pending) throw conflict("Another operation is already in progress for this instance");
+    const job = enqueueJob({
+      type: "instance.stop",
+      ownerId: user.id,
+      instanceId: instance.id,
+      payload: { instanceId: instance.id },
+      priority: 60,
+    });
+    recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: "instance.stop",
+      targetType: "instance",
+      targetId: instance.id,
+      ip: clientIp(c),
+    });
+    return c.json({ job: toJobDto(job) }, 201);
+  });
+
+  app.post("/api/instances/:id/restart", async (c) => {
+    const user = currentUser(c);
+    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const pending = getDb()
+      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running') AND type IN ('instance.deploy','instance.delete','instance.start','instance.stop','instance.restart','maintenance.restore','maintenance.update')")
+      .get(instance.id);
+    if (pending) throw conflict("Another operation is already in progress for this instance");
+    const hostOk = await import("../tabbycat/postgres").then((m) => m.isPostgresAvailableForHosting());
+    if (!hostOk) throw new AppError("conflict", "Hosting is unavailable: PostgreSQL is not reachable, so this instance cannot be restarted. Start a PostgreSQL cluster Lintel can talk to, or set LINTEL_PG_ADMIN_* so Lintel can provision role and instance databases.");
+    const job = enqueueJob({
+      type: "instance.restart",
+      ownerId: user.id,
+      instanceId: instance.id,
+      payload: { instanceId: instance.id },
+      priority: 60,
+    });
+    recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: "instance.restart",
+      targetType: "instance",
+      targetId: instance.id,
+      ip: clientIp(c),
     });
     return c.json({ job: toJobDto(job) }, 201);
   });
@@ -269,7 +424,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       action: "instance.delete",
       targetType: "instance",
       targetId: instance.id,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
       meta: { slug: instance.slug },
     });
     return c.json({ job: toJobDto(job) });
@@ -326,81 +481,90 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
     });
   });
 
-  app.get("/api/instances/:id/admin-credentials", (c) => {
+  /**
+   * Sign the signed-in Lintel user in to the tournament.
+   *
+   * Lintel creates a Django session inside the instance and returns the session
+   * as a cookie scoped to `/t/<slug>/`, so the browser never sees a tournament
+   * password and nothing secret ends up in a URL, local storage, or a response
+   * body. The instance is unchanged; this is the same session Tabbycat would
+   * create for itself after a login.
+   */
+  app.post("/api/instances/:id/tabbycat-session", async (c) => {
     const user = currentUser(c);
     const instance = ownedInstance(c, user.id, user.role === "admin");
-    if (!instance.admin_password_enc) throw notFound("No stored administrator credentials for this instance");
+    if (instance.status !== "running") {
+      throw conflict("Start this tournament before signing in to it.");
+    }
+    let signIn;
+    try {
+      signIn = await createTabbycatSignIn(instance);
+    } catch (err) {
+      throw new AppError(
+        "conflict",
+        err instanceof InstanceScriptError ? err.message : describeInstanceFailure(String(err)),
+      );
+    }
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
-      action: "instance.reveal_admin_credentials",
+      action: "instance.tabbycat_sign_in",
       targetType: "instance",
       targetId: instance.id,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
     });
+    const secure = config.baseUrl.startsWith("https") ? "; Secure" : "";
+    const maxAge = Math.max(60, Math.floor((signIn.expiresAt - Date.now()) / 1000));
+    c.header(
+      "Set-Cookie",
+      `${signIn.cookieName}=${encodeURIComponent(signIn.sessionKey)}; Path=${signIn.cookiePath}; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`,
+    );
     return c.json({
-      username: instance.admin_username,
-      password: decryptSecret(instance.admin_password_enc),
-      loginPath: `/t/${instance.slug}/accounts/login/`,
+      url: `/t/${instance.slug}/`,
+      account: signIn.username,
+      instance: instance.name,
+      expiresAt: signIn.expiresAt,
     });
   });
 
+  /**
+   * Rotate the tournament administrator's password.
+   *
+   * The new password is generated inside the instance and discarded, never
+   * returned: Lintel signs administrators in directly, so it does not need to
+   * keep one. Rotating is still meaningful because Django invalidates existing
+   * sessions when the password hash changes, which signs out anyone who was
+   * already signed in to Tabbycat.
+   */
   app.post("/api/instances/:id/reset-admin-password", async (c) => {
     const user = currentUser(c);
     const instance = ownedInstance(c, user.id, user.role === "admin");
     if (!["running", "stopped", "error"].includes(instance.status)) {
-      throw conflict("Instance must be deployed before resetting its administrator password");
+      throw conflict("Deploy this tournament before resetting its administrator password.");
     }
-    const { instanceEnv, instancePaths: pathsOf } = await import("../tabbycat/runtime");
-    const { venvDir } = await import("../tabbycat/prepare");
-    const paths = pathsOf(instance);
-    const newPassword = randomToken(18);
-    // Password reset via a fixed Django script; the new password travels in
-    // an environment variable, never on the command line.
-    const { runCommand } = await import("../tabbycat/exec");
-    const script = `
-import os
-from django.contrib.auth import get_user_model
-User = get_user_model()
-u = User.objects.filter(username=os.environ["LINTEL_ADMIN_USER"]).first()
-if u is None:
-    u = User.objects.filter(email__iexact=os.environ["LINTEL_ADMIN_EMAIL"]).first()
-if u is None:
-    raise SystemExit("no admin user")
-u.set_password(os.environ["LINTEL_ADMIN_NEW_PASSWORD"])
-u.is_superuser = True
-u.is_staff = True
-u.save()
-print("password reset")
-`;
-    const result = await runCommand(
-      path.join(venvDir(instance.tabbycat_version), "bin", "python"),
-      ["manage.py", "shell"],
-      {
-        cwd: paths.djangoDir,
-        timeoutMs: 120_000,
-        input: script,
-        env: {
-          ...instanceEnv(instance),
-          LINTEL_ADMIN_USER: instance.admin_username || "admin",
-          LINTEL_ADMIN_EMAIL: `admin@${instance.slug}.lintel.local`,
-          LINTEL_ADMIN_NEW_PASSWORD: newPassword,
-        },
-      },
-    );
-    if (result.code !== 0) {
-      throw badRequest(`Password reset failed: ${result.stderr.slice(-400)}`);
+    let result;
+    try {
+      result = await rotateTabbycatAdminPassword(instance);
+    } catch (err) {
+      throw new AppError(
+        "conflict",
+        err instanceof InstanceScriptError ? err.message : describeInstanceFailure(String(err)),
+      );
     }
-    updateInstance(instance.id, { admin_password_enc: encryptSecret(newPassword) });
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
       action: "instance.reset_admin_password",
       targetType: "instance",
       targetId: instance.id,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
     });
-    return c.json({ username: instance.admin_username || "admin", password: newPassword });
+    return c.json({
+      account: result.username,
+      signedOut: true,
+      message:
+        "The tournament administrator's password was replaced and anyone who was signed in to Tabbycat was signed out. Use \"Open Tabbycat\" in Lintel to get back in.",
+    });
   });
 }
 

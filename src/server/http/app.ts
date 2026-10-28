@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { config } from "../config";
 import { AppError } from "../lib/errors";
 import { createLogger } from "../lib/logger";
@@ -17,12 +17,17 @@ import { registerSetupRoutes } from "../setup/routes";
 import { registerMaintenanceRoutes } from "../maintenance/routes";
 import { registerAdminRoutes } from "../admin/routes";
 import { registerMetaRoutes } from "../meta/routes";
+import { registerAiRoutes } from "../ai/routes";
 
 const log = createLogger("http");
 
 export type AppEnv = {
   Variables: {
     user: UserRow | null;
+  };
+  /** `peerAddress` is the real socket address, injected by the HTTP server. */
+  Bindings: {
+    peerAddress?: string;
   };
 };
 
@@ -33,10 +38,28 @@ function headerGet(headers: HeaderSource, key: string): string | null {
   return headers[key] ?? headers[key.toLowerCase()] ?? null;
 }
 
-export function clientIp(headers: HeaderSource, fallback = "unknown"): string {
+function firstForwardedFor(headers: HeaderSource): string | null {
   const fwd = headerGet(headers, "x-forwarded-for");
-  if (fwd) return fwd.split(",")[0]!.trim();
-  return fallback;
+  if (!fwd) return null;
+  const first = fwd.split(",")[0]!.trim();
+  return first === "" ? null : first;
+}
+
+/**
+ * The caller's address, used for rate limiting and audit records.
+ *
+ * X-Forwarded-For is only believed when the request came from a proxy the
+ * operator named in LINTEL_TRUSTED_PROXIES (loopback by default). Otherwise
+ * anyone could send their own value and get a fresh rate-limit budget per
+ * request. Requests made in-process (tests, direct handler calls) have no
+ * socket address and are trusted, since there is nothing to spoof.
+ */
+export function clientIp(c: Context<AppEnv>, fallback = "unknown"): string {
+  const headers = c.req.header();
+  const peer = c.env?.peerAddress ?? "";
+  if (peer === "") return firstForwardedFor(headers) ?? fallback;
+  if (config.trustedProxies.includes(peer)) return firstForwardedFor(headers) ?? peer;
+  return peer;
 }
 
 /** Reject cross-origin state-changing requests (CSRF defense). */
@@ -57,6 +80,15 @@ function enforceSameOrigin(method: string, headers: HeaderSource): void {
   }
 }
 
+/** Security headers for JSON API responses and the SPA shell. */
+export function securityHeaders(): Record<string, string> {
+  return {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+    "X-Frame-Options": "SAMEORIGIN",
+  };
+}
+
 export function createApp(): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
@@ -67,6 +99,13 @@ export function createApp(): Hono<AppEnv> {
     if (user && token) touchSession(token);
     c.set("user", user);
     await next();
+  });
+
+  app.use("/api/*", async (c, next) => {
+    await next();
+    for (const [key, value] of Object.entries(securityHeaders())) {
+      if (!c.res.headers.has(key)) c.res.headers.set(key, value);
+    }
   });
 
   app.onError((err, c) => {
@@ -86,7 +125,7 @@ export function createApp(): Hono<AppEnv> {
 
   // Simple per-IP limiter for the whole API surface (generous).
   app.use("/api/*", async (c, next) => {
-    const ip = clientIp(c.req.header());
+    const ip = clientIp(c);
     const result = rateLimit(`api:${ip}`, 600, 60_000);
     if (!result.ok) {
       throw new AppError("rate_limited", "Too many requests", { retryAfterSeconds: result.retryAfterSeconds });
@@ -101,6 +140,7 @@ export function createApp(): Hono<AppEnv> {
   registerSetupRoutes(app);
   registerMaintenanceRoutes(app);
   registerAdminRoutes(app);
+  registerAiRoutes(app);
 
   return app;
 }

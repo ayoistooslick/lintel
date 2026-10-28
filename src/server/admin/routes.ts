@@ -122,7 +122,7 @@ export function registerAdminRoutes(app: Hono<AppEnv>) {
       action: "admin.update_user",
       targetType: "user",
       targetId,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
       meta: body as Record<string, unknown>,
     });
     return c.json({ ok: true });
@@ -162,6 +162,7 @@ export function registerAdminRoutes(app: Hono<AppEnv>) {
     } catch {
       diskFree = null;
     }
+    const hostOk = await import("../tabbycat/postgres").then((m) => m.isPostgresAvailableForHosting());
     const payload: SystemStatusDto = {
       prerequisites: await checkPrerequisites(true),
       versions: await Promise.all(
@@ -179,6 +180,7 @@ export function registerAdminRoutes(app: Hono<AppEnv>) {
       },
       dataDir: config.dataDir,
       diskFreeBytes: diskFree,
+      hostingAvailable: hostOk,
     };
     return c.json(payload);
   });

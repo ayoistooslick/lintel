@@ -76,7 +76,7 @@ interface KindSpec {
 }
 
 /** Column expectations of Tabbycat's anorak importer (see data/minimal8team). */
-const KIND_SPECS: Record<ImportItemKind, KindSpec> = {
+export const KIND_SPECS: Record<ImportItemKind, KindSpec> = {
   institutions: { required: ["code", "name"], optional: ["abbreviation", "region", "long_code", "emoji"] },
   teams: { required: ["reference", "institution"], optional: ["categories", "emoji", "use_institution_prefix", "code", "region"] },
   speakers: { required: ["name", "team_name"], optional: ["institution", "use_institution_prefix", "email", "gender", "pronouns", "category", "phone", "anonymous"] },

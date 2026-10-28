@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Activity, Download, HardDriveDownload, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, ApiError, useApi } from "../lib/api";
@@ -13,10 +13,24 @@ import {
   Select,
   Spinner,
   StatusPill,
+  SuccessBanner,
   timeAgo,
 } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
 import type { BackupDto, InstanceDto, JobDto, MaintenanceTaskDto, ScheduleDto } from "../shared/types";
+
+/** Plain-English names for background operations, so the log is readable. */
+const JOB_TITLES: Record<string, string> = {
+  "maintenance.health_check": "Health check",
+  "maintenance.backup": "Making a backup",
+  "maintenance.verify_backup": "Testing a backup",
+  "maintenance.update": "Updating Tabbycat",
+  "maintenance.restore": "Restoring from a backup",
+};
+
+function jobTitle(type: string): string {
+  return JOB_TITLES[type] ?? type.replace(/[._]/g, " ");
+}
 
 export function MaintenancePage() {
   const [params, setParams] = useSearchParams();
@@ -34,24 +48,48 @@ export function MaintenancePage() {
 
   const [activeJob, setActiveJob] = useState<JobDto | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<BackupDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BackupDto | null>(null);
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [updateVersion, setUpdateVersion] = useState("");
   const [busy, setBusy] = useState(false);
+  // Message to show once the running job genuinely finishes.
+  const pendingSuccess = useRef<string | null>(null);
 
-  const runJob = (path: string, body?: unknown) => {
+  const currentVersion = updates.data?.currentVersion ?? instance?.tabbycatVersion ?? "";
+  const updateTargets = (updates.data?.versions ?? []).filter((v) => v.tag !== currentVersion);
+
+  const refreshAll = () => {
+    backups.refresh();
+    tasks.refresh();
+    instances.refresh();
+    updates.refresh();
+  };
+
+  /**
+   * Start a background operation. `success` is only shown after the job itself
+   * reports success, so the page never claims something worked before it did.
+   */
+  const runJob = (path: string, body: unknown, success: string) => {
     setError(null);
+    setNotice(null);
     setBusy(true);
+    pendingSuccess.current = success;
     api
       .post<{ job: JobDto }>(path, body)
       .then((res) => setActiveJob(res.job))
-      .catch((err) => setError(err instanceof ApiError ? err.message : "Operation failed"))
+      .catch((err) => {
+        pendingSuccess.current = null;
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : "That action could not be started. Check your connection, then try again.",
+        );
+      })
       .finally(() => {
         setBusy(false);
-        setTimeout(() => {
-          backups.refresh();
-          tasks.refresh();
-          instances.refresh();
-        }, 1000);
+        setTimeout(refreshAll, 1000);
       });
   };
 
@@ -87,22 +125,42 @@ export function MaintenancePage() {
       {instance && (
         <>
           <ErrorBanner message={error} />
+          <SuccessBanner message={notice} />
           {activeJob && (
             <JobProgress
               jobId={activeJob.id}
-              title={activeJob.type.replace("maintenance.", "")}
-              onDone={() => {
-                backups.refresh();
-                tasks.refresh();
-                instances.refresh();
+              title={jobTitle(activeJob.type)}
+              onDone={(job) => {
+                if (job.status === "succeeded") {
+                  setNotice(pendingSuccess.current ?? "Done.");
+                } else {
+                  setError(
+                    job.error ??
+                      "That operation did not finish successfully. Read the log above, then try again — if it keeps failing, make a backup and redeploy the tournament.",
+                  );
+                }
+                pendingSuccess.current = null;
+                refreshAll();
               }}
             />
           )}
 
-          <div className="grid gap-4 lg:grid-cols-3">              <Card
+          <div className="grid gap-4 lg:grid-cols-3">
+            <Card
               title="Health"
               actions={
-                <Button size="sm" variant="secondary" onClick={() => runJob(`/api/instances/${instance.id}/health-check`)} disabled={busy}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    runJob(
+                      `/api/instances/${instance.id}/health-check`,
+                      undefined,
+                      "Health check finished — the status above is up to date.",
+                    )
+                  }
+                  disabled={busy}
+                >
                   <Activity className="h-3.5 w-3.5" />
                   Check now
                 </Button>
@@ -127,10 +185,21 @@ export function MaintenancePage() {
                   )}
                 </div>
               </div>
-            </Card>              <Card
+            </Card>
+            <Card
               title="Backups"
               actions={
-                <Button size="sm" onClick={() => runJob(`/api/instances/${instance.id}/backups`)} disabled={busy}>
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    runJob(
+                      `/api/instances/${instance.id}/backups`,
+                      undefined,
+                      "Your backup is ready. Test it before you rely on it.",
+                    )
+                  }
+                  disabled={busy || instance.status === "deleting"}
+                >
                   <HardDriveDownload className="h-3.5 w-3.5" />
                   Make backup
                 </Button>
@@ -164,21 +233,40 @@ export function MaintenancePage() {
                           Download
                         </a>
                         <button
-                          className="text-accent hover:text-accent-hover"
+                          className="text-accent hover:text-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={busy || backup.status !== "available"}
                           onClick={() => {
                             setError(null);
+                            setNotice(null);
                             api
                               .post(`/api/backups/${backup.id}/verify`)
-                              .then(() => backups.refresh())
-                              .catch((err) => setError(err instanceof ApiError ? err.message : "Verification failed"));
+                              .then(() => {
+                                setNotice("Backup tested — it opened cleanly and the expected data is in it.");
+                                backups.refresh();
+                              })
+                              .catch((err) =>
+                                setError(
+                                  err instanceof ApiError
+                                    ? err.message
+                                    : "That backup could not be tested. Try again, and make a fresh backup if it keeps failing.",
+                                ),
+                              );
                           }}
                         >
                           Test it
                         </button>
-                        <button className="text-accent hover:text-accent-hover" onClick={() => setRestoreTarget(backup)}>
+                        <button
+                          className="text-accent hover:text-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={busy || backup.status !== "available"}
+                          onClick={() => setRestoreTarget(backup)}
+                        >
                           Restore from this
                         </button>
-                        <button className="text-rose-500 hover:text-rose-400" onClick={() => setDeleteTarget(backup)}>
+                        <button
+                          className="text-rose-500 hover:text-rose-400 disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={busy}
+                          onClick={() => setDeleteTarget(backup)}
+                        >
                           Delete
                         </button>
                       </span>
@@ -203,13 +291,13 @@ export function MaintenancePage() {
               <div className="space-y-3 text-sm">
                 <div className="flex items-center justify-between">
                   <span className="text-haze">You are running</span>
-                  <span className="mono text-xs">{updates.data?.currentVersion ?? instance.tabbycatVersion}</span>
+                  <span className="mono text-xs">{currentVersion || "unknown"}</span>
                 </div>
                 <div className="space-y-1.5">
                   {(updates.data?.versions ?? []).map((v) => (
                     <div key={v.tag} className="flex items-center justify-between rounded-md border border-line bg-ink-900/50 px-3 py-1.5 text-xs">
                       <span className="mono">{v.tag}</span>
-                      {v.tag === instance.tabbycatVersion ? (
+                      {v.tag === currentVersion ? (
                         <Badge tone="success">current</Badge>
                       ) : (
                         <span className="text-haze">{v.cached ? "ready to use" : "will be prepared when you update"}</span>
@@ -217,22 +305,40 @@ export function MaintenancePage() {
                     </div>
                   ))}
                 </div>
-                <p className="text-xs text-haze">
-                  We back up your tournament first, then update it. If anything goes wrong the system rolls back automatically.
-                </p>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    const target = updates.data?.versions.find((v) => v.tag !== instance.tabbycatVersion);
-                    if (target) runJob(`/api/instances/${instance.id}/update`, { targetVersion: target.tag, confirm: instance.slug });
-                    else setError("No other Tabbycat version is set up yet");
-                  }}
-                  disabled={busy || instance.status !== "running"}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Update to {updates.data?.versions.find((v) => v.tag !== instance.tabbycatVersion)?.tag ?? "latest"}
-                </Button>
+                {updates.data && updateTargets.length === 0 ? (
+                  <p className="text-xs text-haze">
+                    No other Tabbycat version is set up yet, so there is nothing to update to.
+                  </p>
+                ) : (
+                  <>
+                    <label className="block space-y-1.5">
+                      <span className="label-caps">Update to</span>
+                      <Select
+                        value={updateVersion || updateTargets[0]?.tag || ""}
+                        onChange={(e) => setUpdateVersion(e.target.value)}
+                        aria-label="Version to update to"
+                      >
+                        {updateTargets.map((v) => (
+                          <option key={v.tag} value={v.tag}>
+                            {v.tag}
+                          </option>
+                        ))}
+                      </Select>
+                    </label>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setUpdateOpen(true)}
+                      disabled={busy || instance.status !== "running"}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Update Tabbycat
+                    </Button>
+                    {instance.status !== "running" && (
+                      <p className="text-xs text-haze">Start the tournament before updating it.</p>
+                    )}
+                  </>
+                )}
               </div>
             </Card>
           </div>
@@ -246,12 +352,28 @@ export function MaintenancePage() {
                     <span className="text-haze">run every {schedule.intervalMinutes >= 1440 ? `${Math.round(schedule.intervalMinutes / 1440)} day(s)` : `${schedule.intervalMinutes} minutes`}</span>
                   </span>
                   <span className="flex items-center gap-3 text-xs text-haze">
-                    <span>next in {timeAgo(schedule.nextRunAt)}</span>
+                    <span>{schedule.enabled ? `next ${timeAgo(schedule.nextRunAt)}` : "paused"}</span>
                     <Button
                       size="sm"
                       variant="ghost"
+                      disabled={busy}
                       onClick={() => {
-                        api.patch(`/api/schedules/${schedule.id}`, { enabled: !schedule.enabled }).then(() => schedules.refresh());
+                        setError(null);
+                        setNotice(null);
+                        const label = schedule.kind === "health_check" ? "Health checks" : "Daily backups";
+                        api
+                          .patch(`/api/schedules/${schedule.id}`, { enabled: !schedule.enabled })
+                          .then(() => {
+                            setNotice(`${label} ${schedule.enabled ? "turned off" : "turned on"} for this tournament.`);
+                            schedules.refresh();
+                          })
+                          .catch((err) =>
+                            setError(
+                              err instanceof ApiError
+                                ? err.message
+                                : "That automatic task could not be changed. Try again.",
+                            ),
+                          );
                       }}
                     >
                       {schedule.enabled ? "Turn off" : "Turn on"}
@@ -290,22 +412,46 @@ export function MaintenancePage() {
               title="Restore from this backup?"
               danger
               busy={busy}
+              error={error}
               phrase={instance.slug}
               phraseLabel={`Type "${instance.slug}" to confirm`}
               confirmLabel="Restore now"
               body={
                 <>
-                  We will stop the tournament, replace everything with the backup, then start it again. A safety copy is kept just
-                  in case, and put back automatically if something goes wrong.
+                  <p>
+                    We stop the tournament, replace its database, files and media with the backup, then start it again.
+                    Anything added since that backup is lost.
+                  </p>
+                  <p className="mt-2">
+                    A safety copy of the current state is kept first and put back automatically if the restore fails.
+                  </p>
+                  <p className="mt-2">
+                    Backup taken {timeAgo(restoreTarget.createdAt)}
+                    {restoreTarget.tabbycatVersion ? ` on Tabbycat ${restoreTarget.tabbycatVersion}` : ""}
+                    {restoreTarget.verified ? " and already tested." : " (not tested yet — test it first if you can)."}
+                  </p>
                 </>
               }
               onCancel={() => setRestoreTarget(null)}
               onConfirm={() => {
+                const target = restoreTarget;
+                const taken = target.label
+                  ? `${target.label} (${timeAgo(target.createdAt)})`
+                  : timeAgo(target.createdAt);
                 setBusy(true);
+                setError(null);
+                pendingSuccess.current = `Restored the backup from ${taken}. Your tournament is running on it now.`;
                 api
-                  .post<{ job: JobDto }>(`/api/backups/${restoreTarget.id}/restore`, { confirm: instance.slug })
+                  .post<{ job: JobDto }>(`/api/backups/${target.id}/restore`, { confirm: instance.slug })
                   .then((res) => setActiveJob(res.job))
-                  .catch((err) => setError(err instanceof ApiError ? err.message : "Restore failed to start"))
+                  .catch((err) => {
+                    pendingSuccess.current = null;
+                    setError(
+                      err instanceof ApiError
+                        ? err.message
+                        : "The restore could not be started. Your tournament is unchanged — try again.",
+                    );
+                  })
                   .finally(() => {
                     setBusy(false);
                     setRestoreTarget(null);
@@ -319,19 +465,70 @@ export function MaintenancePage() {
               title="Delete this backup?"
               danger
               busy={busy}
+              error={error}
               confirmLabel="Delete it"
               body="This backup is gone for good. Keep at least one backup you have tested before making big changes."
               onCancel={() => setDeleteTarget(null)}
               onConfirm={() => {
+                const target = deleteTarget;
                 setBusy(true);
+                setError(null);
                 api
-                  .del(`/api/backups/${deleteTarget.id}`)
-                  .then(() => backups.refresh())
-                  .catch((err) => setError(err instanceof ApiError ? err.message : "Delete failed"))
+                  .del(`/api/backups/${target.id}`)
+                  .then(() => {
+                    setNotice("Backup deleted.");
+                    backups.refresh();
+                  })
+                  .catch((err) =>
+                    setError(
+                      err instanceof ApiError
+                        ? err.message
+                        : "That backup could not be deleted. Reload the page and try again.",
+                    ),
+                  )
                   .finally(() => {
                     setBusy(false);
                     setDeleteTarget(null);
                   });
+              }}
+            />
+          )}
+
+          {updateOpen && (
+            <ConfirmDialog
+              title={`Update to ${updateVersion || updateTargets[0]?.tag || "the new version"}?`}
+              busy={busy}
+              error={error}
+              phrase={instance.slug}
+              phraseLabel={`Type "${instance.slug}" to confirm`}
+              confirmLabel="Update tournament"
+              body={
+                <>
+                  <p>
+                    Your tournament is moved from {currentVersion || "its current version"} to{" "}
+                    {updateVersion || updateTargets[0]?.tag}. Lintel backs it up first, then updates it and checks that it
+                    comes back healthy.
+                  </p>
+                  <p className="mt-2">
+                    If anything goes wrong the previous version is put back automatically, so you can keep using the
+                    tournament {currentVersion ? `on ${currentVersion}` : "as it was"}.
+                  </p>
+                  <p className="mt-2">The tournament is briefly unavailable while this runs.</p>
+                </>
+              }
+              onCancel={() => setUpdateOpen(false)}
+              onConfirm={() => {
+                const target = updateVersion || updateTargets[0]?.tag;
+                if (!target) {
+                  setError("Choose the version you want to update to.");
+                  return;
+                }
+                setUpdateOpen(false);
+                runJob(
+                  `/api/instances/${instance.id}/update`,
+                  { targetVersion: target, confirm: instance.slug },
+                  `The tournament is now running Tabbycat ${target}.`,
+                );
               }}
             />
           )}

@@ -44,7 +44,7 @@ const loginSchema = z.object({
 
 export function registerAuthRoutes(app: Hono<AppEnv>) {
   app.post("/api/auth/register", async (c) => {
-    const ip = clientIp(c.req.header());
+    const ip = clientIp(c);
     const rl = rateLimit(`register:${ip}`, 10, 10 * 60_000);
     if (!rl.ok) {
       throw new AppError("rate_limited", "Too many attempts, try again later", { retryAfterSeconds: rl.retryAfterSeconds });
@@ -91,7 +91,7 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
   });
 
   app.post("/api/auth/login", async (c) => {
-    const ip = clientIp(c.req.header());
+    const ip = clientIp(c);
     const rl = rateLimit(`login:${ip}`, 20, 10 * 60_000);
     if (!rl.ok) {
       throw new AppError("rate_limited", "Too many login attempts, try again later", { retryAfterSeconds: rl.retryAfterSeconds });
@@ -124,7 +124,7 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
       recordAudit({
         actorId: c.get("user")?.id ?? null,
         action: "auth.logout",
-        ip: clientIp(c.req.header()),
+        ip: clientIp(c),
       });
     }
     c.header("Set-Cookie", clearSessionCookie());

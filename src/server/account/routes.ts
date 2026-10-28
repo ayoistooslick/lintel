@@ -34,7 +34,7 @@ export function registerAccountRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/account/password", async (c) => {
     const user = currentUser(c);
-    const ip = clientIp(c.req.header());
+    const ip = clientIp(c);
     const body = parseBody(passwordChangeSchema, await c.req.json().catch(() => ({})));
     if (!verifyPassword(body.currentPassword, user.password_hash)) {
       throw validationFailed("Current password is incorrect");

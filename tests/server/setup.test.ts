@@ -49,9 +49,10 @@ describe("setup engine", () => {
     expect(early.status).toBe(409);
   });
 
-  test("validation handler checks configure keys against a real exportconfig failure gracefully", async () => {
-    // The instance has no code tree, so reading preferences must fail and be
-    // reported as a validation error rather than a crash.
+  test("a configure request is validated against the instance's real settings", async () => {
+    // The instance has no working Tabbycat environment, so reading its
+    // preferences must fail and be reported as a validation error the user can
+    // act on, rather than crashing the job or claiming success.
     const app = makeApp();
     const user = await createUser(app);
     const instance = await setupInstance(user.id);
@@ -159,6 +160,63 @@ describe("setup engine", () => {
     };
     expect(row.status).toBe("failed");
     expect(row.error).toBeTruthy();
+  });
+
+  test("malformed setup requests are rejected before anything is stored", async () => {
+    const app = makeApp();
+    const user = await createUser(app);
+    const instance = await setupInstance(user.id);
+
+    const noKind = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
+      user,
+      body: { changes: [] },
+    });
+    expect(noKind.status).toBe(400);
+
+    const badKind = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
+      user,
+      body: { kind: "delete-everything" },
+    });
+    expect(badKind.status).toBe(400);
+
+    const emptyName = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
+      user,
+      body: { kind: "configure", name: "   ", changes: [] },
+    });
+    expect(emptyName.status).toBe(422);
+
+    const longName = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
+      user,
+      body: { kind: "configure", name: "x".repeat(101), changes: [] },
+    });
+    expect(longName.status).toBe(422);
+
+    const namelessChange = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
+      user,
+      body: { kind: "configure", changes: [{ key: "", value: 1 }] },
+    });
+    expect(namelessChange.status).toBe(422);
+
+    const tooManyChanges = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
+      user,
+      body: {
+        kind: "configure",
+        changes: Array.from({ length: 201 }, (_, i) => ({ key: `setting__${i}`, value: "x" })),
+      },
+    });
+    expect(tooManyChanges.status).toBe(422);
+
+    const noUploads = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
+      user,
+      body: { kind: "import", uploadIds: [] },
+    });
+    expect(noUploads.status).toBe(422);
+
+    // Nothing was recorded for any of the rejected attempts.
+    const rows = getDb()
+      .query("SELECT COUNT(*) AS c FROM setup_requests WHERE instance_id = ?")
+      .get(instance.id) as { c: number };
+    expect(rows.c).toBe(0);
   });
 
   test("upload endpoint only accepts supported csv names", async () => {

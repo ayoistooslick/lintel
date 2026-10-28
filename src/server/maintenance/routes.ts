@@ -13,6 +13,7 @@ import { enqueueJob } from "../jobs/queue";
 import { deleteBackupFile, getBackup, listBackups, toBackupDto, verifyDumpFile } from "./backups";
 import { listMaintenanceTasks, toMaintenanceTaskDto } from "./tasks";
 import { isVersionReady } from "../tabbycat/prepare";
+import { toJobDto } from "../jobs/queue";
 import type { ScheduleDto } from "../../shared/types";
 
 function ownedInstance(c: { req: { param: (k: string) => string } }, userId: string, isAdmin: boolean): InstanceRow {
@@ -66,9 +67,9 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
       action: "maintenance.backup",
       targetType: "instance",
       targetId: instance.id,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
     });
-    return c.json({ job }, 201);
+    return c.json({ job: toJobDto(job) }, 201);
   });
 
   app.get("/api/backups/:id/download", (c) => {
@@ -83,7 +84,7 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
       action: "maintenance.backup_download",
       targetType: "backup",
       targetId: backup.id,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
     });
     const file = Bun.file(backup.path);
     return new Response(file.stream(), {
@@ -125,7 +126,12 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
     const user = currentUser(c);
     const backup = ownedBackup(c, user.id, user.role === "admin");
     const body = parseBody(restoreSchema, await c.req.json().catch(() => ({})));
-    const instance = getInstance(backup.instance_id)!;
+    const instance = getInstance(backup.instance_id);
+    if (!instance) {
+      throw notFound(
+        "The tournament this backup belongs to no longer exists, so it cannot be restored here. You can still download the archive.",
+      );
+    }
     if (body.confirm !== instance.slug) {
       throw badRequest(`Type the instance identifier "${instance.slug}" to confirm the restore`);
     }
@@ -146,10 +152,10 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
       action: "maintenance.restore",
       targetType: "backup",
       targetId: backup.id,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
       meta: { instance: instance.slug },
     });
-    return c.json({ job }, 201);
+    return c.json({ job: toJobDto(job) }, 201);
   });
 
   app.delete("/api/backups/:id", (c) => {
@@ -179,6 +185,13 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
   app.post("/api/instances/:id/health-check", async (c) => {
     const user = currentUser(c);
     const instance = ownedInstance(c, user.id, user.role === "admin");
+    // Without this guard, repeated clicks queue a health check each time.
+    const pending = getDb()
+      .query(
+        "SELECT id FROM jobs WHERE instance_id = ? AND type = 'maintenance.health_check' AND status IN ('queued','running')",
+      )
+      .get(instance.id);
+    if (pending) throw conflict("A health check is already running for this tournament.");
     const job = enqueueJob({
       type: "maintenance.health_check",
       ownerId: user.id,
@@ -186,7 +199,7 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
       payload: {},
       priority: 30,
     });
-    return c.json({ job }, 201);
+    return c.json({ job: toJobDto(job) }, 201);
   });
 
   app.get("/api/instances/:id/updates", async (c) => {
@@ -231,10 +244,10 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
       action: "maintenance.update",
       targetType: "instance",
       targetId: instance.id,
-      ip: clientIp(c.req.header()),
+      ip: clientIp(c),
       meta: { from: instance.tabbycat_version, to: body.targetVersion },
     });
-    return c.json({ job }, 201);
+    return c.json({ job: toJobDto(job) }, 201);
   });
 
   app.get("/api/instances/:id/schedules", (c) => {

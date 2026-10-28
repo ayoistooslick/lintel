@@ -2,7 +2,10 @@ import { getDb, now } from "../db";
 import { config } from "../config";
 import { isValidSlug, newId } from "../lib/ids";
 import { conflict, validationFailed } from "../lib/errors";
+import { createLogger } from "../lib/logger";
 import type { HealthStatus, InstanceDto, InstanceStatus } from "../../shared/types";
+
+const log = createLogger("instances");
 
 export interface InstanceRow {
   id: string;
@@ -59,15 +62,65 @@ export function assertValidSlug(slug: string): void {
   }
 }
 
+/**
+ * Reserve a port for a new instance.
+ *
+ * The `port` column is UNIQUE across every row, including soft-deleted ones,
+ * so this has to consider deleted rows too: reusing their port would make the
+ * INSERT fail. Deletions release their port (see `releaseInstancePort`), which
+ * keeps the range from slowly filling up with tombstones.
+ */
 export function allocatePort(): number {
   const db = getDb();
   const used = new Set(
-    (db.query("SELECT port FROM instances WHERE deleted_at IS NULL").all() as { port: number }[]).map((r) => r.port),
+    (db.query("SELECT port FROM instances WHERE port > 0").all() as { port: number }[]).map(
+      (r) => r.port,
+    ),
   );
   for (let port = config.portRangeStart; port <= config.portRangeEnd; port++) {
-    if (!used.has(port)) return port;
+    // Lintel's own listening port is never handed to a tournament: in hosted
+    // environments the panel and its instances share one port range.
+    if (used.has(port) || port === config.port) continue;
+    return port;
   }
-  throw conflict("No free ports available in the configured range; delete an instance first");
+  throw conflict(
+    "All available ports are in use. Remove a tournament you no longer need, or raise the port range, then try again.",
+  );
+}
+
+/**
+ * Give a deleted instance's port back to the pool.
+ *
+ * The row is kept for history, so the port is moved to a negative, unused value
+ * rather than freed as NULL (the column is NOT NULL UNIQUE).
+ */
+export function releaseInstancePort(instanceId: string): void {
+  const db = getDb();
+  const lowest = (db.query("SELECT MIN(port) AS m FROM instances WHERE port < 0").get() as {
+    m: number | null;
+  }).m;
+  const next = lowest === null ? -1 : lowest - 1;
+  db.query("UPDATE instances SET port = ? WHERE id = ? AND port > 0").run(next, instanceId);
+}
+
+/**
+ * Move an instance off Lintel's own listening port.
+ *
+ * A panel restart claims its port before instances come back up, so an older
+ * tournament that was allocated that port cannot come back on it: gunicorn
+ * would fail to bind forever. Reassign such an instance a fresh port at boot.
+ */
+export function reassignPortIfConflictingWithPanel(instance: InstanceRow): { instance: InstanceRow; moved: boolean } {
+  if (instance.port !== config.port) return { instance, moved: false };
+  const port = allocatePort();
+  getDb().query("UPDATE instances SET port = ? WHERE id = ?").run(port, instance.id);
+  const updated = getInstance(instance.id)!;
+  log.info("reassigned an instance port that collided with the panel", {
+    instance: instance.slug,
+    from: instance.port,
+    to: port,
+  });
+  return { instance: updated, moved: true };
 }
 
 export function createInstanceRow(input: {
@@ -141,7 +194,10 @@ export function updateInstance(id: string, patch: Partial<Record<keyof InstanceR
 }
 
 export function setInstanceStatus(id: string, status: InstanceStatus, lastError?: string | null): void {
-  updateInstance(id, { status, last_error: lastError === undefined ? undefined : lastError });
+  // Only touch last_error when a value is given: binding `undefined` into the
+  // UPDATE would fail, and silently clearing the message would hide the cause
+  // of a failure from the user.
+  updateInstance(id, lastError === undefined ? { status } : { status, last_error: lastError });
 }
 
 export function toInstanceDto(row: InstanceRow): InstanceDto {
@@ -165,6 +221,8 @@ export function toInstanceDto(row: InstanceRow): InstanceDto {
     updatedAt: row.updated_at,
     urlPath: `/t/${row.slug}/`,
     url: `${config.baseUrl}/t/${row.slug}/`,
-    hasAdminCredentials: Boolean(row.admin_password_enc),
+    /** Whether the tournament has an administrator account Lintel can sign you into. */
+    hasAdminAccount: Boolean(row.admin_username),
+    adminAccount: row.admin_username || null,
   };
 }

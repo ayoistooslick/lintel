@@ -83,7 +83,10 @@ describe("real Tabbycat deployment lifecycle", () => {
     const running = getInstance(instanceId)!;
     expect(running.status).toBe("running");
     expect(running.health_status).toBe("healthy");
-    expect(running.admin_password_enc).toBeTruthy();
+    // The administrator account exists inside the tournament, but Lintel keeps
+    // no password for it: owners are signed in through a server-side hand-off.
+    expect(running.admin_username).toBeTruthy();
+    expect(running.admin_password_enc).toBeNull();
     expect(existsSync(path.join(instancePaths(running).djangoDir, "manage.py"))).toBe(true);
     expect(existsSync(running.dir)).toBe(true);
 

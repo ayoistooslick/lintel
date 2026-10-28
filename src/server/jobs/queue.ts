@@ -1,6 +1,7 @@
 import { getDb, json, now, parseJson } from "../db";
 import { config } from "../config";
 import { newId } from "../lib/ids";
+import { redact } from "../lib/logger";
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "canceled";
 
@@ -106,9 +107,12 @@ export function appendEvent(
     }
     return;
   }
+  // Job logs are shown in the browser, so anything that looks like a secret is
+  // removed before it is stored.
+  const safe = String(redact(message.slice(0, 4000)));
   getDb()
     .query("INSERT INTO job_events (job_id, ts, level, step, message) VALUES (?, ?, ?, ?, ?)")
-    .run(jobId, now(), opts.level ?? "info", opts.step ?? "", message.slice(0, 4000));
+    .run(jobId, now(), opts.level ?? "info", opts.step ?? "", safe);
   eventCounts.set(jobId, current + 1);
 }
 
@@ -182,8 +186,15 @@ export function cancelJob(id: string): boolean {
   return false;
 }
 
-/** Requeue or fail jobs that were left running by a previous process. */
-export function recoverInterruptedJobs(): { requeued: number; failed: number } {
+/**
+ * Requeue or fail jobs that were left running by a previous process.
+ *
+ * Runs both at boot and periodically, so a job orphaned by a crash or restart
+ * is recovered within a minute instead of staying "running" until the next
+ * boot. `running` lists job ids owned by this process and still in flight; they
+ * are never touched even if their heartbeat lags during a long quiet step.
+ */
+export function recoverInterruptedJobs(opts: { excludeIds?: Set<string> } = {}): { requeued: number; failed: number } {
   const staleMs = 90_000;
   const cutoff = now() - staleMs;
   const db = getDb();
@@ -193,6 +204,7 @@ export function recoverInterruptedJobs(): { requeued: number; failed: number } {
   let requeued = 0;
   let failed = 0;
   for (const job of rows) {
+    if (opts.excludeIds?.has(job.id)) continue;
     if (job.attempts < job.max_attempts) {
       db.query("UPDATE jobs SET status = 'queued', run_at = ?, locked_by = NULL, updated_at = ?, error = ? WHERE id = ?")
         .run(now(), now(), "Recovered after application restart", job.id);

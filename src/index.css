@@ -212,6 +212,9 @@ h6 {
   .panel-muted {
     @apply rounded-lg border border-line bg-ink-900/60;
   }
+  .panel.tight {
+    @apply gap-3;
+  }
   .label-caps {
     @apply text-[11px] font-semibold uppercase tracking-[0.14em] text-haze;
   }

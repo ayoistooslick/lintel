@@ -2,6 +2,8 @@
 // Domain DTOs returned by the Lintel API (never include secrets unless noted)
 // ---------------------------------------------------------------------------
 
+import type { NormalizedChange, TournamentConfig } from "./preferences";
+
 export type InstanceStatus =
   | "pending"
   | "deploying"
@@ -60,7 +62,12 @@ export interface InstanceDto {
   urlPath: string;
   /** Full URL (uses LINTEL_BASE_URL when set). */
   url: string;
-  hasAdminCredentials: boolean;
+  /**
+   * Whether the tournament has an administrator account the owner can be
+   * signed into. Passwords are never stored or sent to the browser.
+   */
+  hasAdminAccount: boolean;
+  adminAccount: string | null;
 }
 
 export interface JobDto {
@@ -120,8 +127,21 @@ export interface ValidationReport {
     kind: string;
   }[];
   issues: ValidationIssue[];
-  /** For configure requests: the instance's current preference values. */
-  preferences?: Record<string, unknown>;
+  /**
+   * For configure requests: the tournament's real settings as read from the
+   * instance, with the labels and choices its Tabbycat version defines.
+   */
+  preferenceConfig?: TournamentConfig;
+  /**
+   * For configure requests: the exact values that passed validation. This is
+   * what the apply step writes, so a change is never validated as one thing
+   * and applied as another.
+   */
+  normalizedChanges?: NormalizedChange[];
+  /** Tournament name to apply, when the request changes it. */
+  name?: string | null;
+  /** Tournament short name to apply, when the request changes it. */
+  shortName?: string | null;
 }
 
 export interface BackupDto {
@@ -193,4 +213,5 @@ export interface SystemStatusDto {
   counts: { users: number; instances: number; runningInstances: number; jobs: number };
   dataDir: string;
   diskFreeBytes: number | null;
+  hostingAvailable: boolean;
 }

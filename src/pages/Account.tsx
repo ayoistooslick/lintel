@@ -2,12 +2,43 @@ import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { Button, Card, ErrorBanner, Field, Input, SuccessBanner } from "../components/ui";
+import { Button, Card, ErrorBanner, Field, Input, Select, SuccessBanner } from "../components/ui";
+
+function browserTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+const COMMON_TIMEZONES = [
+  "UTC",
+  "Europe/London",
+  "Europe/Dublin",
+  "Europe/Paris",
+  "Europe/Berlin",
+  "Africa/Lagos",
+  "Africa/Nairobi",
+  "Africa/Johannesburg",
+  "Asia/Dubai",
+  "Asia/Karachi",
+  "Asia/Kolkata",
+  "Asia/Singapore",
+  "Asia/Tokyo",
+  "Australia/Sydney",
+  "America/New_York",
+  "America/Chicago",
+  "America/Denver",
+  "America/Los_Angeles",
+  "America/Sao_Paulo",
+];
 
 export function AccountPage() {
   const { user, setUser, refresh } = useAuth();
   const navigate = useNavigate();
   const [name, setName] = useState(user?.name ?? "");
+  const [timezone, setTimezone] = useState(user?.timezone || browserTimezone());
   const [savedProfile, setSavedProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
 
@@ -22,11 +53,11 @@ export function AccountPage() {
     setProfileError(null);
     setSavedProfile(false);
     try {
-      const res = await api.patch<{ user: typeof user }>("/api/account", { name });
+      const res = await api.patch<{ user: typeof user }>("/api/account", { name, timezone });
       setUser(res.user);
       setSavedProfile(true);
     } catch (err) {
-      setProfileError(err instanceof ApiError ? err.message : "Could not save");
+      setProfileError(err instanceof ApiError ? err.message : "Your profile could not be saved. Check your connection and try again.");
     }
   };
 
@@ -42,7 +73,7 @@ export function AccountPage() {
       setNewPassword("");
       await refresh();
     } catch (err) {
-      setPwError(err instanceof ApiError ? err.message : "Password change failed");
+      setPwError(err instanceof ApiError ? err.message : "Your password could not be changed. Check your current password and try again.");
     } finally {
       setBusy(false);
     }
@@ -51,9 +82,9 @@ export function AccountPage() {
   return (
     <div className="mx-auto max-w-2xl space-y-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight">Account settings</h1>
-        <p className="mt-1 text-sm text-haze">
-          {user?.email} · {user?.role === "admin" ? "administrator" : "organizer"}
+        <h1 className="text-xl font-semibold tracking-tight">Your account</h1>
+        <p className="mt-1 break-words text-sm text-haze">
+          {user?.email} · {user?.role === "admin" ? "administrator" : "organiser"}
         </p>
       </div>
 
@@ -62,12 +93,33 @@ export function AccountPage() {
           <ErrorBanner message={profileError} />
           <SuccessBanner message={savedProfile ? "Profile saved." : null} />
           <Field label="Display name">
-            <Input value={name} onChange={(e) => setName(e.target.value)} required />
+            <Input value={name} onChange={(e) => setName(e.target.value)} required maxLength={120} />
+          </Field>
+          <Field
+            label="Your timezone"
+            hint="Used for your AI message limit, so it resets at midnight where you are. It does not change your tournament."
+          >
+            <Select value={timezone} onChange={(e) => setTimezone(e.target.value)}>
+              {Array.from(new Set([timezone, browserTimezone(), ...COMMON_TIMEZONES])).map((tz) => (
+                <option key={tz} value={tz}>
+                  {tz.replace(/_/g, " ")}
+                  {tz === browserTimezone() ? " (your device)" : ""}
+                </option>
+              ))}
+            </Select>
           </Field>
           <Button type="submit" variant="secondary">
             Save profile
           </Button>
         </form>
+      </Card>
+
+      <Card title="Your AI messages">
+        <p className="text-sm leading-relaxed text-haze">
+          Each account gets five AI assistant messages per day. The count is kept on the server, so it follows you
+          between devices, and it resets at midnight in your timezone ({timezone.replace(/_/g, " ")}). Ordinary
+          Lintel pages and actions are not limited.
+        </p>
       </Card>
 
       <Card title="Password">

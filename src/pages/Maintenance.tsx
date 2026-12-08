@@ -1,6 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Activity, Download, HardDriveDownload, RefreshCw, ShieldCheck } from "lucide-react";
+import { Activity, CheckCircle2, Download, HardDriveDownload, HelpCircle, RefreshCw, ShieldCheck, TriangleAlert, XCircle } from "lucide-react";
 import { api, ApiError, useApi } from "../lib/api";
 import {
   Badge,
@@ -17,7 +17,7 @@ import {
   timeAgo,
 } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
-import type { BackupDto, InstanceDto, JobDto, MaintenanceTaskDto, ScheduleDto } from "../shared/types";
+import type { BackupDto, HealthCheckItem, HealthReport, InstanceDto, JobDto, MaintenanceTaskDto, ScheduleDto } from "../shared/types";
 
 /** Plain-English names for background operations, so the log is readable. */
 const JOB_TITLES: Record<string, string> = {
@@ -30,6 +30,40 @@ const JOB_TITLES: Record<string, string> = {
 
 function jobTitle(type: string): string {
   return JOB_TITLES[type] ?? type.replace(/[._]/g, " ");
+}
+
+function CheckRow({ check }: { check: HealthCheckItem }) {
+  const icon =
+    check.status === "ok" ? (
+      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-moss-500" aria-hidden="true" />
+    ) : check.status === "attention" ? (
+      <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+    ) : check.status === "failing" ? (
+      <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-500" aria-hidden="true" />
+    ) : (
+      <HelpCircle className="h-3.5 w-3.5 shrink-0 text-haze" aria-hidden="true" />
+    );
+  const label =
+    check.status === "ok"
+      ? "Working"
+      : check.status === "attention"
+        ? "Needs attention"
+        : check.status === "failing"
+          ? "Not working"
+          : "Could not check";
+  return (
+    <div className="min-w-0 text-xs">
+      <div className="flex min-w-0 items-start gap-1.5">
+        {icon}
+        <div className="min-w-0">
+          <span className="text-mist">{check.label}</span>
+          <span className="text-haze"> · {label}</span>
+          <div className="break-words leading-relaxed text-haze">{check.detail}</div>
+          {check.nextStep && <div className="mt-0.5 break-words text-accent">Next: {check.nextStep}</div>}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function MaintenancePage() {
@@ -54,8 +88,44 @@ export function MaintenancePage() {
   const [updateOpen, setUpdateOpen] = useState(false);
   const [updateVersion, setUpdateVersion] = useState("");
   const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<HealthReport | null>(null);
+  const [checking, setChecking] = useState(false);
   // Message to show once the running job genuinely finishes.
   const pendingSuccess = useRef<string | null>(null);
+
+  useEffect(() => {
+    setReport(null);
+    if (!selectedId) return;
+    let alive = true;
+    api
+      .get<{ report: HealthReport }>(`/api/instances/${selectedId}/diagnostics`)
+      .then((res) => {
+        if (alive) setReport(res.report);
+      })
+      .catch(() => {
+        /* the card explains that the check could not run */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selectedId]);
+
+  const runDiagnostics = async () => {
+    if (!selectedId || checking) return;
+    setChecking(true);
+    setError(null);
+    try {
+      const res = await api.post<{ report: HealthReport }>(`/api/instances/${selectedId}/diagnostics`);
+      setReport(res.report);
+      setNotice(`Health check finished: ${res.report.summary}`);
+      instances.refresh();
+      tasks.refresh();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "The health check could not run. Try again.");
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const currentVersion = updates.data?.currentVersion ?? instance?.tabbycatVersion ?? "";
   const updateTargets = (updates.data?.versions ?? []).filter((v) => v.tag !== currentVersion);
@@ -100,11 +170,13 @@ export function MaintenancePage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-mist">Maintenance</h1>
-          <p className="mt-1 text-sm text-haze">Health checks, backups you can trust, restores that work, and updates that roll back if something goes wrong.</p>
+          <p className="mt-1 text-sm text-haze">
+            Find out what is working, keep tested backups, restore safely, and update Tabbycat with an automatic rollback.
+          </p>
         </div>
         {list.length > 0 && (
-          <div className="w-64">
-            <Select value={selectedId ?? ""} onChange={(e) => setParams({ instance: e.target.value })} aria-label="Select instance">
+          <div className="w-full sm:w-64">
+            <Select value={selectedId ?? ""} onChange={(e) => setParams({ instance: e.target.value })} aria-label="Select tournament">
               {list.map((i) => (
                 <option key={i.id} value={i.id}>
                   {i.name} ({i.status})
@@ -117,8 +189,8 @@ export function MaintenancePage() {
 
       {list.length === 0 && (
         <EmptyState
-          title="Nothing here yet"
-          body="Host a tournament first. Health checks and daily backups happen automatically for every tournament you create."
+          title="No tournaments yet"
+          body="Create a tournament first. Health checks and daily backups then run automatically for it."
         />
       )}
 
@@ -149,40 +221,42 @@ export function MaintenancePage() {
             <Card
               title="Health"
               actions={
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() =>
-                    runJob(
-                      `/api/instances/${instance.id}/health-check`,
-                      undefined,
-                      "Health check finished — the status above is up to date.",
-                    )
-                  }
-                  disabled={busy}
-                >
-                  <Activity className="h-3.5 w-3.5" />
-                  Check now
+                <Button size="sm" variant="secondary" onClick={() => void runDiagnostics()} disabled={checking}>
+                  <Activity className={`h-3.5 w-3.5 ${checking ? "animate-spin" : ""}`} />
+                  {checking ? "Checking…" : "Check now"}
                 </Button>
               }
             >
               <div className="space-y-2 text-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-haze">Server status</span>
-                  <StatusPill status={instance.healthStatus} label={instance.healthStatus} />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-haze">Overall</span>
+                  <StatusPill
+                    status={report?.status === "ok" ? "healthy" : report?.status === "attention" ? "degraded" : report?.status === "failing" ? "unhealthy" : instance.healthStatus}
+                    label={report?.status === "ok" ? "working" : report?.status === "attention" ? "needs attention" : report?.status === "failing" ? "not working" : "could not check"}
+                  />
                 </div>
-                <div className="text-xs text-haze">{instance.healthMessage || "No details yet."}</div>
-                <div className="flex items-center justify-between text-xs text-haze">
-                  <span>Last checked</span>
-                  <span>{instance.healthCheckedAt ? timeAgo(instance.healthCheckedAt) : "never"}</span>
+                <div className="break-words text-xs leading-relaxed text-haze">
+                  {report?.summary ?? instance.healthMessage ?? "Run a check to see what is working."}
                 </div>
-                <div className="border-t border-line pt-2 text-xs text-haze">
-                  Automatic checks run {" "}
-                  {schedules.data?.schedules.find((s) => s.kind === "health_check")?.enabled === false ? (
-                    <Badge tone="warning">paused</Badge>
-                  ) : (
-                    <span>every {schedules.data?.schedules.find((s) => s.kind === "health_check")?.intervalMinutes ?? 5} minutes</span>
-                  )}
+                {report ? (
+                  <div className="space-y-1.5 border-t border-line pt-2">
+                    {report.checks.map((check) => (
+                      <CheckRow key={check.id} check={check} />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-xs text-haze">No detailed report yet.</div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2 text-xs text-haze">
+                  <span>Last checked {report ? timeAgo(report.checkedAt) : instance.healthCheckedAt ? timeAgo(instance.healthCheckedAt) : "never"}</span>
+                  <span>
+                    Automatic checks:{" "}
+                    {schedules.data?.schedules.find((s) => s.kind === "health_check")?.enabled === false ? (
+                      <Badge tone="warning">paused</Badge>
+                    ) : (
+                      <>every {schedules.data?.schedules.find((s) => s.kind === "health_check")?.intervalMinutes ?? 5} min</>
+                    )}
+                  </span>
                 </div>
               </div>
             </Card>
@@ -220,11 +294,11 @@ export function MaintenancePage() {
                       </span>
                       <span className="text-xs text-faint">{timeAgo(backup.createdAt)}</span>
                     </div>
-                    <div className="mt-1 flex items-center justify-between text-xs text-haze">
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-haze">
                       <span>
                         {formatBytes(backup.sizeBytes)} {backup.tabbycatVersion ? `, ${backup.tabbycatVersion}` : ""}
                       </span>
-                      <span className="flex gap-2">
+                      <span className="flex flex-wrap gap-x-2 gap-y-1">
                         <a
                           className="inline-flex items-center gap-1 text-accent hover:text-accent-hover"
                           href={`/api/backups/${backup.id}/download`}
@@ -272,8 +346,8 @@ export function MaintenancePage() {
                       </span>
                     </div>
                     {backup.verificationReport && (
-                      <div className="mono mt-1 text-[10px] text-faint">
-                        checked: {backup.verificationReport.integrityCheck} · {" "}
+                      <div className="mono mt-1 break-words text-[10px] text-faint">
+                        checked: {backup.verificationReport.integrityCheck} ·{" "}
                         {Object.entries(backup.verificationReport.tables)
                           .map(([t, c]) => `${t}: ${c}`)
                           .join(", ")}
@@ -287,7 +361,7 @@ export function MaintenancePage() {
               </div>
             </Card>
 
-            <Card title="Updates">
+            <Card title="Tabbycat version">
               <div className="space-y-3 text-sm">
                 <div className="flex items-center justify-between">
                   <span className="text-haze">You are running</span>
@@ -300,7 +374,7 @@ export function MaintenancePage() {
                       {v.tag === currentVersion ? (
                         <Badge tone="success">current</Badge>
                       ) : (
-                        <span className="text-haze">{v.cached ? "ready to use" : "will be prepared when you update"}</span>
+                        <span className="text-haze">{v.cached ? "ready to use" : "prepared during the update"}</span>
                       )}
                     </div>
                   ))}
@@ -346,12 +420,12 @@ export function MaintenancePage() {
           <Card title="Automatic tasks">
             <div className="space-y-2">
               {(schedules.data?.schedules ?? []).map((schedule) => (
-                <div key={schedule.id} className="flex items-center justify-between rounded-md border border-line bg-ink-900/50 px-3 py-2 text-sm">
-                  <span>
+                <div key={schedule.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-ink-900/50 px-3 py-2 text-sm">
+                  <span className="min-w-0 break-words">
                     {schedule.kind === "health_check" ? "Health checks" : "Backups"}{" "}
                     <span className="text-haze">run every {schedule.intervalMinutes >= 1440 ? `${Math.round(schedule.intervalMinutes / 1440)} day(s)` : `${schedule.intervalMinutes} minutes`}</span>
                   </span>
-                  <span className="flex items-center gap-3 text-xs text-haze">
+                  <span className="flex shrink-0 items-center gap-3 text-xs text-haze">
                     <span>{schedule.enabled ? `next ${timeAgo(schedule.nextRunAt)}` : "paused"}</span>
                     <Button
                       size="sm"

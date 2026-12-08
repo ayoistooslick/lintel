@@ -12,6 +12,7 @@ import { getInstance, type InstanceRow } from "../instances/service";
 import { enqueueJob } from "../jobs/queue";
 import { deleteBackupFile, getBackup, listBackups, toBackupDto, verifyDumpFile } from "./backups";
 import { listMaintenanceTasks, toMaintenanceTaskDto } from "./tasks";
+import { runInstanceDiagnostics } from "../diagnostics/health";
 import { isVersionReady } from "../tabbycat/prepare";
 import { toJobDto } from "../jobs/queue";
 import type { ScheduleDto } from "../../shared/types";
@@ -200,6 +201,35 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
       priority: 30,
     });
     return c.json({ job: toJobDto(job) }, 201);
+  });
+
+  /**
+   * Read-only diagnostics for the Maintenance page. Nothing is restarted and no
+   * record is changed, so pressing this repeatedly is always safe.
+   */
+  app.get("/api/instances/:id/diagnostics", async (c) => {
+    const user = currentUser(c);
+    const instance = ownedInstance(c, user.id, user.role === "admin");
+    return c.json({ report: await runInstanceDiagnostics(instance) });
+  });
+
+  /** Run the same read-only diagnostics and record the result on the tournament. */
+  app.post("/api/instances/:id/diagnostics", async (c) => {
+    const user = currentUser(c);
+    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const report = await runInstanceDiagnostics(instance);
+    const healthStatus =
+      report.status === "ok"
+        ? "healthy"
+        : report.status === "attention"
+          ? "degraded"
+          : report.status === "failing"
+            ? "unhealthy"
+            : "unknown";
+    getDb()
+      .query("UPDATE instances SET health_status = ?, health_message = ?, health_checked_at = ?, updated_at = ? WHERE id = ?")
+      .run(healthStatus, report.summary, now(), now(), instance.id);
+    return c.json({ report });
   });
 
   app.get("/api/instances/:id/updates", async (c) => {

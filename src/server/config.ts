@@ -143,15 +143,25 @@ export const config = {
   pgAdminPassword: process.env.LINTEL_PG_ADMIN_PASSWORD ?? "",
   pgAdminDb: process.env.LINTEL_PG_ADMIN_DB ?? "",
   /**
-   * The chat assistant calls any OpenAI-compatible /chat/completions endpoint
-   * (OpenRouter's free open-source models by default; Baseten, Groq, a local
-   * Ollama, or anything else accepted by LINTEL_AI_BASE_URL). Only the model,
-   * base URL and key are configurable — there is deliberately no provider SDK.
+   * The chat assistant calls any OpenAI-compatible /chat/completions endpoint.
+   * Lintel targets Coarena's free Model API by default; the model id was chosen
+   * after live tool-calling tests. Only the model, base URL and key are
+   * configurable — there is deliberately no provider SDK, and the key never
+   * leaves the server.
    */
-  aiBaseUrl: process.env.LINTEL_AI_BASE_URL ?? "https://openrouter.ai/api/v1",
+  aiBaseUrl: process.env.LINTEL_AI_BASE_URL ?? "https://coarena.ai/api/v1",
   aiApiKey: process.env.LINTEL_AI_API_KEY ?? "",
-  aiModel: process.env.LINTEL_AI_MODEL ?? "meta-llama/llama-3.3-70b-instruct:free",
+  aiModel: process.env.LINTEL_AI_MODEL ?? "deepseek-v4-1-flash-1017",
   aiMaxToolRounds: intEnv("LINTEL_AI_TOOL_ROUNDS", 6),
+  aiRequestTimeoutMs: intEnv("LINTEL_AI_TIMEOUT_MS", 120_000),
+  /** Hard per-account budget: every user gets this many assistant messages a day. */
+  aiDailyMessages: intEnv("LINTEL_AI_DAILY_MESSAGES", 5),
+  /** Used when an account has not chosen a timezone yet. */
+  defaultTimezone: process.env.LINTEL_DEFAULT_TIMEZONE ?? "UTC",
+  /** Attachment handling for chat: full files are stored, not clipped into the prompt. */
+  aiMaxAttachments: intEnv("LINTEL_AI_MAX_ATTACHMENTS", 4),
+  aiMaxAttachmentBytes: intEnv("LINTEL_AI_MAX_ATTACHMENT_KB", 2 * 1024) * 1024,
+  aiFeedbackUrl: process.env.LINTEL_AI_FEEDBACK_URL ?? "https://coarena.ai/api/v1/feedback",
 };
 
 if (!config.defaultTabbycatVersion) {

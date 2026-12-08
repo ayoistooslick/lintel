@@ -66,6 +66,24 @@ LINTEL_TABBYCAT_WORKERS=2
 LINTEL_AUTO_RESTART=true
 LINTEL_SCHEDULER_ENABLED=true
 
+# --- Tournament Assistant ---------------------------------------------------------------------
+# Coarena's OpenAI-compatible Model API. The key is server-side only: never put it
+# in frontend code, a URL, a log line or a commit. Keep it in .env.local or your
+# host's secret store.
+LINTEL_AI_BASE_URL=https://coarena.ai/api/v1
+LINTEL_AI_MODEL=deepseek-v4-1-flash-1017
+# LINTEL_AI_API_KEY=coa_...
+# Maximum tool rounds per message.
+LINTEL_AI_TOOL_ROUNDS=6
+# Assistant messages per authenticated account per local calendar day.
+LINTEL_AI_DAILY_MESSAGES=5
+# Timezone used until an account records its own (IANA name).
+LINTEL_DEFAULT_TIMEZONE=UTC
+# Chat attachments: stored in full, never clipped into the model's prompt.
+LINTEL_AI_MAX_ATTACHMENT_KB=2048
+LINTEL_AI_MAX_ATTACHMENTS=4
+LINTEL_AI_FEEDBACK_URL=https://coarena.ai/api/v1/feedback
+
 # --- Hosting mode (Tabbycat tournaments) -------------------------------------------------------
 # Lintel itself runs from a single local SQLite file and does not need PostgreSQL.
 # Hosting Tabbycat tournaments does: each tournament gets its own PostgreSQL

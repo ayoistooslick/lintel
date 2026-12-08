@@ -14,6 +14,8 @@ export interface UserRow {
   disabled: number;
   created_at: number;
   updated_at: number;
+  /** IANA timezone chosen by the account, or "" until it is set. */
+  timezone: string;
 }
 
 export function createSession(userId: string, userAgent: string): { token: string; expiresAt: number } {

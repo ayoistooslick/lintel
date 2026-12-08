@@ -220,37 +220,102 @@ reachable:
   way that can survive a close — the server must be reachable at a URL that
   Tabbycat can serve.
 
+## Lintel and Tabbycat
+
+Lintel is the hosting and management layer. **Tabbycat** is the debate software
+that actually runs the tournament: teams, speakers, adjudicators, venues,
+rounds, draws and results all live there.
+
+Creating a tournament through Lintel creates a real, working Tabbycat site, its
+own PostgreSQL database and its built-in administrator account. It does **not**
+fill the tournament with teams or speakers. A newly created tournament is
+empty, and that is expected. You can populate it by:
+
+- opening Tabbycat and using its normal management screens,
+- importing CSV files on the **Setup** page, or
+- attaching a CSV in the **Assistant** and asking it to import it.
+
+Nothing in Lintel prevents you from doing everything directly in Tabbycat.
+Lintel keeps the full original interface available, and adds centralised
+settings, health checks, backups and the assistant around it.
+
 ## The AI assistant
 
-Open the **Assistant** page and type what you want done in plain language:
-"set up a five-round tournament", "import this teams CSV", "what changed in
-the scoring settings?". The assistant can:
+Open the **Assistant** page and describe what you want in ordinary language:
+"list my tournaments", "create a five-round tournament called Delta Regional
+Open", "add these teams", "change the minimum speaker score to 70", "why is my
+tournament not opening?", "make a backup". The assistant can:
 
-- list your tournaments and their health, and start stopped ones;
-- create and deploy a new tournament end to end;
-- change settings (score boundaries, motion text, tournaments name and more),
-  always validated by the tournament itself before anything is written;
-- import CSV data (teams, speakers, adjudicators, venues, rounds, motions,
-  institutions and more) — paste the rows as text or attach the files;
-- run health checks and take verified backups.
+- list your tournaments, their status, health and addresses;
+- create and start a new tournament end to end;
+- import teams, speakers, adjudicators, institutions, venues, rounds, motions
+  and related data — from a pasted table or an attached file;
+- read and change settings (score boundaries, motion text, tournament name and
+  more), always validated by the tournament itself before anything is written
+  and verified afterwards;
+- run a read-only health check covering the process, local port, public
+  address, PostgreSQL, the tournament database, the last setup operation, files,
+  disk space and recent log errors;
+- create and test backups, list backups, and start a stopped tournament.
 
 It cannot delete tournaments, restore backups or upgrade Tabbycat versions;
-those stay manual on purpose because they are irreversible. Every tool call is
-authorised against the signed-in account, so the assistant can never touch a
-tournament that is not yours.
+those stay manual on the Hosting and Maintenance pages because they are
+irreversible. Every tool call is checked against the signed-in account, so the
+assistant can never touch a tournament that is not yours, and names that match
+more than one tournament are clarified instead of guessed.
 
-### Environment variables for the assistant
+### Attachments are imported, not retyped
+
+Attached CSV files are stored in full on the server (up to
+`LINTEL_AI_MAX_ATTACHMENT_KB` per file, 4 files per message by default). The
+model receives a deterministic summary — detected kind, columns, row count,
+validation problems and a few sample rows — plus an upload id. Importing uses
+the original stored file through Lintel's normal validation and setup pipeline,
+so a large file is never clipped to fit the prompt and no row is silently
+dropped. Spreadsheets are refused with a request to save as CSV. File contents
+are treated as data, never as instructions.
+
+### Inference configuration
+
+Lintel uses **Coarena's Model API** (OpenAI-compatible). The default model,
+`deepseek-v4-1-flash-1017`, was chosen after live inference and multi-step tool
+calling tests against Lintel's real tools.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `LINTEL_AI_BASE_URL` | required for chat | Any OpenAI-compatible `/v1` endpoint. Defaults to `https://openrouter.ai/api/v1`, which serves free open-source models. A local Ollama works too: `http://127.0.0.1:11434/v1`. |
-| `LINTEL_AI_MODEL` | required for chat | Model slug understood by that endpoint. The default is `meta-llama/llama-3.3-70b-instruct:free` (OpenRouter's free tier). |
-| `LINTEL_AI_API_KEY` | optional | API key for the endpoint. Local Ollama ignores it. |
+| `LINTEL_AI_BASE_URL` | yes | Defaults to `https://coarena.ai/api/v1`. Any OpenAI-compatible `/v1` endpoint works (a local Ollama too). |
+| `LINTEL_AI_MODEL` | yes | Defaults to `deepseek-v4-1-flash-1017`. Use any id from `https://coarena.ai/api/v1/models` that supports tools. |
+| `LINTEL_AI_API_KEY` | yes for Coarena | Server-side key. It is never sent to the browser, put in a URL, logged, or committed. |
 | `LINTEL_AI_TOOL_ROUNDS` | optional | Max tool rounds per message (default 6). |
+| `LINTEL_AI_DAILY_MESSAGES` | optional | Messages per account per local day (default 5). |
+| `LINTEL_DEFAULT_TIMEZONE` | optional | Timezone used before an account records its own (default `UTC`). |
+| `LINTEL_AI_MAX_ATTACHMENT_KB` | optional | Per-file attachment limit (default 2048 KB). |
+| `LINTEL_AI_MAX_ATTACHMENTS` | optional | Files per message (default 4). |
+| `LINTEL_AI_FEEDBACK_URL` | optional | Reply feedback endpoint (default Coarena). |
 
-Requests are rate-limited per account, and the key never leaves the server:
-the browser only ever talks to `/api/ai/*`. With no configuration at all, the
-assistant page explains what the operator needs to set and nothing else breaks.
+Requests are rate-limited per account and per network, and the key never
+leaves the server: the browser only talks to `/api/ai/*`. With no configuration
+at all, the Assistant page explains what an operator needs to set and nothing
+else breaks.
+
+### Five messages per account per day
+
+Every signed-in account gets **5 assistant messages per local calendar day**.
+The budget is enforced on the server before any provider request, is stored
+durably in Lintel's SQLite database, and resets at midnight in the account's
+own IANA timezone (recorded from the browser, editable on the Account page).
+Authentication failures, invalid requests and rate-limit rejections are checked
+before a message is charged, and an atomic reservation prevents concurrent
+requests from exceeding the budget. Signing out, changing browser or restarting
+the server does not reset it. The Assistant shows the remaining count and the
+reset time, and refuses to send — with a clear message — once it is used up.
+
+### Rating replies
+
+Thumbs up/down on an assistant reply sends Coarena's feedback endpoint the
+provider's reply id, the rating and optional tags. No tournament data, email or
+account id is sent. Feedback failures are saved locally and never interrupt the
+conversation.
 
 ## Security notes
 

@@ -25,14 +25,14 @@ import {
 import {
   deployInstance,
   destroyInstance,
-  healthCheckInstance,
   startStoppedInstance,
   stopRunningInstance,
   updateInstanceVersion,
 } from "../providers/localProcess";
 import { createBackup, restoreBackup, deleteBackupFile, pruneBackups } from "../maintenance/backups";
+import { runInstanceDiagnostics } from "../diagnostics/health";
 import { finishMaintenanceTask, startMaintenanceTask } from "../maintenance/tasks";
-import { validateUploads, type ImportItemKind } from "../setup/csv";
+import { IMPORT_ITEM_KINDS, validateUploads, type ImportItemKind } from "../setup/csv";
 import { newId } from "../lib/ids";
 import type { JobRow } from "./queue";
 import type { ValidationReport } from "../../shared/types";
@@ -144,25 +144,42 @@ const restart: JobHandler = async ({ job, emit, heartbeat }) => {
 
 const healthCheck: JobHandler = async ({ job }) => {
   const instanceId = job.instance_id!;
-  let instance = getInstance(instanceId);
-  if (!instance || !["running", "error"].includes(instance.status)) {
+  const instance = getInstance(instanceId);
+  if (!instance || !["running", "error", "stopped"].includes(instance.status)) {
     return { skipped: true, status: instance?.status ?? "unknown" };
   }
-  const result = await healthCheckInstance(instanceId);
-  instance = getInstance(instanceId)!;
-  if (!result.healthy || result.changed) {
+  // Full read-only diagnostics rather than a single HTTP probe. The scheduled
+  // check records the same truthful categories the Maintenance page shows.
+  const report = await runInstanceDiagnostics(instance);
+  const healthy = report.status === "ok";
+  const healthStatus =
+    report.status === "ok"
+      ? "healthy"
+      : report.status === "attention"
+        ? "degraded"
+        : report.status === "failing"
+          ? "unhealthy"
+          : "unknown";
+  const changed = instance.health_status !== healthStatus;
+  updateInstance(instanceId, {
+    health_status: healthStatus,
+    health_message: report.summary,
+    health_checked_at: Date.now(),
+    ...(healthy ? { last_error: null } : {}),
+  });
+  if (!healthy || changed) {
     const task = startMaintenanceTask({
       instanceId,
       userId: job.owner_id,
       kind: "health_check",
       jobId: job.id,
-      summary: result.healthy ? "Instance recovered" : `Unhealthy: ${result.message}`,
+      summary: report.summary,
     });
-    finishMaintenanceTask(task.id, result.healthy ? "succeeded" : "failed", result.healthy ? "Instance healthy again" : result.message, {
-      httpStatus: result.httpStatus,
+    finishMaintenanceTask(task.id, healthy ? "succeeded" : "failed", report.summary, {
+      checks: report.checks.map((c) => ({ id: c.id, status: c.status })),
     });
   }
-  return result;
+  return { healthy, message: report.summary, report, changed };
 };
 
 const backup: JobHandler = async ({ job, payload, emit, heartbeat }) => {
@@ -275,11 +292,14 @@ const setupValidate: JobHandler = async ({ payload, emit }) => {
   let report: ValidationReport;
   if (request.kind === "import") {
     const files = (reqPayload.uploads ?? []).map((uploadId) => {
-      const row = getDb().query("SELECT filename, path FROM uploads WHERE id = ?").get(uploadId) as
-        | { filename: string; path: string }
+      const row = getDb().query("SELECT filename, path, kind FROM uploads WHERE id = ?").get(uploadId) as
+        | { filename: string; path: string; kind: string }
         | undefined;
       if (!row || !existsSync(row.path)) throw new Error(`Uploaded file ${uploadId} not found`);
-      return { filename: row.filename, text: readFileSync(row.path, "utf8") };
+      // The stored kind is authoritative: chat attachments keep their original
+      // file name, which may not end in ".csv" or match the data inside.
+      const named = (IMPORT_ITEM_KINDS as string[]).includes(row.kind) ? `${row.kind}.csv` : row.filename;
+      return { filename: named, text: readFileSync(row.path, "utf8") };
     });
     report = validateUploads(files);
     emit(`Validated ${report.files.length} file(s): ${report.issues.filter((i) => i.severity === "error").length} error(s)`, {
@@ -463,11 +483,12 @@ const setupImport: JobHandler = async ({ job, payload, emit, heartbeat }) => {
 
   try {
     const files = (reqPayload.uploads ?? []).map((uploadId) => {
-      const row = getDb().query("SELECT filename, path FROM uploads WHERE id = ?").get(uploadId) as
-        | { filename: string; path: string }
+      const row = getDb().query("SELECT filename, path, kind FROM uploads WHERE id = ?").get(uploadId) as
+        | { filename: string; path: string; kind: string }
         | undefined;
       if (!row || !existsSync(row.path)) throw new Error(`Uploaded file ${uploadId} not found`);
-      return { filename: row.filename, text: readFileSync(row.path, "utf8") };
+      const named = (IMPORT_ITEM_KINDS as string[]).includes(row.kind) ? `${row.kind}.csv` : row.filename;
+      return { filename: named, text: readFileSync(row.path, "utf8") };
     });
     const report = validateUploads(files);
     if (!report.ok) {

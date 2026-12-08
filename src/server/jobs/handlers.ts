@@ -514,18 +514,46 @@ const setupImport: JobHandler = async ({ job, payload, emit, heartbeat }) => {
 
     emit(`Importing ${items.join(", ")} into ${instance.slug}`, { step: "import" });
     const venvPython = path.join(venvDir(instance.tabbycat_version), "bin", "python");
+
+    // Tabbycat's importtournament recreates its default permission groups every
+    // time it runs, even with --keep-existing, so re-importing into an existing
+    // tournament fails on the unique (name, tournament) constraint. Remove just
+    // the default groups first (the import recreates them); custom groups are
+    // left untouched.
+    await runCommandOrThrow(
+      venvPython,
+      [
+        "manage.py",
+        "shell",
+        "-c",
+        [
+          "from django.utils.translation import gettext as _t",
+          "from users.groups import all_groups",
+          "from users.models import Group",
+          `names = [_t(g.name) for g in all_groups()]`,
+          `Group.objects.filter(tournament__slug=${JSON.stringify(instance.slug)}, name__in=names).delete()`,
+        ].join("\n"),
+      ],
+      {
+        cwd: instancePaths(instance).djangoDir,
+        timeoutMs: 60_000,
+        env: instanceEnv(instance),
+      },
+    );
     await runCommandOrThrow(
       venvPython,
       [
         "manage.py",
         "importtournament",
-        stagingDir,
+        // Tabbycat takes the list of items to import as positional arguments
+        // (there is no --items flag). Options must come before the positional
+        // path and items, or argparse rejects the trailing names.
         "--importer",
         "anorak",
         "--keep-existing",
         "--slug",
         instance.slug,
-        "--items",
+        stagingDir,
         ...items,
       ],
       {

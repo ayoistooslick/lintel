@@ -133,7 +133,9 @@ function cleanEnv(extra?: Record<string, string | undefined>): Record<string, st
     if (v) env[key] = v;
   }
   env.PYTHONUNBUFFERED = "1";
-  env.NODE_ENV = "production";
+  // NODE_ENV is deliberately not forced here: npm treats it as `--omit=dev`,
+  // and Tabbycat's front-end build needs its dev dependencies (vite, sass).
+  // Commands that want production mode set it themselves.
   for (const [k, v] of Object.entries(extra ?? {})) {
     if (v !== undefined) env[k] = v;
   }

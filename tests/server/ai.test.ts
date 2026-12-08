@@ -183,8 +183,19 @@ describe("ai assistant", () => {
     expect(body.reply).toContain("ai-visible-tourn");
 
     // The tool result must have been visible to the model as a tool message.
-    const secondRequest = capturedBodies[1] as { messages: { role: string; content: string }[] };
-    expect(secondRequest.messages.some((m) => m.role === "tool" && m.content.includes("ai-visible-tourn"))).toBe(true);
+    const secondRequest = capturedBodies[1] as {
+      messages: { role: string; content: string; tool_calls?: { id: string; type: string }[] }[];
+    };
+    const toolIndex = secondRequest.messages.findIndex(
+      (m) => m.role === "tool" && m.content.includes("ai-visible-tourn"),
+    );
+    expect(toolIndex).toBeGreaterThan(0);
+    // OpenAI-compatible providers reject an orphan tool result: the assistant
+    // message immediately before it must carry the matching tool_calls.
+    const assistant = secondRequest.messages[toolIndex - 1]!;
+    expect(assistant.role).toBe("assistant");
+    expect(assistant.tool_calls?.[0]?.id).toBe("call_0");
+    expect(assistant.tool_calls?.[0]?.type).toBe("function");
     expect(capturedBodies[0]!.model).toBe(config.aiModel);
   });
 

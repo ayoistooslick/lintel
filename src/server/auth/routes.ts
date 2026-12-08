@@ -28,6 +28,7 @@ export function toUserDto(user: UserRow) {
     name: user.name,
     role: user.role,
     createdAt: user.created_at,
+    timezone: user.timezone ?? "",
   };
 }
 

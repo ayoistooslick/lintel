@@ -191,4 +191,33 @@ CREATE INDEX idx_schedules_next ON schedules(enabled, next_run_at);
 ALTER TABLE instances ADD COLUMN access_token TEXT NOT NULL DEFAULT '';
 `,
   },
+  {
+    version: 3,
+    name: "ai_daily_usage",
+    sql: `
+ALTER TABLE users ADD COLUMN timezone TEXT NOT NULL DEFAULT '';
+ALTER TABLE uploads ADD COLUMN sha256 TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_uploads_dedupe ON uploads(instance_id, sha256);
+
+CREATE TABLE ai_usage (
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  local_day  TEXT NOT NULL,
+  used       INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, local_day)
+);
+
+CREATE TABLE ai_replies (
+  request_id TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  model      TEXT NOT NULL DEFAULT '',
+  rating     TEXT CHECK (rating IN ('up','down')),
+  note       TEXT NOT NULL DEFAULT '',
+  tags       TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX idx_ai_replies_user ON ai_replies(user_id, created_at);
+`,
+  },
 ];

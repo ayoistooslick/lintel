@@ -2,16 +2,23 @@ import path from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { config } from "../config";
 import { getDb, json, now } from "../db";
-import { forbidden } from "../lib/errors";
 import { createLogger } from "../lib/logger";
 import { newId } from "../lib/ids";
-import { getInstance, createInstanceRow, assertValidSlug, updateInstance, toInstanceDto, type InstanceRow } from "../instances/service";
+import {
+  getInstance,
+  createInstanceRow,
+  assertValidSlug,
+  updateInstance,
+  toInstanceDto,
+  type InstanceRow,
+} from "../instances/service";
 import { getJob, enqueueJob, type JobRow } from "../jobs/queue";
 import { IMPORT_ITEM_KINDS, KIND_SPECS, validateUploads, type ImportItemKind } from "../setup/csv";
 import { readTournamentConfig } from "../tabbycat/config";
-import { probeInstance } from "../tabbycat/runtime";
 import { isPostgresAvailableForHosting } from "../tabbycat/postgres";
 import { createBackup, listBackups } from "../maintenance/backups";
+import { runInstanceDiagnostics } from "../diagnostics/health";
+import { readUploadForImport } from "./attachments";
 
 const log = createLogger("ai-tools");
 
@@ -21,17 +28,48 @@ const log = createLogger("ai-tools");
 
 export class ToolError extends Error {}
 
-function resolveInstance(userId: string, opts: { instanceId?: unknown } = {}): InstanceRow {
-  const instance = getInstance(String(opts.instanceId ?? ""));
-  if (!instance || instance.deleted_at) {
-    throw new ToolError(
-      "That tournament does not exist. Use find_tournaments to see your tournaments, then pass one of those ids.",
-    );
-  }
+function ownedOrReject(instance: InstanceRow, userId: string): InstanceRow {
   if (instance.user_id !== userId) {
-    throw forbidden("That tournament belongs to another account.");
+    // Deliberately the same wording as "missing": the assistant must not leak
+    // whether someone else's tournament exists.
+    throw new ToolError("That tournament is not one of yours. Use find_tournaments to see your own tournaments.");
   }
   return instance;
+}
+
+/**
+ * Resolve a tournament from whatever the model passed: an id from
+ * find_tournaments, a slug, or a name in ordinary language. Ambiguous names are
+ * reported to the user rather than guessed.
+ */
+function resolveInstance(userId: string, opts: { instanceId?: unknown; tournament?: unknown } = {}): InstanceRow {
+  const raw = String(opts.instanceId ?? opts.tournament ?? "").trim();
+  if (raw === "") {
+    throw new ToolError("Tell me which tournament you mean, or call find_tournaments first to see your tournaments.");
+  }
+  const byId = getInstance(raw);
+  if (byId) return ownedOrReject(byId, userId);
+
+  const mine = getDb()
+    .query("SELECT * FROM instances WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at DESC")
+    .all(userId) as InstanceRow[];
+  const needle = raw.toLowerCase();
+  const exact = mine.filter((i) => i.slug.toLowerCase() === needle || i.name.toLowerCase() === needle);
+  if (exact.length === 1) return exact[0]!;
+  const partial = mine.filter(
+    (i) => i.slug.toLowerCase().includes(needle) || i.name.toLowerCase().includes(needle),
+  );
+  if (partial.length === 1) return partial[0]!;
+  if (partial.length > 1 || exact.length > 1) {
+    const choices = (partial.length > 1 ? partial : exact)
+      .slice(0, 8)
+      .map((i) => `"${i.name}" (id ${i.id})`)
+      .join(", ");
+    throw new ToolError(
+      `More than one of your tournaments matches "${raw}": ${choices}. Ask the person which one they mean, then call this tool again with that id.`,
+    );
+  }
+  throw new ToolError(`You have no tournament called "${raw}". Use find_tournaments to list your tournaments.`);
 }
 
 async function waitForJob(jobId: string, timeoutMs: number, throwOnFail = true): Promise<JobRow> {
@@ -44,18 +82,19 @@ async function waitForJob(jobId: string, timeoutMs: number, throwOnFail = true):
       if (throwOnFail) throw new ToolError(`The operation failed: ${job.error ?? "unknown reason"}`);
       return job;
     }
-    if (Date.now() > deadline) return job; // report current state; do not hang
+    if (Date.now() > deadline) return job;
     await new Promise((r) => setTimeout(r, 1500));
   }
 }
 
 function trim(text: string, max = 6000): string {
-  return text.length > max ? `${text.slice(0, max)}\n…(truncated)` : text;
+  return text.length > max ? `${text.slice(0, max)}\n…(shortened for the chat)` : text;
 }
 
 interface ValidationReportLite {
   ok: boolean;
-  issues?: { file?: string; field?: string; severity: string; message: string }[];
+  files?: { filename: string; rows: number; kind: string }[];
+  issues?: { file?: string; field?: string; row?: number; severity: string; message: string }[];
 }
 
 function parseValidation(requestId: string): ValidationReportLite | null {
@@ -70,11 +109,20 @@ function parseValidation(requestId: string): ValidationReportLite | null {
   }
 }
 
-function errorSummary(report: ValidationReportLite | null, fallback: string): string {
-  return (report?.issues ?? [{ severity: "error", message: fallback }])
-    .filter((i) => i.severity === "error")
-    .map((i) => `${i.file ? i.file + ": " : ""}${i.field ? i.field + ": " : ""}${i.message}`)
-    .join("; ");
+function errorSummary(report: ValidationReportLite | null, fallback: string, limit = 25): string {
+  const errors = (report?.issues ?? [{ severity: "error", message: fallback }]).filter(
+    (i) => i.severity === "error",
+  );
+  const shown = errors.slice(0, limit).map(
+    (i) =>
+      `${i.file ? i.file + ": " : ""}${i.field ? i.field + ": " : ""}${i.row ? `row ${i.row}: ` : ""}${i.message}`,
+  );
+  if (errors.length > shown.length) shown.push(`…and ${errors.length - shown.length} more problem(s).`);
+  return shown.join("; ");
+}
+
+function rowCounts(report: ValidationReportLite | null): string {
+  return (report?.files ?? []).map((f) => `${f.filename} (${f.rows} rows)`).join(", ");
 }
 
 function recordRequest(
@@ -115,14 +163,18 @@ async function findTournaments(userId: string): Promise<{ text: string }> {
   const rows = getDb()
     .query("SELECT * FROM instances WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 50")
     .all(userId) as InstanceRow[];
-  if (rows.length === 0) return { text: "You have no tournaments yet." };
+  if (rows.length === 0) {
+    return {
+      text: "You have no tournaments yet. You can ask me to create one, for example: \"Create a five-round tournament called Delta Regional Open.\"",
+    };
+  }
   const list = rows.map(toInstanceDto);
   return {
     text: trim(
       list
         .map(
           (i) =>
-            `${i.id}\n  name: ${i.name}\n  slug: ${i.slug}  version: ${i.tabbycatVersion}  status: ${i.status}  health: ${i.healthStatus}`,
+            `${i.id}\n  name: ${i.name}\n  address: ${i.url}\n  version: ${i.tabbycatVersion}  rounds: ${i.rounds}  status: ${i.status}  health: ${i.healthStatus}`,
         )
         .join("\n"),
     ),
@@ -137,8 +189,18 @@ async function createTournament(userId: string, args: Record<string, unknown>): 
   if (!config.tabbycatVersions.includes(version)) {
     throw new ToolError(`Version must be one of: ${config.tabbycatVersions.join(", ")}`);
   }
-  const rawSlug = String(args.slug ?? "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
-  const slug = rawSlug.length >= 2 ? rawSlug : newId("").slice(1).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 16);
+  const rawSlug = String(args.slug ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const slug =
+    rawSlug.length >= 2
+      ? rawSlug
+      : name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 40) || newId("").slice(1).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 16);
   assertValidSlug(slug);
   const rounds = Number(args.rounds ?? 4);
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > 20) {
@@ -146,7 +208,7 @@ async function createTournament(userId: string, args: Record<string, unknown>): 
   }
   if (!(await isPostgresAvailableForHosting())) {
     throw new ToolError(
-      "Hosting is unavailable because PostgreSQL is not reachable, so a new tournament cannot be set up right now.",
+      "Lintel cannot create a tournament right now because it cannot reach PostgreSQL, which tournaments use to store their data.",
     );
   }
   const count = getDb()
@@ -155,6 +217,8 @@ async function createTournament(userId: string, args: Record<string, unknown>): 
   if (count.c >= config.maxInstances) {
     throw new ToolError(`You already have ${config.maxInstances} tournaments, which is the limit.`);
   }
+  const duplicateSlug = getDb().query("SELECT id FROM instances WHERE slug = ?").get(slug);
+  if (duplicateSlug) throw new ToolError(`The address /t/${slug}/ is already used. Ask for a different name or identifier.`);
 
   const instance = createInstanceRow({
     userId,
@@ -177,29 +241,24 @@ async function createTournament(userId: string, args: Record<string, unknown>): 
   return {
     text:
       deployed.status === "succeeded"
-        ? `${name} is deployed and live. id: ${instance.id}, url: ${config.baseUrl}/t/${slug}/`
-        : `${name} is still deploying (${dto.status}, job ${deployed.status}). id: ${instance.id}. Check the Hosting page for live progress${dto.lastError ? `; last error: ${dto.lastError}` : ""}.`,
+        ? `${name} was created and is running. id: ${instance.id}, address: ${config.baseUrl}/t/${slug}/. It starts empty: no teams, speakers or venues yet. Add them from the Setup page, open Tabbycat to add them there, or attach a CSV here and ask me to import it.`
+        : `${name} was created but is still deploying (status ${dto.status}; the deployment job is ${deployed.status}). id: ${instance.id}. Watch it on the Hosting page${dto.lastError ? `; last error: ${dto.lastError}` : ""}.`,
   };
 }
 
 async function getStatus(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
   const instance = resolveInstance(userId, args);
   const dto = toInstanceDto(getInstance(instance.id)!);
-  const probe =
-    dto.status === "running"
-      ? await probeInstance(instance)
-          .then((p) => (p.ok ? `Responding normally (HTTP ${p.httpStatus})` : `Not responding correctly: ${p.message}`))
-          .catch((err) => `Health probe failed: ${err instanceof Error ? err.message : String(err)}`)
-      : `not running (status: ${dto.status})`;
+  const report = await runInstanceDiagnostics(instance);
   return {
-    text: `${dto.name} (${dto.slug})\nid: ${dto.id}\nstatus: ${dto.status}  health: ${dto.healthStatus}  — ${probe}\nversion: ${dto.tabbycatVersion}  rounds: ${dto.rounds}\nurl: ${dto.url ?? dto.urlPath}\nlast error: ${dto.lastError ?? "none"}`,
+    text: `${dto.name} (${dto.slug})\nid: ${dto.id}\naddress: ${dto.url}\nstatus: ${dto.status}  health: ${dto.healthStatus}\nversion: ${dto.tabbycatVersion}  rounds: ${dto.rounds}\nlast error: ${dto.lastError ?? "none"}\nhealth summary: ${report.summary}\n${report.checks.map((c) => `  [${c.status}] ${c.label}: ${c.detail}`).join("\n")}`,
   };
 }
 
 async function readSettings(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
   const instance = resolveInstance(userId, args);
   if (!["running", "stopped", "error"].includes(instance.status)) {
-    throw new ToolError("Deploy this tournament before reading its settings.");
+    throw new ToolError("This tournament has not finished being created, so its settings are not available yet.");
   }
   const tournament = await readTournamentConfig(instance);
   const lines: string[] = [
@@ -220,9 +279,11 @@ async function readSettings(userId: string, args: Record<string, unknown>): Prom
 async function changeSettings(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
   const instance = resolveInstance(userId, args);
   if (!["running", "stopped", "error"].includes(instance.status)) {
-    throw new ToolError("Deploy this tournament before changing its settings.");
+    throw new ToolError("This tournament has not finished being created, so its settings cannot be changed yet.");
   }
-  const rawChanges: { key?: unknown; value?: unknown }[] = Array.isArray(args.changes) ? (args.changes as { key?: unknown; value?: unknown }[]) : [];
+  const rawChanges: { key?: unknown; value?: unknown }[] = Array.isArray(args.changes)
+    ? (args.changes as { key?: unknown; value?: unknown }[])
+    : [];
   const changes: { key: string; value: unknown }[] = [];
   for (const entry of rawChanges) {
     if (!entry || typeof entry !== "object") continue;
@@ -230,17 +291,19 @@ async function changeSettings(userId: string, args: Record<string, unknown>): Pr
     changes.push({ key: String(entry.key).trim(), value: entry.value });
   }
   const name = args.name === undefined || args.name === null ? undefined : String(args.name).trim();
-  const shortName = args.shortName === undefined || args.shortName === null ? undefined : String(args.shortName).trim();
+  const shortName =
+    args.shortName === undefined || args.shortName === null ? undefined : String(args.shortName).trim();
   if (changes.length === 0 && !name && !shortName) {
     throw new ToolError("Give at least one change: a `changes` list, a `name`, or a `shortName`.");
   }
 
   const requestId = recordRequest(userId, instance, "configure", { name, shortName, changes });
-
   await runValidateJob(userId, instance, requestId);
   const report = parseValidation(requestId);
   if (!report?.ok) {
-    return { text: `The change was NOT applied. Problems found: ${errorSummary(report, "Validation could not run; see the Setup page for details.")}` };
+    return {
+      text: `The change was NOT applied. Problems found: ${errorSummary(report, "The check could not run; see the Setup page for details.")}`,
+    };
   }
 
   const applyJob = enqueueJob({
@@ -259,60 +322,60 @@ async function changeSettings(userId: string, args: Record<string, unknown>): Pr
     return { text: `The change could not be applied: ${after?.error ?? after?.status ?? "unknown"}. Nothing was changed.` };
   }
   return {
-    text: `Done: "${name ?? instance.name}" settings were validated against Tabbycat, applied, and verified by reading them back.`,
+    text: `Done: ${changes.length} setting(s)${name ? ` and the tournament name ("${name}")` : ""} were checked by the tournament, saved, and read back to confirm.`,
   };
 }
 
 async function checkHealth(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
   const instance = resolveInstance(userId, args);
-  if (instance.status !== "running") {
-    return { text: `${instance.slug} is not running (status: ${instance.status}). Use start_tournament first.` };
-  }
-  const probe = await probeInstance(instance).catch((err) => ({
-    ok: false,
-    httpStatus: null,
-    message: err instanceof Error ? err.message : String(err),
-  }));
+  const report = await runInstanceDiagnostics(instance);
   updateInstance(instance.id, {
-    health_status: probe.ok ? "healthy" : "unhealthy",
-    health_message: probe.ok ? "Responding" : probe.message,
+    health_status:
+      report.status === "ok" ? "healthy" : report.status === "attention" ? "degraded" : report.status === "failing" ? "unhealthy" : "unknown",
+    health_message: report.summary,
     health_checked_at: now(),
   });
+  const lines = report.checks.map((check) => {
+    const label =
+      check.status === "ok"
+        ? "Working"
+        : check.status === "attention"
+          ? "Needs attention"
+          : check.status === "failing"
+            ? "Not working"
+            : "Could not check";
+    return `${label} — ${check.label}: ${check.detail}${check.nextStep ? ` Next: ${check.nextStep}` : ""}`;
+  });
   return {
-    text: probe.ok
-      ? `${instance.slug} is healthy (HTTP ${probe.httpStatus}).`
-      : `${instance.slug} is NOT responding correctly: ${probe.message}. The user can retry from the Maintenance page, or restart the tournament from the Hosting page.`,
+    text: `Health check for ${instance.name}: ${report.summary}\n${lines.join("\n")}\nThis was a read-only check; nothing was restarted or changed.`,
   };
 }
 
 async function createNewBackup(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
   const instance = resolveInstance(userId, args);
   if (instance.status === "deploying" || instance.status === "deleting") {
-    throw new ToolError(`${instance.slug} is ${instance.status}; wait for that to finish before backing up.`);
+    throw new ToolError(`${instance.slug} is still ${instance.status}; wait for that to finish before making a backup.`);
   }
   if (!(await isPostgresAvailableForHosting())) {
-    throw new ToolError("Backups need PostgreSQL, which is not reachable right now.");
+    throw new ToolError("A backup needs PostgreSQL, which Lintel cannot reach right now.");
   }
   const label = String(args.label ?? "backup taken from the chat assistant").slice(0, 120);
-  const backup = await createBackup(
-    instance.id,
-    userId,
-    "manual",
-    (message) => log.debug(message),
-    label,
-  );
+  const backup = await createBackup(instance.id, userId, "manual", (message) => log.debug(message), label);
   return {
-    text: `Backup created and verified. id: ${backup.id}, ${(backup.size_bytes / 1024).toFixed(0)} KB. Restores still happen on the Maintenance page, because restoring replaces the live data and asks you to type the tournament identifier to confirm.`,
+    text: `Backup created and tested: ${backup.id}, ${(backup.size_bytes / 1024).toFixed(0)} KB. Restoring still happens on the Maintenance page, because it replaces the tournament's live data and asks you to type the tournament address to confirm.`,
   };
 }
 
 async function listExistingBackups(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
   const instance = resolveInstance(userId, args);
   const rows = listBackups(instance.id).slice(0, 10);
-  if (rows.length === 0) return { text: "No backups yet." };
+  if (rows.length === 0) return { text: `${instance.name} has no backups yet.` };
   return {
     text: rows
-      .map((b) => `${b.id}: ${b.kind}, ${b.status}, ${(b.size_bytes / 1024).toFixed(0)} KB, ${new Date(b.created_at).toISOString()}`)
+      .map(
+        (b) =>
+          `${b.id}: ${b.kind}, ${b.status}, ${(b.size_bytes / 1024).toFixed(0)} KB, ${new Date(b.created_at).toISOString()}${b.verified ? " (tested)" : ""}`,
+      )
       .join("\n"),
   };
 }
@@ -320,7 +383,7 @@ async function listExistingBackups(userId: string, args: Record<string, unknown>
 async function importCsv(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
   const instance = resolveInstance(userId, args);
   if (!["running", "stopped", "error"].includes(instance.status)) {
-    throw new ToolError("Deploy this tournament before importing data.");
+    throw new ToolError("This tournament has not finished being created, so data cannot be imported yet.");
   }
   const rawFiles = Array.isArray(args.files) ? args.files : [];
   type FileIn = { kind: ImportItemKind; csv: string };
@@ -336,16 +399,20 @@ async function importCsv(userId: string, args: Record<string, unknown>): Promise
     if (seen.has(kind)) throw new ToolError(`Only one file per kind is allowed; got duplicate ${kind}.`);
     const csv = String(e.csv ?? "");
     if (csv.trim().length === 0) throw new ToolError(`The ${kind} file is empty.`);
-    if (csv.length > 2 * 1024 * 1024) throw new ToolError(`The ${kind} file is larger than 2 MB.`);
+    if (csv.length > 2 * 1024 * 1024) {
+      throw new ToolError(
+        `The ${kind} data is larger than 2 MB. Attach it as a file instead; I can import the attached copy without retyping it.`,
+      );
+    }
     seen.add(kind);
     files.push({ kind: kind as ImportItemKind, csv });
   }
-  if (files.length === 0) throw new ToolError("Provide at least one file as {kind, csv}.");
+  if (files.length === 0) throw new ToolError("Provide at least one file as {kind, csv}, or use import_uploaded_files for an attachment.");
 
   const report = validateUploads(files.map((f) => ({ filename: `${f.kind}.csv`, text: f.csv })));
   if (!report.ok) {
     throw new ToolError(
-      `The CSV files are not valid yet, so nothing was imported. Fix these problems and send the corrected files: ${errorSummary(report, "validation error")}`,
+      `These files are not valid yet, so nothing was imported: ${errorSummary(report, "validation error")}. Fix those rows and send the corrected data.`,
     );
   }
 
@@ -365,12 +432,92 @@ async function importCsv(userId: string, args: Record<string, unknown>): Promise
     uploadIds.push(uploadId);
   }
 
-  const requestId = recordRequest(userId, instance, "import", { uploads: uploadIds });
+  return applyImportRequest(userId, instance, uploadIds, report);
+}
 
+/**
+ * Import files that were attached to the chat. The original bytes are read from
+ * the server's stored copy, so large files are imported in full and the model
+ * never has to regenerate them.
+ */
+async function importUploadedFiles(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
+  const instance = resolveInstance(userId, args);
+  if (!["running", "stopped", "error"].includes(instance.status)) {
+    throw new ToolError("This tournament has not finished being created, so data cannot be imported yet.");
+  }
+  const rawFiles = Array.isArray(args.files) ? args.files : [];
+  if (rawFiles.length === 0) throw new ToolError("Give at least one uploaded file as {uploadId, kind}.");
+  const files: { uploadId: string; kind: ImportItemKind; text: string }[] = [];
+  const seenKinds = new Set<string>();
+  for (const entry of rawFiles) {
+    if (!entry || typeof entry !== "object") continue;
+    const e = entry as { uploadId?: unknown; kind?: unknown };
+    const uploadId = String(e.uploadId ?? "").trim();
+    if (!uploadId) throw new ToolError("Every uploaded file needs its uploadId from the attachment list.");
+    const explicitKind = e.kind === undefined ? undefined : String(e.kind);
+    if (explicitKind && !(IMPORT_ITEM_KINDS as string[]).includes(explicitKind)) {
+      throw new ToolError(`"${explicitKind}" is not a supported kind. Supported: ${IMPORT_ITEM_KINDS.join(", ")}`);
+    }
+    const stored = readUploadForImport({
+      userId,
+      instanceId: instance.id,
+      uploadId,
+      kind: explicitKind as ImportItemKind | undefined,
+    });
+    if (seenKinds.has(stored.kind)) throw new ToolError(`Only one file per kind is allowed; got two ${stored.kind} files.`);
+    seenKinds.add(stored.kind);
+    files.push({ uploadId, kind: stored.kind, text: stored.text });
+  }
+  if (files.length === 0) throw new ToolError("None of those attachments could be read.");
+
+  const report = validateUploads(files.map((f) => ({ filename: `${f.kind}.csv`, text: f.text })));
+  if (!report.ok) {
+    return {
+      text: `Nothing was imported. ${rowCounts(report)} were checked and these problems must be fixed first: ${errorSummary(report, "validation error")}`,
+    };
+  }
+
+  const already = findEarlierImport(instance.id, files.map((f) => f.uploadId));
+  if (already) {
+    return {
+      text: `These exact files were already imported into ${instance.name} (${new Date(already.created_at).toLocaleString()}). I did not run them again, to avoid duplicate teams or speakers. If you meant to add more data, attach the new rows as a separate file.`,
+    };
+  }
+
+  return applyImportRequest(userId, instance, files.map((f) => f.uploadId), report);
+}
+
+function findEarlierImport(instanceId: string, uploadIds: string[]): { created_at: number } | null {
+  const wanted = [...uploadIds].sort().join(",");
+  const rows = getDb()
+    .query(
+      "SELECT created_at, payload FROM setup_requests WHERE instance_id = ? AND kind = 'import' AND status = 'succeeded' ORDER BY created_at DESC LIMIT 20",
+    )
+    .all(instanceId) as { created_at: number; payload: string }[];
+  for (const row of rows) {
+    try {
+      const payload = JSON.parse(row.payload) as { uploads?: string[] };
+      if ((payload.uploads ?? []).slice().sort().join(",") === wanted) return row;
+    } catch {
+      /* ignore malformed history rows */
+    }
+  }
+  return null;
+}
+
+async function applyImportRequest(
+  userId: string,
+  instance: InstanceRow,
+  uploadIds: string[],
+  report: ValidationReportLite,
+): Promise<{ text: string }> {
+  const requestId = recordRequest(userId, instance, "import", { uploads: uploadIds });
   await runValidateJob(userId, instance, requestId);
-  const report2 = parseValidation(requestId);
-  if (!report2?.ok) {
-    return { text: `The import was NOT run. Problems in the files: ${errorSummary(report2, "Validation could not run; see the Setup page.")}` };
+  const second = parseValidation(requestId);
+  if (!second?.ok) {
+    return {
+      text: `The import was NOT run. Problems in the files: ${errorSummary(second, "The check could not run; see the Setup page.")}`,
+    };
   }
 
   const importJob = enqueueJob({
@@ -388,18 +535,21 @@ async function importCsv(userId: string, args: Record<string, unknown>): Promise
   if (after?.status !== "succeeded") {
     return { text: `The import failed: ${after?.error ?? after?.status ?? "unknown"} — nothing was changed.` };
   }
-  return { text: `Imported successfully into ${instance.slug}: ${files.map((f) => f.kind).join(", ")}.` };
+  const kinds = report.files?.map((f) => f.kind).join(", ") || "your data";
+  return {
+    text: `Imported successfully into ${instance.name}: ${kinds}. ${rowCounts(report)} were checked and applied. Open ${config.baseUrl}/t/${instance.slug}/ to see them in Tabbycat.`,
+  };
 }
 
 async function startTournament(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
   const instance = resolveInstance(userId, args);
-  if (instance.status === "running") return { text: `${instance.slug} is already running.` };
+  if (instance.status === "running") return { text: `${instance.slug} is already running: ${config.baseUrl}/t/${instance.slug}/` };
   if (instance.status === "deploying" || instance.status === "deleting") {
     throw new ToolError(`${instance.slug} is currently ${instance.status}; wait for that to finish.`);
   }
   if (instance.status === "pending") {
     throw new ToolError(
-      `${instance.slug} was recorded but never deployed (hosting was unavailable at the time). It needs a redeploy from the Hosting page once PostgreSQL is reachable.`,
+      `${instance.slug} was recorded but never created (hosting was unavailable at the time). Redeploy it from the Hosting page once PostgreSQL is reachable.`,
     );
   }
   const job = enqueueJob({
@@ -429,7 +579,15 @@ const properties = (props: Record<string, unknown>, required: string[]) => ({
   required,
 });
 
-const instanceIdOnly = properties({ instanceId: { type: "string", description: "The tournament's id" } }, ["instanceId"]);
+const instanceIdOnly = properties(
+  {
+    instanceId: {
+      type: "string",
+      description: "The tournament's id from find_tournaments, or its exact name/slug when that is unambiguous",
+    },
+  },
+  ["instanceId"],
+);
 
 export interface ToolSpec {
   definition: {
@@ -446,7 +604,7 @@ export const toolCatalog: ToolSpec[] = [
       function: {
         name: "find_tournaments",
         description:
-          "List the signed-in user's tournaments with their ids, names, status and URLs. Call this first whenever you need an instance id.",
+          "List the signed-in person's tournaments with ids, names, addresses and status. Call this first whenever you need a tournament id, or when names are ambiguous.",
         parameters: properties({}, []),
       },
     },
@@ -457,11 +615,12 @@ export const toolCatalog: ToolSpec[] = [
       type: "function",
       function: {
         name: "create_tournament",
-        description: "Create and deploy a brand-new tournament. Waits for the deployment and reports the live URL.",
+        description:
+          "Create and start a brand-new tournament (a real Tabbycat installation). It begins empty: no teams, speakers or venues. Waits for creation and reports the live address.",
         parameters: properties(
           {
             name: { type: "string", description: "Human-readable tournament name" },
-            slug: { type: "string", description: "Optional short URL identifier (lowercase letters, numbers, dashes)" },
+            slug: { type: "string", description: "Optional short address identifier (lowercase letters, numbers, dashes)" },
             version: { type: "string", description: `Tabbycat version; one of: ${config.tabbycatVersions.join(", ")}` },
             rounds: { type: "integer", description: "Number of preliminary rounds (1-20)" },
           },
@@ -476,7 +635,7 @@ export const toolCatalog: ToolSpec[] = [
       type: "function",
       function: {
         name: "get_tournament_status",
-        description: "Full current status of one tournament: running state, live health probe, last error, URL.",
+        description: "Current status of one tournament, including a fresh read-only health report and its address.",
         parameters: instanceIdOnly,
       },
     },
@@ -500,7 +659,7 @@ export const toolCatalog: ToolSpec[] = [
       function: {
         name: "change_tournament_settings",
         description:
-          "Change tournament settings (by exact key from read_tournament_settings), the tournament name, or its short name. Everything is validated by the tournament itself before anything is written, and verified afterwards. If validation reports problems, tell the user exactly what to fix and do not retry the same values.",
+          "Change tournament settings (by exact key from read_tournament_settings), the tournament name, or its short name. Everything is validated by the tournament itself before anything is written and verified afterwards. If validation reports problems, tell the person exactly what to fix and do not retry the same values.",
         parameters: properties(
           {
             instanceId: { type: "string" },
@@ -513,7 +672,7 @@ export const toolCatalog: ToolSpec[] = [
                 type: "object",
                 properties: {
                   key: { type: "string", description: "Exact setting key, e.g. scoring__score_min" },
-                  value: { description: "New value; keep the type shown by read_tournament_settings (string, number, boolean or list)" },
+                  value: { description: "New value; keep the type shown by read_tournament_settings" },
                 },
                 required: ["key", "value"],
               },
@@ -531,7 +690,7 @@ export const toolCatalog: ToolSpec[] = [
       function: {
         name: "import_csv",
         description:
-          "Import tournament data (teams, speakers, adjudicators, venues, rounds, motions, institutions and more) from CSV text. Files are validated twice: column checks before saving, and Tabbycat's itself during import. If validation reports problems, fix the CSV and resend; never retry unchanged data.",
+          "Import tournament data from CSV text the person pasted in chat. Only use this for small pasted tables; for an attached file call import_uploaded_files instead so the whole file is imported exactly as uploaded.",
         parameters: properties(
           {
             instanceId: { type: "string" },
@@ -559,8 +718,39 @@ export const toolCatalog: ToolSpec[] = [
     definition: {
       type: "function",
       function: {
+        name: "import_uploaded_files",
+        description:
+          "Import files already attached to this chat, using their uploadId and kind. The server reads the complete stored file, so large files are imported in full and never truncated. Always prefer this over retyping rows with import_csv.",
+        parameters: properties(
+          {
+            instanceId: { type: "string" },
+            files: {
+              type: "array",
+              minItems: 1,
+              maxItems: 10,
+              items: {
+                type: "object",
+                properties: {
+                  uploadId: { type: "string", description: "The uploadId shown in the attached-files list" },
+                  kind: { type: "string", enum: [...IMPORT_ITEM_KINDS], description: "The data kind this file holds" },
+                },
+                required: ["uploadId", "kind"],
+              },
+            },
+          },
+          ["instanceId", "files"],
+        ),
+      },
+    },
+    execute: importUploadedFiles,
+  },
+  {
+    definition: {
+      type: "function",
+      function: {
         name: "check_health",
-        description: "Run a live health probe right now and record the result.",
+        description:
+          "Run a read-only health check: process, local port, tournament address, PostgreSQL, the tournament database, the last setup operation, files, disk space and recent log errors. Reports what worked, what needs attention, what is not working and what could not be checked. Never restarts anything.",
         parameters: instanceIdOnly,
       },
     },
@@ -571,7 +761,7 @@ export const toolCatalog: ToolSpec[] = [
       type: "function",
       function: {
         name: "create_backup",
-        description: "Create and verify a full backup (database + media) of the tournament.",
+        description: "Create and test a full backup (database + media) of the tournament.",
         parameters: properties(
           {
             instanceId: { type: "string" },
@@ -633,8 +823,6 @@ export async function executeTool(
     return result.text;
   } catch (err) {
     if (err instanceof ToolError) throw err;
-    // Surface the real cause of engine failures in ordinary language instead of
-    // a stack trace, without hiding that something went wrong.
     const message = err instanceof Error ? err.message : String(err);
     log.warn("tool execution failed", { tool: name, message: message.slice(0, 300) });
     throw new ToolError(`${name} failed: ${message}`);

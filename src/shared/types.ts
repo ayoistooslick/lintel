@@ -37,6 +37,8 @@ export interface UserDto {
   name: string;
   role: "user" | "admin";
   createdAt: number;
+  /** IANA timezone. Empty until the account (or their browser) sets one. */
+  timezone?: string;
 }
 
 export interface InstanceDto {
@@ -205,6 +207,34 @@ export interface ScheduleDto {
   intervalMinutes: number;
   nextRunAt: number;
   lastRunAt: number | null;
+}
+
+export type HealthCheckStatus = "ok" | "attention" | "failing" | "unknown";
+
+export interface HealthCheckItem {
+  id: string;
+  label: string;
+  status: HealthCheckStatus;
+  detail: string;
+  nextStep?: string;
+}
+
+export interface HealthReport {
+  status: HealthCheckStatus;
+  summary: string;
+  checks: HealthCheckItem[];
+  checkedAt: number;
+  counts: { ok: number; attention: number; failing: number; unknown: number };
+}
+
+export interface AiUsageDto {
+  limit: number;
+  used: number;
+  remaining: number;
+  timezone: string;
+  day: string;
+  resetAt: number;
+  resetLabel: string;
 }
 
 export interface SystemStatusDto {

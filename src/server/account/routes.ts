@@ -13,6 +13,7 @@ import { createSession } from "../auth/sessions";
 
 const profileSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
+  timezone: z.string().trim().max(64).optional(),
 });
 
 const passwordChangeSchema = z.object({
@@ -26,6 +27,13 @@ export function registerAccountRoutes(app: Hono<AppEnv>) {
     const body = parseBody(profileSchema, await c.req.json().catch(() => ({})));
     if (body.name !== undefined) {
       getDb().query("UPDATE users SET name = ?, updated_at = ? WHERE id = ?").run(body.name, now(), user.id);
+    }
+    if (body.timezone !== undefined) {
+      const { isValidTimezone } = await import("../ai/usage");
+      if (!isValidTimezone(body.timezone)) {
+        throw validationFailed("That timezone is not recognised. Choose a timezone from the list, for example Europe/London.");
+      }
+      getDb().query("UPDATE users SET timezone = ?, updated_at = ? WHERE id = ?").run(body.timezone, now(), user.id);
     }
     const updated = getDb().query("SELECT * FROM users WHERE id = ?").get(user.id);
     recordAudit({ actorId: user.id, actorEmail: user.email, action: "account.update_profile", targetType: "user", targetId: user.id });

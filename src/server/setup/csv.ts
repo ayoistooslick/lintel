@@ -107,6 +107,22 @@ export function detectKind(filename: string): ImportItemKind | null {
   return (IMPORT_ITEM_KINDS as string[]).includes(base) ? (base as ImportItemKind) : null;
 }
 
+/**
+ * Recognise a file's data kind from its header row. Used when a file's name
+ * does not say what it holds (for example a chat attachment called
+ * `export.csv`), so organisers do not have to rename files correctly.
+ */
+export function detectKindFromHeader(header: string[]): ImportItemKind | null {
+  const normalised = header.map((h) => h.trim().toLowerCase());
+  let best: { kind: ImportItemKind; score: number } | null = null;
+  for (const kind of IMPORT_ITEM_KINDS) {
+    const required = KIND_SPECS[kind].required;
+    const score = required.filter((col) => normalised.includes(col)).length / required.length;
+    if (score === 1 && (!best || score > best.score)) best = { kind, score };
+  }
+  return best?.kind ?? null;
+}
+
 export function validateUploads(files: { filename: string; text: string }[]): ValidationReport {
   const issues: ValidationIssue[] = [];
   const parsed: ParsedUpload[] = [];

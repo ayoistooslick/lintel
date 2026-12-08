@@ -19,6 +19,8 @@ export function freshDb(): void {
     "schedules",
     "sessions",
     "audit_events",
+    "ai_usage",
+    "ai_replies",
     "instances",
     "users",
   ]) {

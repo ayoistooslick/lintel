@@ -13,7 +13,7 @@ import { currentUser, parseBody } from "../lib/guards";
 import { clientIp, type AppEnv } from "../http/app";
 import { getInstance, type InstanceRow } from "../instances/service";
 import { enqueueJob, getJob, toJobDto } from "../jobs/queue";
-import { IMPORT_ITEM_KINDS, detectKind } from "./csv";
+import { IMPORT_ITEM_KINDS, detectKind, detectKindFromHeader, parseCsv } from "./csv";
 import type { ValidationReport } from "../../shared/types";
 
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
@@ -279,11 +279,18 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
     if (file.size > MAX_UPLOAD_BYTES) throw badRequest("CSV uploads are limited to 2 MB");
 
     const original = (file.name ?? "upload.csv").replace(/[^A-Za-z0-9._-]/g, "_");
-    if (!original.toLowerCase().endsWith(".csv")) throw badRequest("Only .csv files are supported");
-    const kind = detectKind(original);
+    if (!original.toLowerCase().endsWith(".csv")) {
+      throw badRequest("Only .csv files can be imported here. In a spreadsheet, use File → Save as → CSV first.");
+    }
+    const bytes = await file.arrayBuffer();
+    const text = Buffer.from(bytes).toString("utf8");
+    // The file name is a hint, not a requirement: a CSV exported as
+    // "export.csv" is still recognised from its column headers.
+    const parsed = parseCsv(text);
+    const kind = detectKind(original) ?? detectKindFromHeader(parsed.header);
     if (!kind) {
       throw badRequest(
-        `Unsupported file name. Name the file after the data it contains, e.g. institutions.csv, teams.csv, speakers.csv, adjudicators.csv, venues.csv, rounds.csv, motions.csv (supported: ${IMPORT_ITEM_KINDS.join(", ")})`,
+        `Lintel could not tell what this file contains. Its columns were: ${parsed.header.slice(0, 12).join(", ") || "none"}. Rename it after the data it holds — institutions.csv, teams.csv, speakers.csv, adjudicators.csv, venues.csv, rounds.csv, motions.csv — or check that the first row contains column headings. Supported: ${IMPORT_ITEM_KINDS.join(", ")}`,
       );
     }
 
@@ -291,7 +298,6 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
     const dir = path.join(config.uploadsDir, instance.id);
     mkdirSync(dir, { recursive: true });
     const target = path.join(dir, `${uploadId}-${kind}.csv`);
-    const bytes = await file.arrayBuffer();
     writeFileSync(target, Buffer.from(bytes));
 
     getDb()

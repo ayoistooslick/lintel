@@ -5,7 +5,7 @@ import { createLogger } from "./lib/logger";
 import { runMigrations } from "./db/migrate";
 import { createApp, securityHeaders } from "./http/app";
 import { handleTournamentRequest } from "./http/proxy";
-import { startWorker } from "./jobs/worker";
+import { startWorker, stopWorkerAndDrain } from "./jobs/worker";
 import { reconcileInstances } from "./boot";
 import { purgeExpiredSessions } from "./auth/sessions";
 import { startRateLimitJanitor } from "./lib/ratelimit";
@@ -117,13 +117,21 @@ async function main() {
     })
     .catch(() => undefined);
 
-  const shutdown = async () => {
-    log.info("shutting down");
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log.info("shutting down", { signal });
+    // Finish or requeue background work before the process goes away. Instance
+    // processes are children of this one and exit with it; the next boot
+    // restarts the ones that were running.
+    const drained = await stopWorkerAndDrain(8_000).catch(() => ({ waited: 0, requeued: 0 }));
+    log.info("worker drained", drained);
     server.stop(true);
     process.exit(0);
   };
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  process.on("SIGINT", () => void shutdown("SIGINT"));
 }
 
 main().catch((err) => {

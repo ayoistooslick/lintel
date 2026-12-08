@@ -152,7 +152,7 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
     if (attachments.length > 0) {
       if (!instance) throw badRequest("Choose a tournament before attaching tournament data.");
       for (const attachment of attachments) {
-        const stored = storeChatAttachment({
+        const stored = await storeChatAttachment({
           userId: user.id,
           instanceId: instance.id,
           filename: attachment.filename,

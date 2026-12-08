@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   Boxes,
   Hammer,
+  Heart,
   Home,
   LifeBuoy,
   Menu,
@@ -152,6 +153,9 @@ export function AppShell() {
                   <MenuLink to="/account" icon={Settings} onClick={() => setAccountOpen(false)}>
                     Your account
                   </MenuLink>
+                  <MenuLink to="/support" icon={Heart} onClick={() => setAccountOpen(false)}>
+                    Support the developer
+                  </MenuLink>
                   {user?.role === "admin" && (
                     <MenuLink to="/admin" icon={Shield} onClick={() => setAccountOpen(false)}>
                       Admin panel
@@ -220,8 +224,15 @@ export function AppShell() {
         <Outlet />
       </main>
       {!isAssistant && (
-        <footer className="mx-auto w-full max-w-6xl px-3 pb-8 pt-4 text-xs text-faint sm:px-4">
-          Lintel hosts real Tabbycat tournaments, and helps you set up, check and back them up.
+        <footer className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-3 pb-8 pt-4 text-xs text-faint sm:px-4">
+          <p>Lintel hosts real Tabbycat tournaments, and helps you set up, check and back them up.</p>
+          <NavLink
+            to="/support"
+            className="inline-flex items-center gap-1.5 rounded-md border border-line-strong px-2.5 py-1 font-medium text-haze hover:border-signal hover:text-mist"
+          >
+            <Heart className="h-3 w-3" aria-hidden="true" />
+            support the developer
+          </NavLink>
         </footer>
       )}
     </div>

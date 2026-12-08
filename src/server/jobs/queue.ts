@@ -194,12 +194,18 @@ export function cancelJob(id: string): boolean {
  * boot. `running` lists job ids owned by this process and still in flight; they
  * are never touched even if their heartbeat lags during a long quiet step.
  */
-export function recoverInterruptedJobs(opts: { excludeIds?: Set<string> } = {}): { requeued: number; failed: number } {
-  const staleMs = 90_000;
+export function recoverInterruptedJobs(opts: { excludeIds?: Set<string>; staleMs?: number } = {}): {
+  requeued: number;
+  failed: number;
+} {
+  // At boot nothing can still be in flight in this process, so the caller asks
+  // for 0 and a job interrupted a second before the restart is recovered at
+  // once instead of waiting out the heartbeat window.
+  const staleMs = opts.staleMs ?? 90_000;
   const cutoff = now() - staleMs;
   const db = getDb();
   const rows = db
-    .query("SELECT * FROM jobs WHERE status = 'running' AND (heartbeat_at IS NULL OR heartbeat_at < ?)")
+    .query("SELECT * FROM jobs WHERE status = 'running' AND (heartbeat_at IS NULL OR heartbeat_at <= ?)")
     .all(cutoff) as JobRow[];
   let requeued = 0;
   let failed = 0;

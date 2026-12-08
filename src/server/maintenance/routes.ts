@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Hono } from "hono";
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { config } from "../config";
 import { getDb, now } from "../db";
@@ -11,6 +11,8 @@ import { clientIp, type AppEnv } from "../http/app";
 import { getInstance, type InstanceRow } from "../instances/service";
 import { enqueueJob } from "../jobs/queue";
 import { deleteBackupFile, getBackup, listBackups, toBackupDto, verifyDumpFile } from "./backups";
+import { backupArchiveStream, backupDownloadUrl, materializeBackup } from "../storage/backups";
+import { contentDisposition } from "../storage/local";
 import { listMaintenanceTasks, toMaintenanceTaskDto } from "./tasks";
 import { runInstanceDiagnostics } from "../diagnostics/health";
 import { isVersionReady } from "../tabbycat/prepare";
@@ -73,12 +75,10 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
     return c.json({ job: toJobDto(job) }, 201);
   });
 
-  app.get("/api/backups/:id/download", (c) => {
+  app.get("/api/backups/:id/download", async (c) => {
     const user = currentUser(c);
     const backup = ownedBackup(c, user.id, user.role === "admin");
-    if (backup.status !== "available" || !backup.path || !existsSync(backup.path)) {
-      throw notFound("Backup archive is not available");
-    }
+    if (backup.status !== "available") throw notFound("Backup archive is not available");
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
@@ -87,12 +87,21 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
       targetId: backup.id,
       ip: clientIp(c),
     });
-    const file = Bun.file(backup.path);
-    return new Response(file.stream(), {
+    const filename = contentDisposition(`lintel-${backup.instance_id}-${backup.id}.tar.gz`, "lintel-backup.tar.gz");
+    // A remote store can hand out a short-lived direct link. The ownership check
+    // above always runs first; the link is never given to a browser on its own.
+    const signed = await backupDownloadUrl(backup, 300).catch(() => null);
+    if (signed) {
+      return new Response(null, { status: 302, headers: { Location: signed, "Cache-Control": "no-store" } });
+    }
+    const archive = await backupArchiveStream(backup);
+    if (!archive) throw notFound("Backup archive is not available");
+    return new Response(archive.stream, {
       headers: {
         "Content-Type": "application/gzip",
-        "Content-Length": String(statSync(backup.path).size),
-        "Content-Disposition": `attachment; filename="lintel-${backup.instance_id}-${backup.id}.tar.gz"`,
+        "Content-Length": String(archive.size),
+        "Content-Disposition": filename,
+        "Cache-Control": "no-store",
       },
     });
   });
@@ -100,17 +109,17 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
   app.post("/api/backups/:id/verify", async (c) => {
     const user = currentUser(c);
     const backup = ownedBackup(c, user.id, user.role === "admin");
-    if (backup.status !== "available" || !backup.path || !existsSync(backup.path)) {
-      throw notFound("Backup archive is not available");
-    }
-    // Extract the database dump in a temp dir and verify it by restoring it
-    // into a scratch database.
-    const dir = backup.path.replace(/\.tar\.gz$/, ".verify");
+    if (backup.status !== "available") throw notFound("Backup archive is not available");
+    // Fetch the archive if it lives in the object store, extract the database
+    // dump in a temp dir, and verify it by restoring it into a scratch database.
+    const archive = await materializeBackup(backup);
+    const dir = `${archive.path}.verify`;
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
-    const extract = spawnSync("tar", ["-xzf", backup.path, "-C", dir], { encoding: "utf8" });
+    const extract = spawnSync("tar", ["-xzf", archive.path, "-C", dir], { encoding: "utf8" });
     if (extract.status !== 0) {
       rmSync(dir, { recursive: true, force: true });
+      if (archive.temporary) rmSync(archive.path, { force: true });
       throw badRequest(`Could not extract the backup archive: ${extract.stderr?.slice(-300)}`);
     }
     try {
@@ -120,6 +129,7 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
       return c.json({ ok: true, integrity: result.integrity, tables: result.tables, checkedAt: now() });
     } finally {
       rmSync(dir, { recursive: true, force: true });
+      if (archive.temporary) rmSync(archive.path, { force: true });
     }
   });
 
@@ -159,14 +169,14 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
     return c.json({ job: toJobDto(job) }, 201);
   });
 
-  app.delete("/api/backups/:id", (c) => {
+  app.delete("/api/backups/:id", async (c) => {
     const user = currentUser(c);
     const backup = ownedBackup(c, user.id, user.role === "admin");
     const running = getDb()
       .query("SELECT id FROM jobs WHERE instance_id = ? AND type = 'maintenance.restore' AND status IN ('queued','running')")
       .get(backup.instance_id);
     if (running) throw conflict("A restore is in progress; the backup cannot be deleted now");
-    deleteBackupFile(backup.id);
+    await deleteBackupFile(backup.id);
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,

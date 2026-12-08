@@ -1,0 +1,219 @@
+# Deploying Lintel (Vercel + Render + Neon)
+
+The intended stack:
+
+| Part | Service | What it runs |
+| --- | --- | --- |
+| Frontend | Vercel | The React/Vite bundle in `dist` |
+| Backend | Render (Docker) | `bun src/server/index.ts` plus the Tabbycat child processes it starts |
+| Metadata database | SQLite on the Render disk | Accounts, tournaments, jobs, backups, uploads |
+| Tournament databases | PostgreSQL (`LINTEL_PG_*`) | One database per tournament |
+| Files | Neon Object Storage (S3) or the Render disk | CSV uploads, chat attachments, backup archives |
+
+Nothing in this repository contains a secret. Everything below is configured in
+the Vercel, Render or Neon dashboards.
+
+## 1. Before you deploy: the two hard requirements
+
+1. **A persistent disk on Render.** A Render service without a disk starts each
+   deploy with an empty filesystem. That loses Lintel's SQLite metadata and
+   every tournament's files. `render.yaml` declares a 10 GB disk at
+   `/var/lib/lintel`; disks are not available on Render's Free plan. Files
+   (uploads and backups) can live in object storage, but the metadata database
+   and tournament code still need the disk.
+2. **A PostgreSQL server for tournaments.** Tabbycat is PostgreSQL-only (array
+   and JSONB fields, PostgreSQL-only migrations). The backend has no embedded
+   PostgreSQL server. Point `LINTEL_PG_*` at a cluster it can reach, and give it
+   credentials that can create databases. Neon works for this only if the role
+   can create databases over a **direct** connection; see
+   [Managed PostgreSQL](#managed-postgresql-neon-supabase) for the exact
+   requirements and the unverified parts.
+
+Without those, Lintel still boots, sign-in and the dashboard work, and every
+hosting action reports clearly that PostgreSQL is unavailable.
+
+## 2. Frontend on Vercel
+
+- **Root directory:** repository root.
+- **Framework preset:** Vite (or "Other" with the build command below).
+- **Install command:** `bun install`
+- **Build command:** `bun run build`
+- **Output directory:** `dist`
+
+`vercel.json` holds those values and three rewrites:
+
+- `/api/:path*` and `/t/:path*` are proxied to the Render service. Replace
+  `REPLACE-WITH-YOUR-RENDER-SERVICE.onrender.com` in `vercel.json` with the real
+  Render hostname; Vercel does not substitute environment variables inside
+  `vercel.json`.
+- Everything else falls back to `index.html`, so client-side routes such as
+  `/support`, `/hosting/<id>` and `/account` work on a hard refresh.
+
+Proxying through Vercel (rather than calling Render with
+`VITE_API_BASE_URL`) is deliberate: the browser stays on one origin, so session
+cookies stay first-party and Lintel's same-origin CSRF check sees the origin it
+expects. Set `LINTEL_BASE_URL` on Render to the **Vercel** URL, e.g.
+`https://lintel.vercel.app`, not the Render URL.
+
+Do not put backend secrets in Vercel environment variables. The frontend needs
+none: it only calls `/api/*` on its own origin.
+
+## 3. Backend on Render
+
+Use the blueprint (`render.yaml`) or create a Web Service manually:
+
+- **Runtime:** Docker, `Dockerfile` at the repository root.
+- **Health check path:** `/api/health`
+- **Disk:** mounted at `/var/lib/lintel` (volume name is up to you)
+- **Start command:** the image's `CMD`, `bun src/server/index.ts`
+- **Port:** Render sets `PORT`; the image also defaults to 3000.
+
+The Docker image installs what Tabbycat needs at runtime: `git`, `tar`,
+`python3`/`python3-venv`, build tools, `postgresql-client`, `nodejs`/`npm` and
+`uv`. Without them, deploys fail at the "prepare Tabbycat" step.
+
+### Health endpoints
+
+| Endpoint | Meaning | Auth |
+| --- | --- | --- |
+| `GET /api/health` | Liveness: the process answers and the metadata database responds. Use this for the platform check. | Public |
+| `GET /api/health/ready` | Readiness: metadata database, object storage (`storageDriver`), and whether PostgreSQL is reachable. Returns **503** when the metadata database or object storage is unusable. | Public |
+| `GET /api/instances/:id/diagnostics` | Per-tournament health: process, local port, public `/t/<slug>/` address, PostgreSQL, the tournament database, last job, files, disk space, recent log errors. | Signed-in owner/admin |
+
+`hostingDatabase: false` on `/api/health/ready` is expected on a deployment that
+has no tournament PostgreSQL: sign-in and downloads still work, hosting does
+not. The process deliberately stays "alive" in that state so the operator can
+sign in and read the diagnosis.
+
+### CORS and proxies
+
+Lintel does not enable CORS. The frontend reaches it through the Vercel rewrite,
+so every API call is same-origin from the browser's point of view, and
+state-changing requests must carry a matching `Origin` (or the configured
+`LINTEL_BASE_URL`).
+
+Rate limiting and audit records use the socket address unless the request comes
+from a proxy listed in `LINTEL_TRUSTED_PROXIES` (comma-separated IPs or CIDR
+blocks). Render forwards the real client in `X-Forwarded-For` from its own
+private network; add that network's range to `LINTEL_TRUSTED_PROXIES` if you know
+it, otherwise per-IP rate limits are shared by all callers. Never list a public
+range: the header would then be forgeable.
+
+## 4. Managed PostgreSQL (Neon, Supabase)
+
+Lintel creates one database per tournament (`lintel_<instanceId>`) and one
+shared login role, then runs `pg_dump`/`pg_restore`/`psql` against it.
+
+For a cluster Lintel owns (a local PostgreSQL), the role is created from the
+master key and made SUPERUSER so migrations can create extensions.
+
+For a managed cluster, the role already exists:
+
+```bash
+LINTEL_PG_HOST=<direct host, not the pooler>
+LINTEL_PG_PORT=5432
+LINTEL_PG_USER=<existing role that may CREATE DATABASE>
+LINTEL_PG_PASSWORD=<that role's password>
+LINTEL_PG_CREATE_ROLE=false
+LINTEL_PG_ADMIN_USER=<same role>
+LINTEL_PG_ADMIN_HOST=<direct host>
+LINTEL_PG_ADMIN_PORT=5432
+LINTEL_PG_ADMIN_PASSWORD=<same password>
+LINTEL_PG_ADMIN_DB=postgres
+```
+
+Notes:
+
+- Use the **direct** host for provisioning and for `pg_dump`. A transaction
+  pooler cannot run the session-scoped work backups need.
+- `LINTEL_PG_CREATE_ROLE=false` stops Lintel from trying to create or alter a
+  SUPERUSER role, which managed providers do not allow.
+- Check `GET /api/health/ready` (`hostingDatabase`) and create one tournament
+  before trusting the configuration: it needs `CREATE DATABASE`, `pg_dump` and
+  `pg_restore` to all work.
+- **Unverified:** provisioning tournament databases on Neon specifically has
+  not been run in this environment (no Neon credentials and no outbound
+  PostgreSQL connection from the build machine). Neon's managed roles are not
+  superusers, `CREATE DATABASE` support and its interaction with Tabbycat's
+  migrations still need a live check. If it fails, host the tournament
+  PostgreSQL on a cluster you control and point `LINTEL_PG_*` there.
+
+## 5. Object storage
+
+See [docs/storage.md](storage.md) for the inventory, the `LINTEL_S3_*`
+variables, Neon Object Storage's regions/limits, and the upgrade path for
+existing data. With `LINTEL_STORAGE_DRIVER=local`, uploads and backups live on
+the Render disk instead.
+
+## 6. Environment variables
+
+| Variable | Purpose | Required | Service |
+| --- | --- | --- | --- |
+| `PORT` | HTTP port. Render supplies it. | Set by host | Render |
+| `LINTEL_BASE_URL` | Public URL in the browser's bar, used for links and CSRF. | Yes | Render |
+| `LINTEL_SECRET_KEY` | ≥16 chars. Signs sessions and derives the local PostgreSQL role password. | Yes in production | Render |
+| `LINTEL_DATA_DIR` | Metadata, tournament files, logs, staging. Must be on the disk. | Yes | Render |
+| `LINTEL_DB` | Override the SQLite file location. | No | Render |
+| `LINTEL_PG_HOST` / `_PORT` / `_USER` / `_PASSWORD` | Tournament PostgreSQL, direct connection. | For hosting | Render |
+| `LINTEL_PG_CREATE_ROLE` | `false` on a managed cluster with an existing role. | No | Render |
+| `LINTEL_PG_ADMIN_USER` / `_HOST` / `_PORT` / `_PASSWORD` / `_DB` | Provisioning connection (role/database creation, `pg_dump` verification). | For hosting | Render |
+| `LINTEL_STORAGE_DRIVER` | `local` (default) or `s3`. | No | Render |
+| `LINTEL_S3_ENDPOINT` / `_REGION` / `_BUCKET` / `_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` | S3-compatible object storage. | With `s3` | Render |
+| `LINTEL_STORAGE_PREFIX` | Optional key prefix, e.g. `production`. | No | Render |
+| `LINTEL_SUPPORT_URL` | Verified payment link for `/support`. | No | Render |
+| `LINTEL_TRUSTED_PROXIES` | Proxies whose `X-Forwarded-For` may be believed (IPs or CIDR). | Recommended | Render |
+| `LINTEL_AI_API_KEY` | Coarena key, server-side only. | For the assistant | Render |
+| `LINTEL_AI_BASE_URL` / `_MODEL` / `_TOOL_ROUNDS` / `_DAILY_MESSAGES` | Assistant inference settings. | No | Render |
+| `LINTEL_AI_MAX_ATTACHMENT_KB` / `LINTEL_AI_MAX_ATTACHMENTS` | Attachment limits. | No | Render |
+| `LINTEL_MAX_INSTANCES` | Tournaments per account. | No | Render |
+| `LINTEL_JOB_CONCURRENCY` | Background jobs at once. Keep at 1–2 on a small instance. | No | Render |
+| `LINTEL_BACKUP_RETENTION` | Verified backups kept per tournament. | No | Render |
+| `LINTEL_AUTO_RESTART` | Restart tournaments whose process died. | No (default on) | Render |
+| `LINTEL_SCHEDULER_ENABLED` | Run scheduled health checks and backups. | No | Render |
+| `LINTEL_TABBYCAT_VERSIONS` / `LINTEL_DEFAULT_TABBYCAT_VERSION` | Releases offered for deployment. | No | Render |
+| `LINTEL_UV_PATH` / `LINTEL_PYTHON_VERSION` / `LINTEL_TABBYCAT_WORKERS` | Tabbycat toolchain. | No | Render |
+| `LINTEL_PORT_RANGE_START` / `_END` | Loopback ports for tournament processes. | No | Render |
+| `LINTEL_PUBLIC_HOSTNAME` / `LINTEL_PUBLIC_SCHEME` | Alternative to `LINTEL_BASE_URL` when a panel supplies the hostname. | No | Render |
+
+`docs/environment.md` explains each value in more detail.
+
+## 7. First boot
+
+1. Open the Vercel URL.
+2. Register the first account; it becomes the administrator.
+3. `/api/health/ready` should report `metadataDatabase` and `objectStorage`
+   true, `storageDriver` as configured, and `hostingDatabase` true once
+   PostgreSQL is reachable.
+4. Create a tournament, upload a CSV and import it, then open
+   `/t/<slug>/`.
+5. Create a backup, download it, and restore it to prove the storage round-trip.
+
+## 8. Restart and redeploy behaviour
+
+- **Jobs** are database rows. A job interrupted by a restart is requeued on the
+  next boot (immediately, not after the heartbeat window) and runs again; jobs
+  that had no attempts left are marked failed with a reason. Two jobs for the
+  same tournament never run at once.
+- **Graceful shutdown**: on `SIGTERM` Lintel stops taking work, waits up to 8
+  seconds for running jobs, then puts unfinished ones back in the queue and
+  exits.
+- **Tournaments**: on boot Lintel reconciles every record. A process that
+  survived is kept (and health-checked); one that died is restarted; one whose
+  files are gone is marked `error` with "Redeploy the tournament…" instead of
+  being reported as running. Its database and backups are untouched.
+- **What a restart still costs on Render:** the service sleeps after inactivity
+  on Free, children die with it, and a deploy without a disk wipes the
+  filesystem. Expect a short outage while tournaments restart, and expect a
+  redeploy after any disk loss. Uploads and backup archives in object storage
+  are unaffected.
+
+## 9. Verifying a deployment
+
+```bash
+curl -fsS https://<render-host>/api/health
+curl -fsS https://<render-host>/api/health/ready
+curl -fsSI https://<vercel-host>/support
+```
+
+Then in the browser: sign in, create a tournament, import a CSV, open the
+tournament, take and download a backup, open `/support`.

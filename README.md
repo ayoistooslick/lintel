@@ -50,6 +50,14 @@ authenticated reverse proxy at `/t/<slug>/`.
 - **Hosting engine:** `src/server/providers/localProcess.ts` with per-version
   uv-managed Python venvs, a shared git mirror, per-instance code/data trees
   under the data directory.
+- **File storage:** `src/server/storage`. Uploads and backup archives go to an
+  object store — the local data directory by default, or any S3-compatible
+  bucket (including Neon Object Storage) when `LINTEL_STORAGE_DRIVER=s3`. The
+  database keeps ownership, size, checksum and the object key, never the file
+  itself. See [docs/storage.md](docs/storage.md).
+- **Support page:** `/support` is part of the app, with a payment link that only
+  appears when an operator sets `LINTEL_SUPPORT_URL`; otherwise it says plainly
+  that contributions are not open.
 
 ## Prerequisites
 
@@ -89,13 +97,28 @@ for phase in deploys "backs up" destroys; do
 done
 ```
 
-## Deploying on Render or another hosting platform
+## Deploying to production (Vercel + Render + Neon)
 
-Lintel needs a few things from the host: a PostgreSQL server it can reach, a
-Linux machine with enough room for Tabbycat code, data trees, and backups,
-and the system tools Tabbycat relies on (git, tar, a working Python toolchain
-for the Tabbycat side of things). The app side itself is just a Bun service
-that starts an HTTP server on the port it is given.
+The intended stack, with a step-by-step handoff, is in
+[docs/deployment.md](docs/deployment.md) and
+[docs/handoff-manus.md](docs/handoff-manus.md). The short version:
+
+- **Frontend on Vercel** (Vite, `bun run build`, output `dist`). `vercel.json`
+  proxies `/api/*` and `/t/*` to the backend so browser calls stay same-origin.
+- **Backend on Render** as a Docker service from the included `Dockerfile`, with
+  a **persistent disk** mounted at `/var/lib/lintel` (`render.yaml`). Without a
+  disk the metadata database and tournament files are lost on every deploy.
+- **PostgreSQL for tournament databases** (`LINTEL_PG_*`), one database per
+  tournament. Use the direct connection, not a pooler, and set
+  `LINTEL_PG_CREATE_ROLE=false` with `LINTEL_PG_PASSWORD` on a managed cluster.
+- **Object storage** for uploads and backups (`LINTEL_STORAGE_DRIVER=s3`).
+- Health: `GET /api/health` (liveness) and `GET /api/health/ready` (metadata
+  database + object storage, 503 when either is unusable).
+
+Lintel also needs the host to have enough room for Tabbycat code, data trees,
+and backups, and the system tools Tabbycat relies on (git, tar, a working
+Python toolchain). The app side itself is just a Bun service that starts an
+HTTP server on the port it is given.
 
 ### What the host needs to provide
 
@@ -157,10 +180,12 @@ page.
 
 ### Backups on a hosted machine
 
-If you want backups to survive host restarts, make sure `LINTEL_DATA_DIR`
-(literally the directory Lintel uses for code, data, media, and backup
-archives) is on a persistent volume. The backup and restore jobs write there,
-and a non-persistent disk will lose them on restart.
+Backup archives are published to the configured object store, so with
+`LINTEL_STORAGE_DRIVER=s3` they survive a host that loses its disk; with the
+default `local` driver they live under `LINTEL_DATA_DIR` and need a persistent
+volume. Restores fetch the archive from wherever it is stored. An interrupted
+backup or restore is never left recorded as available: the row only becomes
+`available` after the archive is uploaded and its SHA-256 matches.
 
 ### PostgreSQL access on hosted platforms
 
@@ -328,7 +353,12 @@ conversation.
 - Tournament names and settings are authorised on the server, and the values
   that were validated are the values that get written.
 - Lintel's own metadata is a single local SQLite file and does not require an
-  external database.
+  external database. It is durable because it lives on the host's persistent
+  disk; on the intended Render deployment that disk is required (see
+  [docs/deployment.md](docs/deployment.md)).- Uploads and backups are stored through one storage layer; object keys are
+  built from server-side ids so an uploaded filename cannot escape its prefix,
+  and every download is authorized before any bytes — or a signed URL — are
+  handed to the browser.
 - Lintel never collects or stores a tournament administrator's password; owners
   are signed in with a server-side hand-off.
 - The shared PostgreSQL application-role password (hosting mode only) is derived

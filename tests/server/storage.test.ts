@@ -1,0 +1,324 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { createHash, createHmac } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { LocalObjectStore } from "../../src/server/storage/local";
+import { S3ObjectStore } from "../../src/server/storage/s3";
+import { assertSafeKey, backupObjectKey, safeFilename, uploadObjectKey } from "../../src/server/storage/keys";
+import { createUpload, getUpload, readUploadBytes, readUploadText } from "../../src/server/storage/uploads";
+import {
+  backupArchiveStream,
+  deleteBackupObject,
+  materializeBackup,
+  publishBackupArchive,
+} from "../../src/server/storage/backups";
+import { getDb } from "../../src/server/db";
+import { config } from "../../src/server/config";
+import { createInstanceRow } from "../../src/server/instances/service";
+import { freshDb } from "./helpers";
+
+const root = mkdtempSync(path.join(tmpdir(), "lintel-objects-"));
+
+describe("object keys", () => {
+  test("keys are built from server ids and reject traversal", () => {
+    const key = uploadObjectKey({ instanceId: "ins_abc", uploadId: "upl_123", filename: "../../etc/passwd" });
+    expect(key.startsWith("uploads/ins_abc/")).toBe(true);
+    // Only the last path segment survives, and it loses its leading dots.
+    expect(key).not.toContain("..");
+    expect(key).not.toContain("etc/");
+    expect(key).toBe("uploads/ins_abc/upl_123-passwd");
+
+    expect(() => assertSafeKey("../secrets")).toThrow();
+    expect(() => assertSafeKey("/etc/passwd")).toThrow();
+    expect(() => assertSafeKey("uploads//empty")).toThrow();
+    expect(() => uploadObjectKey({ instanceId: "../x", uploadId: "upl_1", filename: "a.csv" })).toThrow();
+    expect(() => backupObjectKey({ instanceId: "ins_1", backupId: "../x" })).toThrow();
+  });
+
+  test("display filenames cannot escape into a path", () => {
+    expect(safeFilename("../../etc/passwd")).toBe("passwd");
+    expect(safeFilename("teams (round 1).csv")).toBe("teams _round 1_.csv");
+    expect(safeFilename("", "fallback.csv")).toBe("fallback.csv");
+  });
+});
+
+describe("local object store", () => {
+  const store = new LocalObjectStore(root);
+
+  test("round-trips bytes, metadata and deletion", async () => {
+    const bytes = new TextEncoder().encode("reference,institution\nA,B\n");
+    const saved = await store.put("uploads/ins_1/upl_1-teams.csv", bytes, "text/csv");
+    expect(saved.size).toBe(bytes.byteLength);
+    expect(await store.exists("uploads/ins_1/upl_1-teams.csv")).toBe(true);
+    expect((await store.head("uploads/ins_1/upl_1-teams.csv"))?.size).toBe(bytes.byteLength);
+
+    const read = await store.get("uploads/ins_1/upl_1-teams.csv");
+    expect(new TextDecoder().decode(read)).toContain("A,B");
+    expect(readFileSync(path.join(root, "uploads/ins_1/upl_1-teams.csv"), "utf8")).toContain("A,B");
+
+    await store.delete("uploads/ins_1/upl_1-teams.csv");
+    expect(await store.exists("uploads/ins_1/upl_1-teams.csv")).toBe(false);
+    await expect(store.get("uploads/ins_1/upl_1-teams.csv")).rejects.toThrow();
+  });
+
+  test("reports readiness and offers no direct links", async () => {
+    expect((await store.check()).ok).toBe(true);
+    expect(await store.signedUrl("anything", 60)).toBeNull();
+  });
+});
+
+describe("S3-compatible store (Neon Object Storage shape)", () => {
+  const secret = "test-secret-key";
+  const accessKey = "test-access-key";
+  const objects = new Map<string, Uint8Array>();
+  let server: ReturnType<typeof Bun.serve>;
+  let base = "";
+
+  function enc(value: string): string {
+    return encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  }
+
+  /** Verify a request exactly the way S3 would, from the request it received. */
+  function signatureValid(req: Request, url: URL): boolean {
+    const auth = req.headers.get("authorization") ?? "";
+    const match = /Credential=([^/]+)\/(\d{8})\/([^/]+)\/s3\/aws4_request, SignedHeaders=([^,]+), Signature=([0-9a-f]+)/.exec(auth);
+    if (!match) return false;
+    const [, , date, region, signedHeadersRaw, signature] = match;
+    const signedHeaders = signedHeadersRaw!.split(";");
+    const canonicalHeaders = signedHeaders
+      .map((name) => `${name}:${(req.headers.get(name) ?? "").trim()}\n`)
+      .join("");
+    const canonicalQuery = [...url.searchParams.entries()]
+      .map(([k, v]) => [enc(k), enc(v)] as const)
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .map(([k, v]) => `${k}=${v}`)
+      .join("&");
+    const payloadHash = req.headers.get("x-amz-content-sha256") ?? "";
+    const canonicalRequest = [
+      req.method,
+      url.pathname,
+      canonicalQuery,
+      canonicalHeaders,
+      signedHeadersRaw,
+      payloadHash,
+    ].join("\n");
+    const scope = `${date}/${region}/s3/aws4_request`;
+    const stringToSign = ["AWS4-HMAC-SHA256", req.headers.get("x-amz-date"), scope, createHash("sha256").update(canonicalRequest).digest("hex")].join("\n");
+    const k1 = createHmac("sha256", `AWS4${secret}`).update(date!).digest();
+    const k2 = createHmac("sha256", k1).update(region!).digest();
+    const k3 = createHmac("sha256", k2).update("s3").digest();
+    const signingKey = createHmac("sha256", k3).update("aws4_request").digest();
+    const key = createHmac("sha256", signingKey).update(stringToSign).digest("hex");
+    return key === signature;
+  }
+
+  beforeAll(() => {
+    server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (!signatureValid(req, url)) {
+          return new Response("SignatureDoesNotMatch", { status: 403 });
+        }
+        const key = decodeURIComponent(url.pathname);
+        if (req.method === "PUT") {
+          const body = new Uint8Array(await req.arrayBuffer());
+          const claimed = req.headers.get("x-amz-content-sha256");
+          if (claimed !== createHash("sha256").update(body).digest("hex")) {
+            return new Response("BadDigest", { status: 400 });
+          }
+          objects.set(key, body);
+          return new Response(null, { status: 200 });
+        }
+        if (req.method === "GET" || req.method === "HEAD") {
+          const body = objects.get(key);
+          if (!body) return new Response("NoSuchKey", { status: 404 });
+          return new Response(req.method === "HEAD" ? null : (body as unknown as BodyInit), {
+            status: 200,
+            headers: { "content-length": String(body.byteLength), "content-type": "application/gzip" },
+          });
+        }
+        if (req.method === "DELETE") {
+          objects.delete(key);
+          return new Response(null, { status: 204 });
+        }
+        return new Response("Unsupported", { status: 405 });
+      },
+    });
+    base = `http://127.0.0.1:${server.port}`;
+  });
+
+  afterAll(() => server.stop(true));
+
+  test("signs and performs put, head, get and delete", async () => {
+    const store = new S3ObjectStore({
+      endpoint: base,
+      region: "aws-eu-central-1",
+      bucket: "lintel",
+      accessKeyId: accessKey,
+      secretAccessKey: secret,
+    });
+    const bytes = new TextEncoder().encode("backup-bytes");
+    const info = await store.put("backups/ins_1/bkp_1.tar.gz", bytes, "application/gzip");
+    expect(info.size).toBe(bytes.byteLength);
+
+    expect(await store.exists("backups/ins_1/bkp_1.tar.gz")).toBe(true);
+    expect((await store.head("backups/ins_1/bkp_1.tar.gz"))?.size).toBe(bytes.byteLength);
+    expect(new TextDecoder().decode(await store.get("backups/ins_1/bkp_1.tar.gz"))).toBe("backup-bytes");
+    expect(objects.has("/lintel/backups/ins_1/bkp_1.tar.gz")).toBe(true);
+
+    await store.delete("backups/ins_1/bkp_1.tar.gz");
+    expect(await store.exists("backups/ins_1/bkp_1.tar.gz")).toBe(false);
+  });
+
+  test("presigns a download link without sending a request", async () => {
+    const store = new S3ObjectStore({
+      endpoint: base,
+      region: "aws-eu-central-1",
+      bucket: "lintel",
+      accessKeyId: accessKey,
+      secretAccessKey: secret,
+    });
+    const url = await store.signedUrl("backups/ins_1/bkp_2.tar.gz", 300);
+    expect(url).toContain("X-Amz-Signature=");
+    expect(url).toContain("X-Amz-Expires=300");
+    expect(url).toContain("/lintel/backups/ins_1/bkp_2.tar.gz");
+    expect(url).not.toContain(secret);
+  });
+
+  test("a wrong secret is rejected by the server, not silently accepted", async () => {
+    const store = new S3ObjectStore({
+      endpoint: base,
+      region: "aws-eu-central-1",
+      bucket: "lintel",
+      accessKeyId: accessKey,
+      secretAccessKey: "wrong-secret",
+    });
+    await expect(store.put("uploads/x/y.csv", new TextEncoder().encode("a"), "text/csv")).rejects.toThrow(/403/);
+  });
+});
+
+describe("upload records", () => {
+  beforeEach(() => freshDb());
+
+  test("store ownership, metadata and contents together", async () => {
+    const user = getTestUser();
+    const instance = createInstanceRow({
+      userId: user,
+      name: "Storage One",
+      slug: "storage-one",
+      version: config.defaultTabbycatVersion,
+      rounds: 3,
+      dir: path.join(root, "storage-one"),
+    });
+    const bytes = new TextEncoder().encode("reference,institution\nAlpha,Beta\n");
+    const row = await createUpload({
+      userId: user,
+      instanceId: instance.id,
+      kind: "teams",
+      filename: "teams.csv",
+      contentType: "text/csv; charset=utf-8",
+      bytes,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    expect(row.storage_driver).toBe("local");
+    expect(row.storage_key?.startsWith(`uploads/${instance.id}/`)).toBe(true);
+    expect(row.size_bytes).toBe(bytes.byteLength);
+    expect(row.content_type).toBe("text/csv; charset=utf-8");
+    expect(row.path).toBeTruthy();
+    expect(existsSync(row.path)).toBe(true);
+    expect(await readUploadText(row)).toContain("Alpha,Beta");
+    expect(getUpload(row.id)?.storage_key).toBe(row.storage_key);
+  });
+
+  test("a row created before the storage layer still reads from its path", async () => {
+    const userId = getTestUser();
+    const instance = createInstanceRow({
+      userId,
+      name: "Storage Legacy",
+      slug: "storage-legacy",
+      version: config.defaultTabbycatVersion,
+      rounds: 3,
+      dir: path.join(root, "storage-legacy"),
+    });
+    const legacy = path.join(root, "legacy-upload.csv");
+    writeFileSync(legacy, "reference,institution\nOld,School\n");
+    getDb()
+      .query(
+        `INSERT INTO uploads (id, user_id, instance_id, filename, path, kind, size_bytes, created_at)
+         VALUES ('upl_legacy', ?, ?, 'teams.csv', ?, 'teams', 30, ?)`,
+      )
+      .run(userId, instance.id, legacy, Date.now());
+    const row = getUpload("upl_legacy")!;
+    expect(row.storage_key).toBeNull();
+    expect(await readUploadText(row)).toContain("Old,School");
+    expect(new TextDecoder().decode(await readUploadBytes(row))).toContain("Old,School");
+  });
+});
+
+describe("backup archives in object storage", () => {
+  beforeEach(() => freshDb());
+
+  test("an archive is published, fetched for verify and restore, and deleted", async () => {
+    const archivePath = path.join(root, "built-backup.tar.gz");
+    writeFileSync(archivePath, "pretend-tar-gz-bytes");
+
+    const published = await publishBackupArchive({
+      instanceId: "ins_bkp_1",
+      backupId: "bkp_1",
+      filePath: archivePath,
+    });
+    expect(published.driver).toBe("local");
+    expect(published.key).toBe("backups/ins_bkp_1/bkp_1.tar.gz");
+    expect(existsSync(path.join(config.dataDir, published.key))).toBe(true);
+    expect(published.sha256).toHaveLength(64);
+
+    // The record as the database would hold it after the local file is gone
+    // (a host restart on an ephemeral disk): restore still finds the bytes.
+    const record = {
+      id: "bkp_1",
+      instance_id: "ins_bkp_1",
+      path: null as string | null,
+      storage_key: published.key,
+      storage_driver: published.driver,
+      sha256: published.sha256,
+      size_bytes: published.size,
+    };
+    const materialized = await materializeBackup(record);
+    expect(materialized.temporary).toBe(true);
+    expect(readFileSync(materialized.path, "utf8")).toBe("pretend-tar-gz-bytes");
+
+    const streamed = await backupArchiveStream(record);
+    expect(streamed?.size).toBe(published.size);
+    expect(await new Response(streamed!.stream).text()).toBe("pretend-tar-gz-bytes");
+
+    await deleteBackupObject(record);
+    expect(existsSync(path.join(config.dataDir, published.key))).toBe(false);
+  });
+
+  test("a backup recorded under another driver is refused with an explanation", async () => {
+    const record = {
+      id: "bkp_2",
+      instance_id: "ins_bkp_2",
+      path: null,
+      storage_key: "backups/ins_bkp_2/bkp_2.tar.gz",
+      storage_driver: "s3",
+      sha256: null,
+      size_bytes: 0,
+    };
+    await expect(materializeBackup(record)).rejects.toThrow(/storage driver/i);
+  });
+});
+
+function getTestUser(): string {
+  const id = "usr_storage_test";
+  getDb()
+    .query(
+      `INSERT OR REPLACE INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
+       VALUES (?, ?, 'Storage', 'x', 'user', 0, ?, ?)`,
+    )
+    .run(id, `${id}-${Date.now()}@example.test`, Date.now(), Date.now());
+  return id;
+}

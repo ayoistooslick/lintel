@@ -84,6 +84,26 @@ LINTEL_AI_MAX_ATTACHMENT_KB=2048
 LINTEL_AI_MAX_ATTACHMENTS=4
 LINTEL_AI_FEEDBACK_URL=https://coarena.ai/api/v1/feedback
 
+# --- Storage -----------------------------------------------------------------------------------
+# Where uploads (CSV files, chat attachments) and backup archives are kept.
+#   local — inside LINTEL_DATA_DIR. Simple, and what existing installations use.
+#   s3    — any S3-compatible bucket, including Neon Object Storage. Files
+#           survive a host restart that empties the disk.
+LINTEL_STORAGE_DRIVER=local
+# S3-compatible settings (AWS_* names are accepted as fallbacks).
+# LINTEL_S3_ENDPOINT=https://<storage-endpoint>
+# LINTEL_S3_REGION=<region>
+# LINTEL_S3_BUCKET=lintel
+# LINTEL_S3_ACCESS_KEY_ID=
+# LINTEL_S3_SECRET_ACCESS_KEY=
+# Optional key prefix for every object, e.g. production.
+# LINTEL_STORAGE_PREFIX=
+
+# --- Support page ------------------------------------------------------------------------------
+# A real, verified payment link (http/https). With no value the support page
+# states that contributions are not open rather than showing a dead button.
+# LINTEL_SUPPORT_URL=
+
 # --- Hosting mode (Tabbycat tournaments) -------------------------------------------------------
 # Lintel itself runs from a single local SQLite file and does not need PostgreSQL.
 # Hosting Tabbycat tournaments does: each tournament gets its own PostgreSQL
@@ -97,6 +117,12 @@ LINTEL_AI_FEEDBACK_URL=https://coarena.ai/api/v1/feedback
 LINTEL_PG_HOST=127.0.0.1
 LINTEL_PG_PORT=5432
 LINTEL_PG_USER=lintel
+# Password for that role. On a cluster Lintel owns it is derived from
+# LINTEL_SECRET_KEY; on a managed cluster set the existing role's password here.
+# LINTEL_PG_PASSWORD=
+# Set to false on a managed cluster (Neon, Supabase, ...) which already has
+# roles and does not allow creating a SUPERUSER.
+# LINTEL_PG_CREATE_ROLE=true
 # Optional superuser connection used for provisioning (role/database creation).
 # When unset, Lintel provisions over the local peer-auth socket as the
 # `postgres` OS user via sudo (so the host needs passwordless `sudo -u postgres`).
@@ -164,6 +190,19 @@ Check `/api/hosting/status` or `/api/admin/system`. If `hostingAvailable` is
 PostgreSQL is reachable or an explicit admin connection is configured.
 
 ## Host prerequisites
+
+## Storage, restarts and readiness
+
+`LINTEL_STORAGE_DRIVER=s3` moves uploads and backup archives to an
+S3-compatible bucket; `local` (the default) keeps them under `LINTEL_DATA_DIR`.
+`GET /api/health` is liveness, `GET /api/health/ready` reports the metadata
+database, the object store and whether tournament PostgreSQL is reachable, and
+`GET /api/instances/:id/diagnostics` reports one tournament. On `SIGTERM`
+Lintel drains running jobs (up to 8 seconds) and requeues what did not finish;
+the next boot restarts tournaments whose process died and marks ones whose
+files are gone as needing a redeploy.
+
+See `docs/storage.md` and `docs/deployment.md`.
 
 The hosting engine provisions real Tabbycat processes, so the host needs:
 

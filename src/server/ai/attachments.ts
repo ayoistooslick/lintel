@@ -1,10 +1,9 @@
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { config } from "../config";
-import { getDb, now } from "../db";
-import { newId } from "../lib/ids";
+import { getDb } from "../db";
 import { validationFailed } from "../lib/errors";
+import { createUpload, getUpload, readUploadText, type UploadRow } from "../storage/uploads";
 import {
   KIND_SPECS,
   IMPORT_ITEM_KINDS,
@@ -71,12 +70,12 @@ export function isSpreadsheet(filename: string): boolean {
  * its import tool. The same bytes uploaded twice are reused instead of creating
  * a second copy or a second import.
  */
-export function storeChatAttachment(input: {
+export async function storeChatAttachment(input: {
   userId: string;
   instanceId: string;
   filename: string;
   text: string;
-}): StoredAttachment {
+}): Promise<StoredAttachment> {
   const filename = safeFilename(input.filename);
   if (!isChatReadable(filename)) {
     if (isSpreadsheet(filename)) {
@@ -153,18 +152,16 @@ export function storeChatAttachment(input: {
     };
   }
 
-  const uploadId = newId("upl");
-  const dir = path.join(config.uploadsDir, input.instanceId);
-  mkdirSync(dir, { recursive: true });
   const storedName = kind ? `${kind}.csv` : filename;
-  const target = path.join(dir, `${uploadId}-${kind ?? "notes"}.csv`);
-  writeFileSync(target, text, "utf8");
-  getDb()
-    .query(
-      `INSERT INTO uploads (id, user_id, instance_id, filename, path, kind, size_bytes, created_at, sha256)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(uploadId, input.userId, input.instanceId, storedName, target, kind ?? "notes", bytes, now(), sha256);
+  const upload = await createUpload({
+    userId: input.userId,
+    instanceId: input.instanceId,
+    kind: kind ?? "notes",
+    filename: storedName,
+    contentType: "text/csv; charset=utf-8",
+    bytes: new TextEncoder().encode(text),
+    sha256,
+  });
 
   let note = "";
   if (!kind) {
@@ -174,8 +171,8 @@ export function storeChatAttachment(input: {
   }
 
   return {
-    uploadId,
-    filename: storedName,
+    uploadId: upload.id,
+    filename: upload.filename,
     kind,
     sizeBytes: bytes,
     rows: rows.length,
@@ -188,18 +185,14 @@ export function storeChatAttachment(input: {
 }
 
 /** Read a stored upload, enforcing that it belongs to this account and instance. */
-export function readUploadForImport(input: {
+export async function readUploadForImport(input: {
   userId: string;
   instanceId: string;
   uploadId: string;
   /** The model may name the kind when a CSV's header was not recognised. */
   kind?: ImportItemKind;
-}): { uploadId: string; filename: string; kind: ImportItemKind; text: string } {
-  const row = getDb()
-    .query("SELECT id, filename, path, kind, instance_id, user_id FROM uploads WHERE id = ?")
-    .get(input.uploadId) as
-    | { id: string; filename: string; path: string; kind: string; instance_id: string; user_id: string }
-    | undefined;
+}): Promise<{ uploadId: string; filename: string; kind: ImportItemKind; text: string }> {
+  const row: UploadRow | null = getUpload(input.uploadId);
   if (!row || row.user_id !== input.userId || row.instance_id !== input.instanceId) {
     throw validationFailed("That file is not attached to this tournament. Attach it again and retry.");
   }
@@ -209,9 +202,11 @@ export function readUploadForImport(input: {
       `Lintel does not know what kind of data "${row.filename}" contains. Read its columns, decide which kind it is, and pass that kind when importing it.`,
     );
   }
-  if (!existsSync(row.path)) {
+  let text: string;
+  try {
+    text = await readUploadText(row);
+  } catch {
     throw validationFailed(`The stored copy of "${row.filename}" is missing. Attach the file again.`);
   }
-  const text = readFileSync(row.path, "utf8");
   return { uploadId: row.id, filename: `${effectiveKind}.csv`, kind: effectiveKind, text };
 }

@@ -94,6 +94,22 @@ async function reconcileOne(instance: InstanceRow): Promise<void> {
     return;
   }
 
+  // A host that loses its disk (Render's free plan, a panel container
+  // recreation) leaves the record intact but the Tabbycat checkout gone. Say
+  // that plainly instead of restarting a process that cannot exist.
+  if (!codeExists && (instance.status === "running" || instance.status === "error" || instance.status === "stopped")) {
+    updateInstance(instance.id, {
+      status: "error",
+      pid: null,
+      health_status: "unhealthy",
+      health_message: "Deployment files are missing",
+      last_error:
+        "This tournament's deployment files are not on this machine. That happens after a restart on a host without a persistent disk. Redeploy the tournament from the Hosting page; its database and backups were not touched.",
+    });
+    log.warn("instance files are missing after restart", { instance: instance.slug });
+    return;
+  }
+
   if (instance.status === "running") {
     const alive = await isProcessAlive(instance.pid ?? 0);
     if (alive) {

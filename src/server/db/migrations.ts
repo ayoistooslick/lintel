@@ -220,4 +220,22 @@ CREATE TABLE ai_replies (
 CREATE INDEX idx_ai_replies_user ON ai_replies(user_id, created_at);
 `,
   },
+  {
+    version: 4,
+    name: "object_storage_references",
+    sql: `
+-- Uploads and backups can now live in an object store. The key is the object
+-- name inside the store; the driver records which store wrote it, so changing
+-- LINTEL_STORAGE_DRIVER later fails with an explanation instead of returning
+-- the wrong bytes. Rows created before this migration keep working from path.
+ALTER TABLE uploads ADD COLUMN storage_key TEXT;
+ALTER TABLE uploads ADD COLUMN storage_driver TEXT;
+ALTER TABLE uploads ADD COLUMN content_type TEXT;
+CREATE INDEX idx_uploads_storage_key ON uploads(storage_key);
+
+ALTER TABLE backups ADD COLUMN storage_key TEXT;
+ALTER TABLE backups ADD COLUMN storage_driver TEXT;
+CREATE INDEX idx_backups_storage_key ON backups(storage_key);
+`,
+  },
 ];

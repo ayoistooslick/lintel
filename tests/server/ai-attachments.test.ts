@@ -70,7 +70,7 @@ describe("chat attachments", () => {
     const instance = instanceFor(user.id, "attach-full");
     const csv = teamsCsv(500);
 
-    const stored = storeChatAttachment({
+    const stored = await storeChatAttachment({
       userId: user.id,
       instanceId: instance.id,
       filename: "teams.csv",
@@ -109,20 +109,20 @@ describe("chat attachments", () => {
     expect(providerBodies[0]).not.toContain("Team 500,Inst 500");
   });
 
-  test("the same file uploaded twice reuses the stored copy", () => {
+  test("the same file uploaded twice reuses the stored copy", async () => {
     const app = makeApp();
     void app;
     const user = { id: "" };
     const created = createUserSync();
     user.id = created;
     const instance = instanceFor(user.id, "attach-dupe");
-    const first = storeChatAttachment({
+    const first = await storeChatAttachment({
       userId: user.id,
       instanceId: instance.id,
       filename: "teams.csv",
       text: teamsCsv(3),
     });
-    const second = storeChatAttachment({
+    const second = await storeChatAttachment({
       userId: user.id,
       instanceId: instance.id,
       filename: "teams.csv",
@@ -140,16 +140,16 @@ describe("chat attachments", () => {
     const attacker = await createUser(app, { email: "attach-attacker@example.test" });
     const instance = instanceFor(owner.id, "attach-owner-tourn");
     const other = instanceFor(attacker.id, "attach-attacker-tourn");
-    const stored = storeChatAttachment({
+    const stored = await storeChatAttachment({
       userId: owner.id,
       instanceId: instance.id,
       filename: "teams.csv",
       text: teamsCsv(2),
     });
 
-    expect(() =>
+    await expect(
       readUploadForImport({ userId: attacker.id, instanceId: other.id, uploadId: stored.uploadId }),
-    ).toThrow(/not attached to this tournament/i);
+    ).rejects.toThrow(/not attached to this tournament/i);
 
     const result = await executeTool(
       "import_uploaded_files",
@@ -169,7 +169,7 @@ describe("chat attachments", () => {
     const app = makeApp();
     const user = await createUser(app);
     const instance = instanceFor(user.id, "attach-invalid");
-    const stored = storeChatAttachment({
+    const stored = await storeChatAttachment({
       userId: user.id,
       instanceId: instance.id,
       filename: "teams.csv",

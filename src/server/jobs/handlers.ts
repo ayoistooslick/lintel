@@ -30,6 +30,7 @@ import {
   updateInstanceVersion,
 } from "../providers/localProcess";
 import { createBackup, restoreBackup, deleteBackupFile, pruneBackups } from "../maintenance/backups";
+import { deleteUploadObject } from "../storage/uploads";
 import { runInstanceDiagnostics } from "../diagnostics/health";
 import { finishMaintenanceTask, startMaintenanceTask } from "../maintenance/tasks";
 import { IMPORT_ITEM_KINDS, validateUploads, type ImportItemKind } from "../setup/csv";
@@ -114,8 +115,14 @@ const remove: JobHandler = async ({ job, emit }) => {
   const backups = getDb()
     .query("SELECT id FROM backups WHERE instance_id = ? AND deleted_at IS NULL")
     .all(instanceId) as { id: string }[];
-  for (const b of backups) deleteBackupFile(b.id);
+  for (const b of backups) await deleteBackupFile(b.id);
   getDb().query("DELETE FROM schedules WHERE instance_id = ?").run(instanceId);
+  // Remove stored files too, so deleting a tournament does not leave its CSVs
+  // behind in the object store.
+  const uploads = getDb()
+    .query("SELECT * FROM uploads WHERE instance_id = ?")
+    .all(instanceId) as Parameters<typeof deleteUploadObject>[0][];
+  for (const upload of uploads) await deleteUploadObject(upload);
   getDb().query("DELETE FROM uploads WHERE instance_id = ?").run(instanceId);
   updateInstance(instanceId, { status: "deleted", deleted_at: now(), pid: null });
   // Give the port back to the pool so a future tournament can use it.
@@ -196,7 +203,7 @@ const backup: JobHandler = async ({ job, payload, emit, heartbeat }) => {
     heartbeat();
     emit(m, o);
   }, label);
-  const pruned = pruneBackups(instanceId, config.backupRetention);
+  const pruned = await pruneBackups(instanceId, config.backupRetention);
   if (pruned.length > 0) emit(`Pruned ${pruned.length} old backup(s) beyond the retention limit`, { step: "prune" });
   return { backupId: result.id, sha256: result.sha256, sizeBytes: result.size_bytes, pruned };
 };

@@ -1,8 +1,6 @@
 import { z } from "zod";
 import type { Hono } from "hono";
-import path from "node:path";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { config } from "../config";
+import { createHash } from "node:crypto";
 import { getDb, json, now, parseJson } from "../db";
 import { AppError, badRequest, conflict, forbidden, notFound } from "../lib/errors";
 import { readTournamentConfig } from "../tabbycat/config";
@@ -14,6 +12,7 @@ import { clientIp, type AppEnv } from "../http/app";
 import { getInstance, type InstanceRow } from "../instances/service";
 import { enqueueJob, getJob, toJobDto } from "../jobs/queue";
 import { IMPORT_ITEM_KINDS, detectKind, detectKindFromHeader, parseCsv } from "./csv";
+import { createUpload, deleteUploadObject, getUpload } from "../storage/uploads";
 import type { ValidationReport } from "../../shared/types";
 
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
@@ -294,18 +293,15 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
       );
     }
 
-    const uploadId = newId("upl");
-    const dir = path.join(config.uploadsDir, instance.id);
-    mkdirSync(dir, { recursive: true });
-    const target = path.join(dir, `${uploadId}-${kind}.csv`);
-    writeFileSync(target, Buffer.from(bytes));
-
-    getDb()
-      .query(
-        `INSERT INTO uploads (id, user_id, instance_id, filename, path, kind, size_bytes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(uploadId, user.id, instance.id, `${kind}.csv`, target, kind, file.size, now());
+    const upload = await createUpload({
+      userId: user.id,
+      instanceId: instance.id,
+      kind,
+      filename: `${kind}.csv`,
+      contentType: "text/csv; charset=utf-8",
+      bytes: new Uint8Array(bytes),
+      sha256: createHash("sha256").update(new Uint8Array(bytes)).digest("hex"),
+    });
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
@@ -314,18 +310,16 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
       targetId: instance.id,
       meta: { kind, size: file.size },
     });
-    return c.json({ upload: { id: uploadId, filename: `${kind}.csv`, kind, sizeBytes: file.size } }, 201);
+    return c.json({ upload: { id: upload.id, filename: upload.filename, kind, sizeBytes: upload.size_bytes } }, 201);
   });
 
-  app.delete("/api/uploads/:id", (c) => {
+  app.delete("/api/uploads/:id", async (c) => {
     const user = currentUser(c);
     const id = c.req.param("id");
-    const row = getDb().query("SELECT * FROM uploads WHERE id = ?").get(id) as
-      | { id: string; user_id: string; path: string }
-      | undefined;
+    const row = getUpload(id);
     if (!row) throw notFound("Upload not found");
     if (row.user_id !== user.id && user.role !== "admin") throw forbidden();
-    if (existsSync(row.path)) rmSync(row.path, { force: true });
+    await deleteUploadObject(row);
     getDb().query("DELETE FROM uploads WHERE id = ?").run(id);
     return c.json({ ok: true });
   });

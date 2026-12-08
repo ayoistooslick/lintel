@@ -1,0 +1,52 @@
+# Lintel backend image.
+#
+# The app is a Bun HTTP server, but hosting a tournament needs more than Bun:
+# Tabbycat's prepare step runs git, npm and Python, and backups use the
+# PostgreSQL client tools. The image installs those once so a Render deploy has
+# them at runtime.
+FROM oven/bun:1.2-debian
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    LINTEL_DATA_DIR=/var/lib/lintel \
+    PORT=3000
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      git \
+      tar \
+      python3 \
+      python3-venv \
+      python3-dev \
+      build-essential \
+      postgresql-client \
+      nodejs \
+      npm \
+ && rm -rf /var/lib/apt/lists/*
+
+# uv manages the Python 3.11 environment each Tabbycat version runs in.
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
+ && mv /root/.local/bin/uv /usr/local/bin/uv \
+ && uv --version
+
+WORKDIR /app
+
+# Dependencies first, so a source change does not reinstall them.
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+
+COPY . .
+RUN bun run build
+
+RUN mkdir -p /var/lib/lintel
+
+EXPOSE 3000
+
+# Liveness only: this answers as long as the process serves HTTP. Readiness
+# (metadata database + object storage) is /api/health/ready.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD curl -fsS "http://127.0.0.1:${PORT}/api/health" || exit 1
+
+CMD ["bun", "src/server/index.ts"]

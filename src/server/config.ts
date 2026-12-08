@@ -130,6 +130,18 @@ export const config = {
   pythonVersion: process.env.LINTEL_PYTHON_VERSION ?? "3.11",
   nodeMaxWorkers: intEnv("LINTEL_TABBYCAT_WORKERS", 2),
   logLineLimit: intEnv("LINTEL_LOG_LINE_LIMIT", 2000),
+  /**
+   * Where contributions are actually sent, if the developer has a verified
+   * payment link. Lintel never invents one: without this the support page
+   * states clearly that contributions cannot be accepted yet.
+   */
+  supportUrl: (process.env.LINTEL_SUPPORT_URL ?? "").trim(),
+  /**
+   * Storage driver: "local" (default, LINTEL_DATA_DIR) or "s3" (any
+   * S3-compatible bucket, including Neon Object Storage). The store itself is
+   * built in src/server/storage so credentials never reach config logging.
+   */
+  storageDriver: (process.env.LINTEL_STORAGE_DRIVER ?? "").trim().toLowerCase(),
   isTest: process.env.NODE_ENV === "test" || process.env.LINTEL_TEST === "1",
   /**
    * PostgreSQL is now optional for the app process itself. When the operator
@@ -184,6 +196,20 @@ if (config.maxInstances < 1) {
 }
 if (config.backupRetention < 1) {
   throw new Error("LINTEL_BACKUP_RETENTION must be at least 1.");
+}
+if (config.storageDriver && !["local", "s3"].includes(config.storageDriver)) {
+  throw new Error(`LINTEL_STORAGE_DRIVER must be "local" or "s3", got ${JSON.stringify(config.storageDriver)}.`);
+}
+if (config.supportUrl) {
+  let url: URL | null = null;
+  try {
+    url = new URL(config.supportUrl);
+  } catch {
+    url = null;
+  }
+  if (!url || !["http:", "https:"].includes(url.protocol)) {
+    throw new Error("LINTEL_SUPPORT_URL must be an http(s) link, for example a payment page URL.");
+  }
 }
 
 for (const dir of [

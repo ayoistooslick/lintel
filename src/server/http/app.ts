@@ -3,6 +3,7 @@ import { config } from "../config";
 import { AppError } from "../lib/errors";
 import { createLogger } from "../lib/logger";
 import { rateLimit } from "../lib/ratelimit";
+import { isTrustedProxy } from "../lib/net";
 import {
   SESSION_COOKIE,
   getUserByToken,
@@ -58,7 +59,7 @@ export function clientIp(c: Context<AppEnv>, fallback = "unknown"): string {
   const headers = c.req.header();
   const peer = c.env?.peerAddress ?? "";
   if (peer === "") return firstForwardedFor(headers) ?? fallback;
-  if (config.trustedProxies.includes(peer)) return firstForwardedFor(headers) ?? peer;
+  if (isTrustedProxy(peer, config.trustedProxies)) return firstForwardedFor(headers) ?? peer;
   return peer;
 }
 

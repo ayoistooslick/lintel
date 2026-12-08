@@ -23,8 +23,17 @@ export const pgHost = process.env.LINTEL_PG_HOST ?? "127.0.0.1";
 export const pgPort = process.env.LINTEL_PG_PORT ?? "5432";
 export const pgUser = process.env.LINTEL_PG_USER ?? "lintel";
 
-/** Deterministic password for the shared application role, derived from the master key. */
+/**
+ * Password for the application role.
+ *
+ * On a cluster Lintel owns, it is derived from the master key so the role can
+ * be re-provisioned after a restart. A managed cluster (Neon, Supabase, any
+ * hosted PostgreSQL) already has a role with its own password, so
+ * LINTEL_PG_PASSWORD takes precedence there and nothing is derived.
+ */
 export function pgPassword(): string {
+  const explicit = process.env.LINTEL_PG_PASSWORD;
+  if (explicit) return explicit;
   return createHash("sha256").update(`${config.secretKey}|postgres|v1`).digest("base64url");
 }
 
@@ -158,16 +167,29 @@ function postgresVersions(): string[] {
  * version needs them; this is a local single-tenant panel, not a shared host.
  */
 export async function ensurePostgresReady(): Promise<void> {
+  const adminConfigured = Boolean(process.env.LINTEL_PG_ADMIN_USER);
   if (!(await postgresAcceptingConnections())) {
-    await startLocalCluster();
+    // Only start a cluster on this machine when the operator has not pointed
+    // Lintel at a database somewhere else. A managed cluster is never local,
+    // and trying to initdb inside a container would waste the boot.
+    if (!adminConfigured && !process.env.LINTEL_PG_HOST) {
+      await startLocalCluster();
+    }
   }
 
   if (!(await postgresAcceptingConnections())) {
     // If we have an explicit admin connection, we can still attempt role
     // management against it even if the local cluster is not reachable.
-    if (!process.env.LINTEL_PG_ADMIN_USER) {
+    if (!adminConfigured) {
       return;
     }
+  }
+
+  // A managed cluster already has its roles; creating a SUPERUSER is both
+  // unnecessary and impossible there. Set LINTEL_PG_CREATE_ROLE=false when
+  // LINTEL_PG_USER is an existing role with permission to create databases.
+  if (process.env.LINTEL_PG_CREATE_ROLE === "false") {
+    return;
   }
 
   await adminPsql(

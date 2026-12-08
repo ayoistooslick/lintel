@@ -28,6 +28,7 @@ import {
 import { runCommandOrThrow } from "../tabbycat/exec";
 import type { Emit } from "../tabbycat/prepare";
 import type { BackupVerification } from "../../shared/types";
+import { deleteBackupObject, materializeBackup, publishBackupArchive } from "../storage/backups";
 
 export interface BackupRow {
   id: string;
@@ -45,6 +46,8 @@ export interface BackupRow {
   tabbycat_version: string | null;
   created_at: number;
   deleted_at: number | null;
+  storage_key: string | null;
+  storage_driver: string | null;
 }
 
 export function backupDir(instanceId: string): string {
@@ -185,13 +188,25 @@ export async function createBackup(
 
     const size = statSync(finalPath).size;
     const sha = sha256File(finalPath);
+    emit("Publishing the backup archive to storage", { step: "backup" });
+    const published = await publishBackupArchive({ instanceId, backupId: backup.id, filePath: finalPath });
+    if (published.sha256 !== sha) {
+      throw new Error("The archive checksum changed while it was uploaded; refusing to record it as verified");
+    }
+    // With a remote store the local archive is only a build artefact: keeping it
+    // would fill a host that loses its disk on restart anyway.
+    const remote = published.driver !== "local";
+    if (remote) rmSync(finalPath, { force: true });
     getDb()
       .query(
-        `UPDATE backups SET status='available', path=?, size_bytes=?, sha256=?, verified=1,
-          verification_report=? WHERE id=?`,
+        `UPDATE backups SET status='available', path=?, storage_key=?, storage_driver=?, size_bytes=?,
+          sha256=?, verified=1, verification_report=? WHERE id=?`,
       )
-      .run(finalPath, size, sha, json(verification), backup.id);
-    emit(`Backup verified (${(size / (1024 * 1024)).toFixed(2)} MB, sha256 ${sha.slice(0, 12)}…)`, { step: "verify" });
+      .run(remote ? null : finalPath, published.key, published.driver, size, published.sha256, json(verification), backup.id);
+    emit(
+      `Backup verified and stored (${(size / (1024 * 1024)).toFixed(2)} MB, sha256 ${sha.slice(0, 12)}…) in ${published.driver}`,
+      { step: "verify" },
+    );
     return getBackup(backup.id)!;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -219,7 +234,7 @@ export async function restoreBackup(
 ): Promise<RestoreResult> {
   const backup = getBackup(backupId);
   if (!backup) throw notFound("Backup not found");
-  if (backup.status !== "available" || !backup.path || !existsSync(backup.path)) {
+  if (backup.status !== "available" || (!backup.storage_key && (!backup.path || !existsSync(backup.path)))) {
     throw new Error("Backup archive is not available");
   }
   const instance = getInstance(backup.instance_id);
@@ -230,9 +245,11 @@ export async function restoreBackup(
   const paths = instancePaths(instance);
   const dbName = instanceDbName(instance);
 
-  emit("Verifying the backup archive", { step: "verify" });
-  const sha = sha256File(backup.path);
+  emit("Fetching the backup archive", { step: "verify" });
+  const archive = await materializeBackup(backup);
+  const sha = sha256File(archive.path);
   if (backup.sha256 && sha !== backup.sha256) {
+    if (archive.temporary) rmSync(archive.path, { force: true });
     throw new Error("Backup archive checksum mismatch; the file may be corrupted");
   }
 
@@ -258,7 +275,7 @@ export async function restoreBackup(
     }
 
     emit("Extracting the backup archive", { step: "restore" });
-    await runCommandOrThrow("tar", ["-xzf", backup.path, "-C", staging], { timeoutMs: 300_000 });
+    await runCommandOrThrow("tar", ["-xzf", archive.path, "-C", staging], { timeoutMs: 300_000 });
 
     const snapshotPath = path.join(staging, "tabbycat.dump");
     if (!existsSync(snapshotPath)) throw new Error("Archive does not contain a database snapshot");
@@ -295,6 +312,7 @@ export async function restoreBackup(
 
     rmSync(staging, { recursive: true, force: true });
     rmSync(safetyDb, { force: true });
+    if (archive.temporary) rmSync(archive.path, { force: true });
     emit("Restore complete and instance is healthy", { step: "restore" });
     const restoredTables = await tableCounts(dbName).catch(() => check.tables);
     return { backupId, restoredTables, mediaFiles: backupVerificationMediaFiles(backup) };
@@ -330,6 +348,7 @@ export async function restoreBackup(
       emit(`Rollback failed: ${rollbackMessage}`, { level: "error", step: "rollback" });
     }
     rmSync(staging, { recursive: true, force: true });
+    if (archive.temporary) rmSync(archive.path, { force: true });
     throw err;
   }
 }
@@ -343,20 +362,21 @@ function backupVerificationMediaFiles(backup: BackupRow): number {
   }
 }
 
-export function deleteBackupFile(backupId: string): void {
+export async function deleteBackupFile(backupId: string): Promise<void> {
   const backup = getBackup(backupId);
   if (!backup) return;
+  await deleteBackupObject(backup);
   if (backup.path && existsSync(backup.path)) rmSync(backup.path, { force: true });
   getDb().query("UPDATE backups SET status='deleted', deleted_at=? WHERE id=?").run(now(), backupId);
 }
 
 /** Delete oldest backups beyond the retention limit. Returns removed ids. */
-export function pruneBackups(instanceId: string, keep: number): string[] {
+export async function pruneBackups(instanceId: string, keep: number): Promise<string[]> {
   const rows = listBackups(instanceId).filter((b) => b.status === "available");
   if (rows.length <= keep) return [];
   const removed: string[] = [];
   for (const backup of rows.slice(keep)) {
-    deleteBackupFile(backup.id);
+    await deleteBackupFile(backup.id);
     removed.push(backup.id);
   }
   return removed;
@@ -372,6 +392,7 @@ export function toBackupDto(row: BackupRow) {
     sizeBytes: row.size_bytes,
     sha256: row.sha256,
     verified: row.verified === 1,
+    storage: row.storage_key ? { driver: row.storage_driver ?? "unknown" } : null,
     verificationReport: row.verification_report ? (JSON.parse(row.verification_report) as BackupVerification) : null,
     tabbycatVersion: row.tabbycat_version,
     createdAt: row.created_at,

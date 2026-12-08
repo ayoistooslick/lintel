@@ -25,7 +25,9 @@ const inFlight = new Set<string>();
 
 export function startWorker(): void {
   if (pollTimer) return;
-  runRecovery();
+  // Nothing of ours is running yet: every "running" job belongs to a previous
+  // process and is recovered immediately.
+  runRecovery(0);
   pollTimer = setInterval(() => {
     void tick();
   }, config.jobPollIntervalMs);
@@ -45,9 +47,9 @@ export function startWorker(): void {
   log.info("job worker started", { workerId, concurrency: config.jobConcurrency });
 }
 
-function runRecovery(): void {
+function runRecovery(staleMs?: number): void {
   try {
-    const recovered = recoverInterruptedJobs({ excludeIds: new Set(inFlight) });
+    const recovered = recoverInterruptedJobs({ excludeIds: new Set(inFlight), staleMs });
     if (recovered.requeued || recovered.failed) {
       log.info("recovered interrupted jobs", recovered);
     }
@@ -63,6 +65,42 @@ export function stopWorker(): void {
   pollTimer = null;
   schedulerTimer = null;
   recoveryTimer = null;
+}
+
+/**
+ * Stop taking new work and give running jobs a moment to finish.
+ *
+ * Render sends SIGTERM before it stops a service. Jobs are resumable records,
+ * not in-memory work items, so anything still running when the time is up is
+ * put back in the queue with its attempt count untouched — the next boot picks
+ * it up. Work that was already done inside the job may run again (a deploy is
+ * idempotent; an import is guarded by the setup request state), which is why
+ * the queue also refuses to run two jobs for one tournament at once.
+ */
+export async function stopWorkerAndDrain(timeoutMs = 8000): Promise<{ waited: number; requeued: number }> {
+  stopWorker();
+  const start = Date.now();
+  while (inFlight.size > 0 && Date.now() - start < timeoutMs) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const requeued = requeueInFlightJobs();
+  log.info("job worker stopped", { waitedMs: Date.now() - start, requeued });
+  return { waited: Date.now() - start, requeued };
+}
+
+/** Put this process's unfinished jobs back for the next process. */
+export function requeueInFlightJobs(): number {
+  let requeued = 0;
+  for (const id of inFlight) {
+    const res = getDb()
+      .query(
+        "UPDATE jobs SET status = 'queued', run_at = ?, locked_by = NULL, updated_at = ?, error = ? WHERE id = ? AND status = 'running'",
+      )
+      .run(now(), now(), "Interrupted by a server restart; queued again", id);
+    requeued += res.changes;
+    inFlight.delete(id);
+  }
+  return requeued;
 }
 
 async function tick(): Promise<void> {

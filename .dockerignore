@@ -1,0 +1,15 @@
+node_modules
+.git
+.github
+.lintel-data
+dist
+coverage
+*.log
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+artifacts
+test-results
+.env
+.env.local
+.env.*.local

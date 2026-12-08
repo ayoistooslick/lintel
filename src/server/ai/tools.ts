@@ -1,5 +1,5 @@
 import path from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { config } from "../config";
 import { getDb, json, now } from "../db";
 import { createLogger } from "../lib/logger";
@@ -19,6 +19,7 @@ import { isPostgresAvailableForHosting } from "../tabbycat/postgres";
 import { createBackup, listBackups } from "../maintenance/backups";
 import { runInstanceDiagnostics } from "../diagnostics/health";
 import { readUploadForImport } from "./attachments";
+import { createUpload } from "../storage/uploads";
 
 const log = createLogger("ai-tools");
 
@@ -418,18 +419,16 @@ async function importCsv(userId: string, args: Record<string, unknown>): Promise
 
   const uploadIds: string[] = [];
   for (const file of files) {
-    const uploadId = newId("upl");
-    const dir = path.join(config.uploadsDir, instance.id);
-    mkdirSync(dir, { recursive: true });
-    const target = path.join(dir, `${uploadId}-${file.kind}.csv`);
-    writeFileSync(target, file.csv, "utf8");
-    getDb()
-      .query(
-        `INSERT INTO uploads (id, user_id, instance_id, filename, path, kind, size_bytes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(uploadId, userId, instance.id, `${file.kind}.csv`, target, file.kind, file.csv.length, now());
-    uploadIds.push(uploadId);
+    const upload = await createUpload({
+      userId,
+      instanceId: instance.id,
+      kind: file.kind,
+      filename: `${file.kind}.csv`,
+      contentType: "text/csv; charset=utf-8",
+      bytes: new TextEncoder().encode(file.csv),
+      sha256: createHash("sha256").update(file.csv).digest("hex"),
+    });
+    uploadIds.push(upload.id);
   }
 
   return applyImportRequest(userId, instance, uploadIds, report);
@@ -458,7 +457,7 @@ async function importUploadedFiles(userId: string, args: Record<string, unknown>
     if (explicitKind && !(IMPORT_ITEM_KINDS as string[]).includes(explicitKind)) {
       throw new ToolError(`"${explicitKind}" is not a supported kind. Supported: ${IMPORT_ITEM_KINDS.join(", ")}`);
     }
-    const stored = readUploadForImport({
+    const stored = await readUploadForImport({
       userId,
       instanceId: instance.id,
       uploadId,

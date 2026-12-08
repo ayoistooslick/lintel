@@ -52,7 +52,12 @@ export async function handleTournamentRequest(req: Request, url: URL): Promise<R
   }
 
   const keepPrefix = rest === "/static" || rest.startsWith("/static/");
-  const upstreamPath = keepPrefix ? rest : stripPrefix(rest, `/t/${slug}`);
+  let upstreamPath = keepPrefix ? rest : stripPrefix(rest, `/t/${slug}`);
+  // Tabbycat mounts the tournament at /<slug>/ and redirects / there. Django
+  // builds that redirect with FORCE_SCRIPT_NAME, so forwarding the bare root
+  // would send the browser to /t/<slug>/<slug>/. Forward the tournament's own
+  // URL for the root request instead.
+  if (upstreamPath === "/" && !keepPrefix) upstreamPath = `/${slug}/`;
   return proxyToInstance(req, instance, upstreamPath);
 }
 

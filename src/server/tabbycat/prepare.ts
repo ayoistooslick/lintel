@@ -144,7 +144,7 @@ export async function ensureVersionReady(version: string, emit: Emit): Promise<v
     const nodeModules = path.join(checkout, "node_modules");
     if (!existsSync(path.join(nodeModules, ".package-lock.json"))) {
       emit("Installing front-end dependencies (npm)", { step: "frontend" });
-      await runCommandOrThrow("npm", ["ci", "--no-audit", "--no-fund"], {
+      await runCommandOrThrow("npm", ["ci", "--no-audit", "--no-fund", "--include=dev"], {
         cwd: checkout,
         timeoutMs: 900_000,
         env: GIT_ENV,
@@ -152,7 +152,7 @@ export async function ensureVersionReady(version: string, emit: Emit): Promise<v
       });
     } else {
       emit("Resuming front-end dependency install (npm install)", { step: "frontend" });
-      await runCommandOrThrow("npm", ["install", "--no-audit", "--no-fund"], {
+      await runCommandOrThrow("npm", ["install", "--no-audit", "--no-fund", "--include=dev"], {
         cwd: checkout,
         timeoutMs: 900_000,
         env: GIT_ENV,

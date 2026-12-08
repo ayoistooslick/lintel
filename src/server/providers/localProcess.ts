@@ -183,7 +183,8 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
       instance,
       [
         "importtournament",
-        paths.importDir,
+        // Options before the positional path: Tabbycat's parser rejects
+        // positional arguments that follow option flags.
         "--importer",
         "anorak",
         "--slug",
@@ -195,6 +196,7 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
         "--auto-rounds",
         String(instance.rounds),
         "--force",
+        paths.importDir,
       ],
       emit,
       "tournament",

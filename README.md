@@ -355,7 +355,8 @@ conversation.
 - Lintel's own metadata is a single local SQLite file and does not require an
   external database. It is durable because it lives on the host's persistent
   disk; on the intended Render deployment that disk is required (see
-  [docs/deployment.md](docs/deployment.md)).- Uploads and backups are stored through one storage layer; object keys are
+  [docs/deployment.md](docs/deployment.md)).
+- Uploads and backups are stored through one storage layer; object keys are
   built from server-side ids so an uploaded filename cannot escape its prefix,
   and every download is authorized before any bytes — or a signed URL — are
   handed to the browser.

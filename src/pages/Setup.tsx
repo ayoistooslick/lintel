@@ -50,7 +50,8 @@ export function SetupPage() {
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight text-mist">Setup</h1>
           <p className="mt-1 text-sm text-haze">
-            Change how your tournament behaves and bring in your teams, speakers and motions — without opening Tabbycat.
+            Change how your tournament works, or add teams, speakers and motions from a CSV file. You can also do all
+            of this inside Tabbycat.
           </p>
         </div>
         {list.length > 0 && (
@@ -79,13 +80,13 @@ export function SetupPage() {
       {!instances.loading && list.length === 0 && (
         <EmptyState
           title="No tournament is ready for setup yet"
-          body="Host a tournament first. Once its deployment finishes you can change its settings and import data from here."
+          body="Create a tournament first. When it finishes starting, you can change its settings and add data from here."
           action={
             <Link
               to="/hosting"
               className="inline-flex items-center rounded-md border border-primary bg-primary px-3.5 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover"
             >
-              Go to hosting
+              Go to your tournaments
             </Link>
           }
         />
@@ -96,8 +97,8 @@ export function SetupPage() {
           <div className="flex gap-1 rounded-lg border border-line bg-ink-900/60 p-1">
             {(
               [
-                { id: "settings", label: "Tournament settings", icon: Settings2 },
-                { id: "import", label: "Import data from CSV", icon: FileUp },
+                { id: "settings", label: "Settings", icon: Settings2 },
+                { id: "import", label: "Add data from a file", icon: FileUp },
               ] as const
             ).map((item) => (
               <button
@@ -321,18 +322,20 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
 
   return (
     <div className="space-y-4">
-      <Card title="Import tournament data (CSV)">
+      <Card title="Add data from a CSV file">
         <div className="space-y-4">
           <ErrorBanner message={error} />
-          {notice && <div className="rounded-md border border-moss-600/40 bg-moss-600/10 px-3 py-2 text-sm text-moss-500">{notice}</div>}
+          {notice && <div className="break-words rounded-md border border-moss-600/40 bg-moss-600/10 px-3 py-2 text-sm text-moss-500">{notice}</div>}
 
           <p className="text-sm leading-relaxed text-haze">
-            Upload Tabbycat CSV files, one per kind of data. Name each file after what it holds — for example{" "}
-            <span className="mono text-xs">institutions.csv</span>,{" "}
-            <span className="mono text-xs">teams.csv</span>,{" "}
-            <span className="mono text-xs">speakers.csv</span>,{" "}
-            <span className="mono text-xs">venues.csv</span>. Lintel checks every file first, and Tabbycat only starts
-            importing once the check passes, so a typo cannot leave your tournament half-loaded.
+            Add your tournament's information one file at a time. A file needs a first row of column headings; Lintel
+            recognises institutions, teams, speakers, adjudicators, venues, rounds and motions from those headings, and
+            you can also name the file after its data (for example <span className="mono text-xs">teams.csv</span>).
+          </p>
+          <p className="text-xs leading-relaxed text-haze">
+            Nothing is written until you have checked the file and pressed import. If a row is wrong, Lintel shows the
+            row number and nothing at all is imported. You do not have to use files: Tabbycat lets you add people by
+            hand too, and an empty tournament is normal until you do.
           </p>
 
           <label
@@ -340,7 +343,7 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
               busy ? "text-haze" : "text-haze"
             }`}
           >
-            <Upload className="h-4 w-4" />
+            <Upload className="h-4 w-4 shrink-0" />
             {busy ? "Uploading…" : "Choose CSV files"}
             <input
               type="file"
@@ -360,9 +363,12 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
               {uploads.map((upload) => (
                 <div
                   key={upload.id}
-                  className="flex items-center justify-between gap-2 rounded-md border border-line bg-ink-900/50 px-3 py-1.5 text-sm"
+                  className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-line bg-ink-900/50 px-3 py-1.5 text-sm"
                 >
-                  <span className="mono truncate text-xs">{upload.filename}</span>
+                  <span className="min-w-0 truncate text-xs">
+                    <span className="mono">{upload.filename}</span>
+                    <span className="text-haze"> · {upload.kind.replace(/_/g, " ")}</span>
+                  </span>
                   <button
                     type="button"
                     className="shrink-0 text-xs text-rose-500 hover:text-rose-400"
@@ -378,14 +384,14 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
 
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => void validate()} disabled={uploads.length === 0 || phase !== "idle"}>
-              {phase === "validating" ? "Checking…" : "Check the files"}
+              {phase === "validating" ? "Checking…" : "Check the file"}
             </Button>
             <Button
               variant="primary"
               onClick={() => void apply()}
               disabled={phase !== "validated" || !report?.ok}
             >
-              {phase === "applying" ? "Importing…" : "Import into the tournament"}
+              {phase === "applying" ? "Importing…" : "Add to the tournament"}
             </Button>
           </div>
 

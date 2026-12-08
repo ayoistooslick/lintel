@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { AppShell } from "../../src/components/AppShell";
 import { AuthProvider } from "../../src/lib/auth";
@@ -56,7 +56,7 @@ describe("primary navigation", () => {
     restoreFetch = undefined;
   });
 
-  it("contains exactly the five required pages", async () => {
+  it("contains the six required pages", async () => {
     render(
       <MemoryRouter initialEntries={["/"]}>
         <AuthProvider>
@@ -65,16 +65,38 @@ describe("primary navigation", () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByText("Home")).toBeInTheDocument());
-    const labels = ["Home", "Hosting", "Setup", "Maintenance", "Deposit"];
+    const labels = ["Home", "Assistant", "Tournaments", "Setup", "Maintenance", "Deposit"];
     for (const label of labels) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     }
-    // The desktop nav renders exactly five primary links.
-    const links = screen.getAllByRole("link").filter((a) => {
-      const href = a.getAttribute("href") ?? "";
-      return ["/", "/hosting", "/setup", "/maintenance", "/deposit"].includes(href);
-    });
-    expect(new Set(links.map((a) => a.getAttribute("href"))).size).toBe(5);
+    const hrefs = ["/", "/assistant", "/hosting", "/setup", "/maintenance", "/deposit"];
+    const links = screen.getAllByRole("link").filter((a) => hrefs.includes(a.getAttribute("href") ?? ""));
+    expect(new Set(links.map((a) => a.getAttribute("href"))).size).toBe(6);
+  });
+
+  it("keeps the account menu and the mobile navigation independent", async () => {
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AuthProvider>
+          <AppShell />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText("Home")).toBeInTheDocument());
+
+    // Open the account menu: it must not open the mobile navigation.
+    fireEvent.click(screen.getByLabelText("Account menu"));
+    expect(screen.getByText("Your account")).toBeInTheDocument();
+    expect(document.querySelector("#mobile-nav")).toBeNull();
+
+    // Opening navigation closes the account menu instead of toggling the same state.
+    fireEvent.click(screen.getByLabelText("Open navigation"));
+    expect(document.querySelector("#mobile-nav")).not.toBeNull();
+    expect(screen.queryByText("Your account")).toBeNull();
+
+    // Escape closes the mobile navigation too.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.querySelector("#mobile-nav")).toBeNull();
   });
 });
 

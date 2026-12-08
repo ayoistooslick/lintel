@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { AlertTriangle, ArrowRight, Boxes, Hammer, LifeBuoy } from "lucide-react";
+import { AlertTriangle, ArrowRight, Boxes, CheckCircle2, Hammer, LifeBuoy, Loader2, Sparkles } from "lucide-react";
 import { useApi, type InstanceDto, type JobDto } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Badge, Card, Spinner, StatusPill, timeAgo } from "../components/ui";
@@ -16,148 +16,143 @@ export function HomePage() {
   const instances = useApi<{ instances: InstanceDto[] }>("/api/instances", { pollMs: 5000 });
   const activity = useApi<ActivityPayload>("/api/activity", { pollMs: 5000 });
   const hosting = useApi<{ hostingAvailable: boolean; note?: string }>("/api/hosting/status");
-  const hostingUnavailable = hosting.data?.note ?? "PostgreSQL is not reachable. Start a PostgreSQL cluster Lintel can talk to, or set the hosting connection variables so Lintel can provision role and instance databases.";
 
   const list = instances.data?.instances ?? [];
-  const active = list.filter((i) => i.status === "running");
-  const instanceName = (id: string | null) => list.find((i) => i.id === id)?.name ?? (id ? "deleted instance" : "platform");
-
-  if (!user) {
-    return (
-      <div className="space-y-6">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">
-            Welcome back, friend
-          </h1>
-          <p className="mt-1 text-sm text-haze">
-            If you are not signed in yet, no worries. The sign-in page is just ahead.
-          </p>
-        </div>
-
-        <Card className="border-2 border-signal/20">
-          <div className="text-left">
-            <h2 className="text-lg font-semibold text-mist">Tabbycat happens. Lintel handles the messy bits.</h2>
-            <p className="mt-4 text-sm leading-relaxed text-haze">
-              Free tournament hosting for Tabbycat. Spin up a real Tabbycat server in a click, toss in your teams and motions from a
-              CSV, keep an eye on how things are going, back stuff up safely, and update Tabbycat without having a heart attack. One
-              account, one place for everything.
-            </p>
-            <div className="mt-6 flex flex-wrap gap-3">
-              <Link
-                to="/auth?returnTo=/hosting"
-                className="inline-flex items-center gap-2 rounded-md border border-primary bg-primary px-4 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover"
-              >
-                Get a tournament going
-                <ArrowRight className="h-4 w-4" />
-              </Link>
-              <Link
-                to="/setup"
-                className="inline-flex items-center gap-2 rounded-md border border-line-strong bg-ink-850 px-4 py-2 text-sm text-haze hover:bg-ink-800 hover:text-mist"
-              >
-                See what setup looks like first
-              </Link>
-            </div>
-
-            <div className="mt-8 grid gap-3 text-sm text-haze">
-              <div className="flex items-start gap-3">
-                <span className="mt-2 h-1 w-4 shrink-0 bg-signal" />
-                Real Tabbycat servers, one per tournament, locked to their own process and database.
-              </div>
-              <div className="flex items-start gap-3">
-                <span className="mt-2 h-1 w-4 shrink-0 bg-signal" />
-                Upload a CSV, get it checked first, then let Tabbycat import it for real.
-              </div>
-              <div className="flex items-start gap-3">
-                <span className="mt-2 h-1 w-4 shrink-0 bg-signal" />
-                Backups that are actually test-restored, and updates that roll back if something breaks.
-              </div>
-            </div>
-          </div>
-        </Card>
-
-        <div className="grid gap-4 lg:grid-cols-3">
-          <Card>
-            <h3 className="text-sm font-semibold text-mist">Poke at a CSV before it touches a tournament</h3>
-            <p className="mt-1 text-xs leading-relaxed text-haze">
-              Upload your Tabbycat CSV and Lintel tells you what is wrong with it before anything gets imported. No surprises in your
-              tournament database.
-            </p>
-          </Card>
-          <Card>
-            <h3 className="text-sm font-semibold text-mist">Back up with a safety net, roll back with a plan B</h3>
-            <p className="mt-1 text-xs leading-relaxed text-haze">
-              Every backup gets checked by restoring it into a scratch database and comparing the row counts. Restores keep a copy of
-              the current stuff, and if the restored tournament does not come back healthy, it puts things back on its own.
-            </p>
-          </Card>
-          <Card>
-            <h3 className="text-sm font-semibold text-mist">Update Tabbycat without losing your mind</h3>
-            <p className="mt-1 text-xs leading-relaxed text-haze">
-              Updates grab a tested backup first, then freshen up the Tabbycat code and static files, and check health before calling
-              it done. If the tournament does not wake up healthy, the whole thing rolls back, code, database and static files.
-            </p>
-          </Card>
-        </div>
-
-        <div className="mt-8 rounded-2xl border border-line text-center text-sm text-haze">
-          <div className="mx-auto h-6 w-6 text-faint" />
-          <div className="mt-3 text-[11px] tracking-widest uppercase text-faint">Built for Tabbycat</div>
-        </div>
-      </div>
-    );
-  }
+  const running = list.filter((i) => i.status === "running");
+  const needsAttention = list.filter(
+    (i) =>
+      i.status === "failed" ||
+      i.status === "error" ||
+      (i.status === "running" && i.healthStatus !== "healthy" && i.healthStatus !== "unknown"),
+  );
+  const processing = list.filter((i) => i.status === "deploying" || i.status === "deleting");
+  const instanceName = (id: string | null) =>
+    list.find((i) => i.id === id)?.name ?? (id ? "a deleted tournament" : "Lintel");
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-mist">
-          Welcome back, {user?.name?.split(" ")[0] ?? "friend"}
-        </h1>
-        <p className="mt-1 text-sm text-haze">
-          {user?.email} · {user?.role === "admin" ? "you are the boss" : "organizer"}
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold tracking-tight text-mist">
+            {user?.name ? `Hello, ${user.name.split(" ")[0]}` : "Your tournaments"}
+          </h1>
+          <p className="mt-1 break-words text-sm text-haze">
+            {user?.email} · {user?.role === "admin" ? "administrator" : "organiser"}
+          </p>
+        </div>
+        <Link
+          to="/hosting"
+          className="inline-flex items-center gap-2 rounded-md border border-primary bg-primary px-3.5 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover"
+        >
+          <Boxes className="h-4 w-4" />
+          Your tournaments
+        </Link>
       </div>
 
-      {!hosting.data?.hostingAvailable && (
+      {hosting.data && !hosting.data.hostingAvailable && (
         <div className="rounded-md border border-amber-500/30 bg-amber-500/5 p-4">
           <div className="flex items-start gap-3">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-            <div>
-              <div className="font-medium text-sm text-mist">Hosting is not available right now</div>
-              <p className="mt-1 text-sm leading-relaxed text-haze">{hostingUnavailable}</p>
-              <p className="mt-2 text-xs text-haze">Lintel itself is running and your account is fine. Only the part that creates and runs Tabbycat tournaments needs PostgreSQL.</p>
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-mist">New tournaments are paused</div>
+              <p className="mt-1 break-words text-sm leading-relaxed text-haze">
+                Lintel cannot reach its database right now, so it cannot create or start tournaments. Your account,
+                your settings and your existing tournament records are safe. Tournament creation works again as soon
+                as the database is reachable.
+              </p>
+              <p className="mt-2 break-words text-xs text-haze">
+                If you run Lintel yourself: start PostgreSQL, or check the database connection settings.
+              </p>
             </div>
           </div>
         </div>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card title="Active tournaments" actions={<Link className="text-xs text-accent hover:text-accent-hover" to="/hosting">Manage hosting</Link>}>
-          {instances.loading && <Spinner label="Loading instances…" />}
-          {!instances.loading && list.length === 0 && (
-            <div className="text-sm text-haze">
-              No tournaments yet. Create your first one to get started.
-            </div>
-          )}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat label="Tournaments" value={list.length} />
+        <Stat label="Running" value={running.length} tone="success" />
+        <Stat label="Need attention" value={needsAttention.length} tone={needsAttention.length > 0 ? "danger" : "neutral"} />
+        <Stat label="Working on it" value={processing.length} tone={processing.length > 0 ? "info" : "neutral"} />
+      </div>
+
+      {needsAttention.length > 0 && (
+        <Card title="Needs attention">
           <div className="space-y-2">
-            {active.slice(0, 5).map((instance) => (
+            {needsAttention.map((instance) => (
               <Link
                 key={instance.id}
                 to={`/hosting/${instance.id}`}
-                className="flex items-center justify-between gap-3 rounded-md border border-line bg-ink-900/60 px-3 py-2.5 hover:border-line-strong"
+                className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/25 bg-rose-500/5 px-3 py-2.5 hover:border-rose-500/50"
               >
-                <div>
-                  <div className="text-sm font-medium text-mist">{instance.name}</div>
-                  <div className="mono text-xs text-haze">/t/{instance.slug}/</div>
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium text-mist">{instance.name}</div>
+                  <div className="break-words text-xs text-haze">
+                    {instance.lastError ?? instance.healthMessage ?? "This tournament is not working as expected."}
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <StatusPill status={instance.healthStatus} label={instance.healthStatus} />
+                <StatusPill status={instance.status === "running" ? instance.healthStatus : instance.status} />
+              </Link>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {list.length === 0 && !instances.loading ? (
+        <Card>
+          <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center">
+            <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-signal/15">
+              <Boxes className="h-5 w-5 text-accent" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h2 className="text-sm font-semibold text-mist">Create your first tournament</h2>
+              <p className="mt-1 text-sm leading-relaxed text-haze">
+                Lintel creates a real Tabbycat tournament for you — its own database, its own address, and a safe way
+                to open it. It starts empty, ready for your teams, speakers and rounds.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                to="/assistant"
+                className="inline-flex items-center gap-1.5 rounded-md border border-primary bg-primary px-3 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover"
+              >
+                <Sparkles className="h-4 w-4" />
+                Ask the assistant
+              </Link>
+              <Link
+                to="/hosting"
+                className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-850 px-3 py-2 text-sm text-mist hover:bg-ink-800"
+              >
+                Do it myself
+              </Link>
+            </div>
+          </div>
+        </Card>
+      ) : null}
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card title="Your tournaments" actions={<Link className="text-xs text-accent hover:text-accent-hover" to="/hosting">See all</Link>}>
+          {instances.loading && <Spinner label="Loading tournaments…" />}
+          <div className="space-y-2">
+            {list.slice(0, 5).map((instance) => (
+              <Link
+                key={instance.id}
+                to={`/hosting/${instance.id}`}
+                className="flex min-w-0 items-center justify-between gap-3 rounded-md border border-line bg-ink-900/60 px-3 py-2.5 hover:border-line-strong"
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium text-mist">{instance.name}</div>
+                  <div className="truncate text-xs text-haze">
+                    /t/{instance.slug}/ · {instance.rounds} rounds
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <StatusPill status={instance.status} />
                   <ArrowRight className="h-3.5 w-3.5 text-haze" />
                 </div>
               </Link>
             ))}
-            {list.length > 0 && active.length === 0 && (
-              <div className="text-sm text-haze">No running instances right now.</div>
+            {!instances.loading && list.length === 0 && (
+              <div className="text-sm text-haze">No tournaments yet.</div>
             )}
           </div>
         </Card>
@@ -166,94 +161,87 @@ export function HomePage() {
           {activity.loading && <Spinner label="Loading activity…" />}
           <div className="space-y-1.5">
             {(activity.data?.jobs ?? []).slice(0, 6).map((job) => (
-              <div key={job.id} className="flex items-center justify-between gap-2 text-sm">
-                <span className="truncate text-mist">
-                  <span className="text-haze">{job.type.replace(/\./g, " · ")}</span>
+              <div key={job.id} className="flex min-w-0 items-center justify-between gap-2 text-sm">
+                <span className="min-w-0 truncate">
+                  <span className="text-mist">{job.type.replace(/[._]/g, " · ")}</span>
                   {job.instanceId ? <span className="text-haze"> · {instanceName(job.instanceId)}</span> : null}
                 </span>
-                <span className="flex items-center gap-2">
+                <span className="flex shrink-0 items-center gap-2">
                   <StatusPill status={job.status} />
                   <span className="text-xs text-faint">{timeAgo(job.createdAt)}</span>
                 </span>
               </div>
             ))}
             {activity.data && activity.data.jobs.length === 0 && (
-              <div className="text-sm text-haze">Nothing happening yet. Deployments, setup jobs and backups show up here.</div>
+              <div className="text-sm text-haze">
+                Nothing yet. Creating a tournament, importing data and backups all appear here with live progress.
+              </div>
             )}
           </div>
         </Card>
 
-        <Card title="Setup requests">
-          {activity.loading && <Spinner label="Loading setup requests…" />}
+        <Card title="Quick actions">
+          <div className="grid gap-2">
+            <QuickAction to="/assistant" icon={Sparkles} title="Ask the assistant" body="Say what you want in your own words." />
+            <QuickAction to="/hosting" icon={Boxes} title="Create a tournament" body="A real Tabbycat tournament, ready to set up." />
+            <QuickAction to="/setup" icon={Hammer} title="Set up a tournament" body="Add people from a file, or change settings." />
+            <QuickAction to="/maintenance" icon={LifeBuoy} title="Check and back up" body="Find out what is wrong, or keep a safe copy." />
+          </div>
+        </Card>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card title="Setup requests" actions={<Link className="text-xs text-accent hover:text-accent-hover" to="/setup">Open setup</Link>}>
           <div className="space-y-1.5">
             {(activity.data?.setupRequests ?? []).slice(0, 5).map((req) => (
-              <Link key={req.id} to={`/setup?instance=${req.instanceId}`} className="flex items-center justify-between gap-2 text-sm hover:bg-ink-800/40 rounded px-1 py-1">
-                <span className="truncate">
-                  <span className="capitalize">{req.kind}</span>
+              <Link
+                key={req.id}
+                to={`/setup?instance=${req.instanceId}`}
+                className="flex min-w-0 items-center justify-between gap-2 rounded px-1 py-1 text-sm hover:bg-ink-800/40"
+              >
+                <span className="min-w-0 truncate">
+                  <span>{req.kind === "configure" ? "Settings change" : "Data import"}</span>
                   <span className="text-haze"> · {instanceName(req.instanceId)}</span>
                 </span>
                 <StatusPill status={req.status} />
               </Link>
             ))}
             {activity.data && activity.data.setupRequests.length === 0 && (
-              <div className="text-sm text-haze">No setup jobs yet. Go to the Setup page to configure tournaments or import data.</div>
+              <div className="text-sm text-haze">No setup jobs yet.</div>
             )}
           </div>
         </Card>
-      </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card title="Maintenance status">
-          <div className="space-y-3">
-            {list.slice(0, 4).map((instance) => (
-              <div key={instance.id} className="flex items-center justify-between gap-3 text-sm">
-                <span className="truncate text-mist">{instance.name}</span>
-                <span className="flex items-center gap-2">
-                  <StatusPill status={instance.healthStatus} label={instance.healthStatus} />
-                  <span className="text-xs text-faint">{instance.healthCheckedAt ? timeAgo(instance.healthCheckedAt) : "never checked"}</span>
-                </span>
-              </div>
-            ))}
-            {list.length === 0 && <div className="text-sm text-haze">Health checks show up once you host a tournament.</div>}
-          </div>
-        </Card>
-
-        <Card title="Upcoming maintenance" actions={<Link className="text-xs text-accent hover:text-accent-hover" to="/maintenance">Open maintenance</Link>}>
+        <Card title="Next automatic checks" actions={<Link className="text-xs text-accent hover:text-accent-hover" to="/maintenance">Open maintenance</Link>}>
           <div className="space-y-1.5">
             {(activity.data?.upcomingMaintenance ?? []).slice(0, 5).map((sched) => (
-              <div key={sched.id} className="flex items-center justify-between gap-2 text-sm">
-                <span>
-                  {sched.kind === "health_check" ? "Health check" : "Scheduled backup"}{" "}
-                  <span className="text-haze">· {instanceName(sched.instanceId)}</span>
+              <div key={sched.id} className="flex min-w-0 items-center justify-between gap-2 text-sm">
+                <span className="min-w-0 truncate">
+                  {sched.kind === "health_check" ? "Health check" : "Backup"}
+                  <span className="text-haze"> · {instanceName(sched.instanceId)}</span>
                 </span>
-                <span className="text-xs text-faint">in {Math.max(1, Math.round((sched.nextRunAt - Date.now()) / 60000))} min</span>
+                <span className="shrink-0 text-xs text-faint">
+                  in {Math.max(1, Math.round((sched.nextRunAt - Date.now()) / 60000))} min
+                </span>
               </div>
             ))}
             {activity.data && activity.data.upcomingMaintenance.length === 0 && (
-              <div className="text-sm text-haze">No maintenance scheduled yet.</div>
+              <div className="text-sm text-haze">Automatic checks are set up per tournament once it is created.</div>
             )}
           </div>
           {(activity.data?.maintenanceTasks ?? []).length > 0 && (
             <div className="mt-4 border-t border-line pt-3">
-              <div className="label-caps mb-2 text-haze">Recent maintenance</div>
+              <div className="label-caps mb-2 text-haze">Recent checks</div>
               <div className="space-y-1.5">
                 {activity.data!.maintenanceTasks.slice(0, 4).map((task) => (
-                  <div key={task.id} className="flex items-center justify-between gap-2 text-sm">
-                    <span className="truncate text-mist">{task.summary || task.kind}</span>
+                  <div key={task.id} className="flex min-w-0 items-center justify-between gap-2 text-sm">
+                    <span className="min-w-0 truncate text-mist">{task.summary || task.kind}</span>
                     <StatusPill status={task.status} />
                   </div>
                 ))}
               </div>
             </div>
           )}
-        </Card>
-
-        <Card title="Quick actions">
-          <div className="grid gap-2">
-            <QuickAction to="/hosting" icon={Boxes} title="Create a tournament" body="Spin up a new hosted Tabbycat instance." />
-            <QuickAction to="/setup" icon={Hammer} title="Do setup tasks" body="Change settings or import CSV data." />
-            <QuickAction to="/maintenance" icon={LifeBuoy} title="Backups and health" body="Make backups, check health, apply updates." />
-          </div>
         </Card>
       </div>
 
@@ -262,13 +250,45 @@ export function HomePage() {
   );
 }
 
+function Stat({
+  label,
+  value,
+  tone = "neutral",
+}: {
+  label: string;
+  value: number;
+  tone?: "neutral" | "success" | "danger" | "info";
+}) {
+  const color =
+    tone === "success"
+      ? "text-moss-500"
+      : tone === "danger"
+        ? "text-rose-500"
+        : tone === "info"
+          ? "text-info"
+          : "text-mist";
+  return (
+    <div className="panel min-w-0 p-4">
+      <div className="label-caps truncate">{label}</div>
+      <div className={`mt-1 flex items-baseline gap-2 text-2xl font-semibold ${color}`}>
+        {value}
+        {tone === "info" && value > 0 ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+        {tone === "success" && value > 0 ? <CheckCircle2 className="h-4 w-4" /> : null}
+      </div>
+    </div>
+  );
+}
+
 function QuickAction({ to, icon: Icon, title, body }: { to: string; icon: typeof Boxes; title: string; body: string }) {
   return (
-    <Link to={to} className="group flex items-start gap-3 rounded-md border border-line bg-ink-900/60 px-3 py-2.5 hover:border-accent/40">
-      <Icon className="mt-0.5 h-4 w-4 text-accent" />
-      <div>
+    <Link
+      to={to}
+      className="group flex min-w-0 items-start gap-3 rounded-md border border-line bg-ink-900/60 px-3 py-2.5 hover:border-accent/40"
+    >
+      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+      <div className="min-w-0">
         <div className="text-sm font-medium group-hover:text-accent-hover">{title}</div>
-        <div className="text-xs text-haze">{body}</div>
+        <div className="break-words text-xs text-haze">{body}</div>
       </div>
     </Link>
   );

@@ -103,9 +103,32 @@ export function AdminPage() {
       )}
 
       {tab === "Instances" && (
-        <Card title={`All instances (${instances.data?.instances.length ?? 0})`}>
+        <Card title={`All tournaments (${instances.data?.instances.length ?? 0})`}>
           {instances.loading && <Spinner />}
-          <div className="overflow-x-auto">
+          <div className="space-y-2 md:hidden">
+            {(instances.data?.instances ?? []).map((i) => (
+              <div key={i.id} className="min-w-0 rounded-md border border-line bg-ink-900/50 p-3 text-sm">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <Link to={`/hosting/${i.id}`} className="min-w-0 truncate font-medium text-accent hover:underline">
+                    {i.name}
+                  </Link>
+                  <StatusPill status={i.status} />
+                </div>
+                <div className="mt-1 break-words text-xs text-haze">
+                  <span className="mono">/t/{i.slug}/</span> · {i.userEmail}
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-haze">
+                  <span>Health: {i.healthStatus}</span>
+                  <span>Tabbycat {i.tabbycatVersion}</span>
+                  <span>Created {timeAgo(i.createdAt)}</span>
+                </div>
+              </div>
+            ))}
+            {instances.data && instances.data.instances.length === 0 && (
+              <p className="text-sm text-haze">No tournaments yet.</p>
+            )}
+          </div>
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-line text-left text-xs text-haze">
@@ -163,7 +186,7 @@ export function AdminPage() {
                 <div key={p.name} className="flex items-center justify-between gap-2 text-sm">
                   <span className="mono text-xs">{p.name}</span>
                   <span className="flex items-center gap-2">
-                    <span className="max-w-[260px] truncate text-xs text-haze">{p.detail}</span>
+                    <span className="min-w-0 break-words text-xs text-haze">{p.detail}</span>
                     <Badge tone={p.ok ? "success" : "danger"}>{p.ok ? "ok" : "missing"}</Badge>
                   </span>
                 </div>
@@ -213,7 +236,21 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: "su
 function AuditTable({ events }: { events: AuditEventDto[] }) {
   if (events.length === 0) return <p className="text-sm text-haze">No audit events.</p>;
   return (
-    <div className="overflow-x-auto">
+    <>
+      <div className="space-y-1.5 md:hidden">
+        {events.map((e) => (
+          <div key={e.id} className="min-w-0 rounded-md border border-line bg-ink-900/50 p-2.5 text-xs">
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <span className="mono break-words text-mist">{e.action}</span>
+              <span className="shrink-0 text-haze">{timeAgo(e.ts)}</span>
+            </div>
+            <div className="mt-1 break-words text-haze">
+              {e.actorEmail || "system"} · {e.targetType} {e.targetId}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="hidden overflow-x-auto md:block">
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-line text-left text-xs text-haze">
@@ -236,7 +273,8 @@ function AuditTable({ events }: { events: AuditEventDto[] }) {
           ))}
         </tbody>
       </table>
-    </div>
+      </div>
+    </>
   );
 }
 
@@ -244,11 +282,50 @@ function UsersPanel({ users, loading, onChanged }: { users: AdminUser[]; loading
   const [error, setError] = useState<string | null>(null);
   const { data: meta } = useMe();
   const me = meta?.user ?? null;
+
+  const update = async (u: AdminUser, patch: { role?: "user" | "admin"; disabled?: boolean }) => {
+    setError(null);
+    try {
+      await api.patch(`/api/admin/users/${u.id}`, patch);
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That change could not be saved.");
+    }
+  };
+
   return (
     <Card title="Users">
       {loading && <Spinner />}
       <ErrorBanner message={error} />
-      <div className="overflow-x-auto">
+      <div className="space-y-2 md:hidden">
+        {users.map((u) => (
+          <div key={u.id} className="min-w-0 rounded-md border border-line bg-ink-900/50 p-3 text-sm">
+            <div className="break-words font-medium text-mist">{u.email}</div>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-haze">
+              <span>{u.name || "No name"}</span>
+              <Badge tone={u.role === "admin" ? "warning" : "neutral"}>{u.role}</Badge>
+              <Badge tone={u.disabled ? "danger" : "success"}>{u.disabled ? "disabled" : "active"}</Badge>
+            </div>
+            {u.id !== me?.id && (
+              <div className="mt-2 flex flex-wrap gap-3 text-xs">
+                <button
+                  className="text-accent hover:text-accent-hover"
+                  onClick={() => void update(u, { role: u.role === "admin" ? "user" : "admin" })}
+                >
+                  {u.role === "admin" ? "Make organiser" : "Make administrator"}
+                </button>
+                <button
+                  className={u.disabled ? "text-moss-500 hover:text-moss-400" : "text-rose-500 hover:text-rose-400"}
+                  onClick={() => void update(u, { disabled: !u.disabled })}
+                >
+                  {u.disabled ? "Enable account" : "Disable account"}
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="hidden overflow-x-auto md:block">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs text-haze">
@@ -276,31 +353,15 @@ function UsersPanel({ users, loading, onChanged }: { users: AdminUser[]; loading
                       <>
                         <button
                           className="text-accent hover:text-accent-hover"
-                          onClick={async () => {
-                            setError(null);
-                            try {
-                              await api.patch(`/api/admin/users/${u.id}`, { role: u.role === "admin" ? "user" : "admin" });
-                              onChanged();
-                            } catch (err) {
-                              setError(err instanceof Error ? err.message : "Update failed");
-                            }
-                          }}
+                          onClick={() => void update(u, { role: u.role === "admin" ? "user" : "admin" })}
                         >
-                          {u.role === "admin" ? "Demote" : "Promote"}
+                          {u.role === "admin" ? "Make organiser" : "Make administrator"}
                         </button>
                         <button
                           className={u.disabled ? "text-moss-500 hover:text-moss-400" : "text-rose-500 hover:text-rose-400"}
-                          onClick={async () => {
-                            setError(null);
-                            try {
-                              await api.patch(`/api/admin/users/${u.id}`, { disabled: !u.disabled });
-                              onChanged();
-                            } catch (err) {
-                              setError(err instanceof Error ? err.message : "Update failed");
-                            }
-                          }}
+                          onClick={() => void update(u, { disabled: !u.disabled })}
                         >
-                          {u.disabled ? "Enable" : "Disable"}
+                          {u.disabled ? "Enable account" : "Disable account"}
                         </button>
                       </>
                     )}

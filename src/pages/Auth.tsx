@@ -55,24 +55,18 @@ export function AuthPage() {
         </div>
         <div className="max-w-md">
           <h1 className="text-3xl font-semibold leading-tight tracking-tight">
-            Host, set up, and keep your
+            Run your Tabbycat
             <br />
-            Tabbycat tournaments alive.
+            tournaments from one place.
           </h1>
           <p className="mt-4 text-sm leading-relaxed text-haze">
-            One account, one place for everything. Deploy tournaments, import teams and motions, check how things are running,
-            back things up, and update Tabbycat without losing your data.
+            Create a tournament, add your teams and speakers, and open Tabbycat when you need it. Lintel keeps an eye on
+            health and backups, and its assistant can do routine jobs from a sentence.
           </p>
           <div className="mt-8 grid gap-3 text-sm text-haze">
-            <div className="flex items-start gap-3">                <span className="mt-2 h-1 w-4 shrink-0 bg-signal" />
-              Real Tabbycat servers, one per tournament, locked to their own process and database.
-            </div>
-            <div className="flex items-start gap-3">                <span className="mt-2 h-1 w-4 shrink-0 bg-signal" />
-              Upload a CSV, get it checked first, then let Tabbycat import it for real.
-            </div>
-            <div className="flex items-start gap-3">                <span className="mt-2 h-1 w-4 shrink-0 bg-signal" />
-              Backups that are actually test-restored, and updates that roll back if something breaks.
-            </div>
+            <div className="flex items-start gap-3"><span className="mt-2 h-1 w-4 shrink-0 bg-signal" />A real Tabbycat site for every tournament.</div>
+            <div className="flex items-start gap-3"><span className="mt-2 h-1 w-4 shrink-0 bg-signal" />Add data from a CSV, checked before anything changes.</div>
+            <div className="flex items-start gap-3"><span className="mt-2 h-1 w-4 shrink-0 bg-signal" />Tested backups, clear health checks and safe updates.</div>
           </div>
         </div>
         <div className="text-xs text-faint">Free for now, while Lintel is still in its first version.</div>
@@ -81,9 +75,9 @@ export function AuthPage() {
         <form onSubmit={submit} className="panel w-full max-w-sm space-y-4 p-6">
           <div className="beam -mx-6 -mt-6 mb-2 rounded-t-lg" />
           <div>
-            <h2 className="text-lg font-semibold text-mist">{mode === "login" ? "Sign in" : "Make yourself an account"}</h2>
+            <h2 className="text-lg font-semibold text-mist">{mode === "login" ? "Sign in" : "Create your account"}</h2>
             <p className="mt-1 text-sm text-haze">
-              {mode === "login" ? "Welcome back." : "The first person to sign up becomes the boss."}
+              {mode === "login" ? "Welcome back." : "The first account on a new Lintel installation becomes the administrator."}
             </p>
           </div>
           <ErrorBanner message={error} />
@@ -92,7 +86,7 @@ export function AuthPage() {
           </Field>
           {mode === "register" && (
             <Field label="Your name">
-              <Input value={name} onChange={(e) => setName(e.target.value)} required autoComplete="name" />
+              <Input value={name} onChange={(e) => setName(e.target.value)} required autoComplete="name" maxLength={120} />
             </Field>
           )}
           <Field label="Password" hint={mode === "register" ? "Make it at least 8 characters long." : undefined}>
@@ -105,7 +99,7 @@ export function AuthPage() {
             />
           </Field>
           <Button type="submit" disabled={busy} className="w-full">
-            {busy ? "Doing it…" : mode === "login" ? "Sign me in" : "Make the account"}
+            {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}
           </Button>
           <button
             type="button"
@@ -115,7 +109,7 @@ export function AuthPage() {
               setError(null);
             }}
           >
-            {mode === "login" ? "Do not have an account? Make one" : "Already here? Sign in"}
+            {mode === "login" ? "New here? Create an account" : "Already have an account? Sign in"}
           </button>
         </form>
       </div>

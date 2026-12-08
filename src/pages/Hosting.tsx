@@ -38,7 +38,7 @@ export function HostingPage() {
       setSlug("");
       refresh();
     } catch (err) {
-      setFormError(err instanceof ApiError ? err.message : "Could not create the instance");
+      setFormError(err instanceof ApiError ? err.message : "The tournament could not be created. Check your connection and try again.");
     } finally {
       setBusy(false);
     }
@@ -46,27 +46,29 @@ export function HostingPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">Hosting</h1>
-          <p className="mt-1 text-sm text-haze">Managed Tabbycat instances, one isolated process, database and storage per tournament.</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold tracking-tight">Your tournaments</h1>
+          <p className="mt-1 text-sm text-haze">
+            Each tournament is a real Tabbycat site with its own address, data and backups.
+          </p>
         </div>
         <Button onClick={() => setShowCreate((v) => !v)}>
           <Plus className="h-4 w-4" />
-          New instance
+          New tournament
         </Button>
       </div>
 
       {showCreate && (
-        <Card title="Create a Tabbycat instance">
+        <Card title="Create a tournament">
           <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
             <div className="sm:col-span-2">
               <ErrorBanner message={formError} />
             </div>
             <Field label="Tournament name" hint="Shown inside Tabbycat, e.g. “Open Championship 2026”.">
-              <Input value={name} onChange={(e) => setName(e.target.value)} required placeholder="Northern Open 2026" />
+              <Input value={name} onChange={(e) => setName(e.target.value)} required placeholder="Northern Open 2026" maxLength={100} />
             </Field>
-            <Field label="Identifier" hint="Lowercase letters, numbers and hyphens. The tournament is served at /t/<identifier>/.">
+            <Field label="Web address" hint="Short and memorable. Leave it blank and Lintel picks one from the name.">
               <Input
                 value={slug}
                 onChange={(e) => setSlug(e.target.value.toLowerCase())}
@@ -74,10 +76,10 @@ export function HostingPage() {
                 pattern="[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?"
               />
             </Field>
-            <Field label="Preliminary rounds" hint="Created automatically; adjustable inside Tabbycat.">
+            <Field label="Preliminary rounds" hint="You can change this later inside Tabbycat.">
               <Input type="number" min={1} max={30} value={rounds} onChange={(e) => setRounds(Number(e.target.value))} />
             </Field>
-            <Field label="Tabbycat version">
+            <Field label="Tabbycat version" hint="Most people can leave this as it is.">
               <Select value={version} onChange={(e) => setVersion(e.target.value)} disabled={versions.loading}>
                 <option value="">{versions.data?.default ?? "latest available"}</option>
                 {(versions.data?.versions ?? []).map((v) => (
@@ -92,7 +94,7 @@ export function HostingPage() {
                 Cancel
               </Button>
               <Button type="submit" disabled={busy}>
-                {busy ? "Creating…" : "Deploy instance"}
+                {busy ? "Creating…" : "Create tournament"}
               </Button>
             </div>
           </form>
@@ -102,7 +104,7 @@ export function HostingPage() {
       {deployJob && (
         <JobProgress
           jobId={deployJob.id}
-          title="Deployment"
+          title="Creating your tournament"
           onDone={() => {
             refresh();
           }}
@@ -114,12 +116,12 @@ export function HostingPage() {
 
       {!loading && instances.length === 0 && !deployJob && (
         <EmptyState
-          title="No hosted tournaments yet"
-          body="Deploy an official Tabbycat release as an isolated instance. The first deployment also prepares the Tabbycat build cache and takes a few extra minutes."
+          title="No tournaments yet"
+          body="Create one whenever you are ready. The first one takes a few extra minutes because Lintel prepares Tabbycat. Nothing else on Lintel is affected while that happens."
           action={
             <Button onClick={() => setShowCreate(true)}>
               <Plus className="h-4 w-4" />
-              Create your first instance
+              Create your first tournament
             </Button>
           }
         />
@@ -127,10 +129,10 @@ export function HostingPage() {
 
       <div className="grid gap-3">
         {instances.map((instance) => (
-          <div key={instance.id} className="panel flex flex-wrap items-center justify-between gap-3 p-4">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <Link to={`/hosting/${instance.id}`} className="text-sm font-semibold hover:text-accent-hover">
+          <div key={instance.id} className="panel flex min-w-0 flex-wrap items-center justify-between gap-3 p-4">
+            <div className="min-w-0 flex-1 basis-56">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Link to={`/hosting/${instance.id}`} className="min-w-0 truncate text-sm font-semibold hover:text-accent-hover">
                   {instance.name}
                 </Link>
                 <StatusPill status={instance.status} />
@@ -144,13 +146,13 @@ export function HostingPage() {
                 <span>{instance.rounds} rounds</span>
                 <span>created {timeAgo(instance.createdAt)}</span>
               </div>
-              {instance.lastError && <div className="mt-1 text-xs text-rose-500">{instance.lastError}</div>}
+              {instance.lastError && <div className="mt-1 break-words text-xs text-rose-500">{instance.lastError}</div>}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {instance.status === "running" && (
                 <a href={instance.urlPath} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-2.5 py-1.5 text-xs text-mist hover:bg-ink-700">
                   <ExternalLink className="h-3.5 w-3.5" />
-                  Open tournament
+                  Open Tabbycat
                 </a>
               )}
               <Link
@@ -165,7 +167,9 @@ export function HostingPage() {
       </div>
 
       {deploying.length > 0 && (
-        <p className="text-xs text-haze">Instances marked “deploying” or “deleting” finish in the background. This page refreshes automatically.</p>
+        <p className="text-xs text-haze">
+          Tournaments being created or deleted finish in the background. This page updates on its own.
+        </p>
       )}
     </div>
   );

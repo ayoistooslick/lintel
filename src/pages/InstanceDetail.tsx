@@ -6,6 +6,20 @@ import { Button, Card, ConfirmDialog, ErrorBanner, KeyValue, Spinner, StatusPill
 import { JobProgress } from "../components/JobProgress";
 import type { InstanceDto, JobDto } from "../shared/types";
 
+function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
+  return (
+    <li className="flex min-w-0 items-start gap-3">
+      <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-signal/20 text-xs font-semibold text-accent">
+        {n}
+      </span>
+      <div className="min-w-0">
+        <div className="font-medium text-mist">{title}</div>
+        <div className="mt-0.5 break-words text-sm leading-relaxed text-haze">{children}</div>
+      </div>
+    </li>
+  );
+}
+
 export function InstanceDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -153,9 +167,9 @@ export function InstanceDetailPage() {
       </Link>
 
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="truncate text-xl font-semibold tracking-tight">{instance.name}</h1>
+        <div className="min-w-0 flex-1 basis-64">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <h1 className="min-w-0 break-words text-xl font-semibold tracking-tight">{instance.name}</h1>
             <StatusPill status={instance.status} />
             {instance.status === "running" && (
               <StatusPill status={instance.healthStatus} label={instance.healthStatus} />
@@ -163,9 +177,8 @@ export function InstanceDetailPage() {
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-haze">
             <span className="mono">/t/{instance.slug}/</span>
-            <span>{instance.tabbycatVersion}</span>
-            <span>port {instance.port}</span>
-            {instance.pid ? <span>pid {instance.pid}</span> : null}
+            <span>{instance.rounds} rounds</span>
+            <span>Tabbycat {instance.tabbycatVersion}</span>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -184,7 +197,7 @@ export function InstanceDetailPage() {
                 Stop
               </Button>
               <Button variant="secondary" onClick={() => setShowUpdate(true)} disabled={busyAction !== null}>
-                Update version
+                Change version
               </Button>
             </>
           )}
@@ -196,7 +209,7 @@ export function InstanceDetailPage() {
               </Button>
               <Button variant="secondary" onClick={() => void runAction("redeploy")} disabled={busyAction !== null}>
                 <RotateCw className="h-4 w-4" />
-                Redeploy
+                Rebuild
               </Button>
             </>
           )}
@@ -214,6 +227,54 @@ export function InstanceDetailPage() {
         </div>
       )}
       {instance.lastError && instance.status !== "running" && <ErrorBanner message={instance.lastError} />}
+
+      {instance.status === "running" && (
+        <Card title="Getting started" className="border-signal/30">
+          <p className="text-sm leading-relaxed text-haze">
+            Your tournament has been created. It starts empty — no teams, speakers or venues yet. That is normal, not
+            a failed setup. Use whichever way suits you: Tabbycat itself, the Setup page, or the assistant.
+          </p>
+          <ol className="mt-4 space-y-3 text-sm">
+            <Step n={1} title="Add your tournament information and participants">
+              Use <Link className="text-accent hover:text-accent-hover" to={`/setup?instance=${instance.id}`}>Setup → Import data</Link>{" "}
+              to add teams, speakers, adjudicators, institutions and venues from a file. You can also add them by
+              hand in Tabbycat, or ask the{" "}
+              <Link className="text-accent hover:text-accent-hover" to="/assistant">assistant</Link> to import a file you attach.
+            </Step>
+            <Step n={2} title="Configure how the tournament works">
+              Choose rounds, scoring and other options on{" "}
+              <Link className="text-accent hover:text-accent-hover" to={`/setup?instance=${instance.id}`}>Setup → Tournament settings</Link>.
+              Every change is checked against this tournament before it is saved.
+            </Step>
+            <Step n={3} title="Open Tabbycat for the full management interface">
+              Press <strong>Open Tabbycat</strong>. Lintel signs you in safely, and you can create rounds, run draws
+              and enter results in Tabbycat's own screens.
+            </Step>
+            <Step n={4} title="Start organising">
+              Use Tabbycat to run rounds, publish draws and record results. Come back here any time to check health,
+              make a backup or change settings.
+            </Step>
+          </ol>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button onClick={() => void openTabbycat()} disabled={busyAction !== null}>
+              <LogIn className="h-4 w-4" />
+              {busyAction === "signin" ? "Signing in…" : "Open Tabbycat"}
+            </Button>
+            <Link
+              to={`/setup?instance=${instance.id}`}
+              className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-3 py-2 text-sm text-mist hover:bg-ink-700"
+            >
+              <Settings2 className="h-4 w-4" /> Add data or change settings
+            </Link>
+            <Link
+              to={`/maintenance?instance=${instance.id}`}
+              className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-3 py-2 text-sm text-mist hover:bg-ink-700"
+            >
+              <RotateCw className="h-4 w-4" /> Check health or back up
+            </Link>
+          </div>
+        </Card>
+      )}
 
       <JobProgress
         jobId={sweepJob}
@@ -240,8 +301,8 @@ export function InstanceDetailPage() {
           <div className="space-y-3">
             <div>
               <div className="label-caps mb-1">Tournament address</div>
-              <div className="mono flex items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
-                <span className="truncate">{instance.url}</span>
+              <div className="mono flex min-w-0 items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
+                <span className="min-w-0 truncate">{instance.url}</span>
                 <button
                   type="button"
                   className="shrink-0 text-haze hover:text-mist"
@@ -273,7 +334,11 @@ export function InstanceDetailPage() {
               </button>
             </div>
             <p className="text-xs leading-relaxed text-haze">
-              Making a tournament public only affects who can <em>view</em> it. Administrators always need Lintel access.
+              <strong className="text-mist">Public</strong> means anyone with the address can look at the tournament.
+              <br />
+              <strong className="text-mist">Private</strong> means someone must sign in to Lintel and have access to
+              this tournament before it opens. Either way, <em>changing</em> anything needs a Lintel account plus the
+              Tabbycat administrator sign-in. Making a tournament public never gives anyone administrator rights.
             </p>
           </div>
         </Card>
@@ -284,13 +349,17 @@ export function InstanceDetailPage() {
               {instance.hasAdminAccount ? (
                 <>
                   Lintel signs you in to Tabbycat as{" "}
-                  <span className="mono text-mist">{instance.adminAccount ?? "admin"}</span> — the same account that
-                  manages rounds, draws and results. There is no password to copy or store.
+                  <span className="mono text-mist">{instance.adminAccount ?? "admin"}</span>, the built-in administrator
+                  account for this tournament. There is no password to copy or store.
+                  <span className="mt-2 block text-xs">
+                    Your Lintel account and this Tabbycat account are different things: Lintel manages the tournament
+                    container, while Tabbycat manages teams, rounds and results. If other people need their own
+                    Tabbycat login, create their accounts in Tabbycat's own Admin console after opening it through
+                    Lintel. Lintel does not send invitations or share ownership between Lintel accounts.
+                  </span>
                 </>
               ) : (
-                <>
-                  This tournament does not have an administrator account yet. Redeploy it and Lintel will create one.
-                </>
+                <>This tournament does not have an administrator account yet. Rebuild it and Lintel will create one.</>
               )}
             </p>
             <div className="flex flex-wrap gap-2">
@@ -317,7 +386,7 @@ export function InstanceDetailPage() {
                 disabled={busyAction !== null || instance.status === "pending" || instance.status === "deploying"}
               >
                 <KeyRound className="h-3.5 w-3.5" />
-                Reset password
+                Sign out Tabbycat users
               </Button>
             </div>
             {instance.status !== "running" && (
@@ -339,10 +408,10 @@ export function InstanceDetailPage() {
       </div>
 
       <Card
-        title="Operations"
+        title="Recent activity"
         actions={
           <Link className="text-xs text-accent hover:text-accent-hover" to={`/maintenance?instance=${instance.id}`}>
-            Maintenance console
+            Open maintenance
           </Link>
         }
       >
@@ -355,7 +424,7 @@ export function InstanceDetailPage() {
               <span className="mono text-xs text-haze">{job.type}</span>
               <span className="flex items-center gap-2">
                 {job.error && (
-                  <span className="max-w-[280px] truncate text-xs text-rose-500" title={job.error}>
+                  <span className="min-w-0 break-words text-xs text-rose-500">
                     {job.error}
                   </span>
                 )}
@@ -369,7 +438,7 @@ export function InstanceDetailPage() {
       </Card>
 
       <Card
-        title="Server log"
+        title="Technical log"
         actions={
           <Button size="sm" variant="ghost" onClick={() => logs.refresh()}>
             Refresh
@@ -416,15 +485,20 @@ export function InstanceDetailPage() {
 
       {showReset && (
         <ConfirmDialog
-          title="Reset the Tabbycat administrator password?"
+          title="Sign out everyone from Tabbycat?"
           busy={busyAction === "reset"}
-          confirmLabel="Reset password"
+          confirmLabel="Sign everyone out"
           body={
-            <p>
-              The tournament's administrator password is replaced with a new one and anyone who is currently signed in
-              to Tabbycat is signed out. The new password is not shown anywhere — use <strong>Open Tabbycat</strong> to
-              sign back in through Lintel.
-            </p>
+            <>
+              <p>
+                This is not a password recovery tool. It replaces the built-in administrator password with a new random
+                one, which nobody is shown, mainly so that anyone currently signed in to Tabbycat is signed out.
+              </p>
+              <p className="mt-2">
+                You will not be locked out: use <strong>Open Tabbycat</strong> and Lintel signs you back in safely. Use
+                this if you think someone else still has a Tabbycat session open.
+              </p>
+            </>
           }
           onCancel={() => setShowReset(false)}
           onConfirm={() => void resetAdminPassword()}

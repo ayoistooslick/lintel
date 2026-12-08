@@ -26,11 +26,15 @@ export function Button({
 
 export function Card({ title, actions, children, className = "" }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <section className={`panel p-5 ${className}`}>
+    <section className={`panel min-w-0 p-4 sm:p-5 ${className}`}>
       {(title || actions) && (
-        <header className="mb-4 flex items-center justify-between gap-3">
-          {typeof title === "string" ? <h2 className="text-sm font-semibold text-mist">{title}</h2> : title}
-          {actions && <div className="flex items-center gap-2">{actions}</div>}
+        <header className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
+          {typeof title === "string" ? (
+            <h2 className="min-w-0 break-words text-sm font-semibold text-mist">{title}</h2>
+          ) : (
+            title
+          )}
+          {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
         </header>
       )}
       {children}
@@ -107,7 +111,9 @@ export function ErrorBanner({ message }: { message: string | null | undefined })
 export function SuccessBanner({ message }: { message: string | null | undefined }) {
   if (!message) return null;
   return (
-    <div className="rounded-md border border-moss-600/40 bg-moss-600/10 px-3 py-2 text-sm text-moss-500">{message}</div>
+    <div className="break-words rounded-md border border-moss-600/40 bg-moss-600/10 px-3 py-2 text-sm text-moss-500">
+      {message}
+    </div>
   );
 }
 
@@ -132,11 +138,16 @@ export function EmptyState({ title, body, action }: { title: string; body?: stri
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4 backdrop-blur-sm" onClick={onClose}>
-      <div className="panel w-full max-w-lg p-5 shadow-2xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
-        <header className="mb-3 flex items-center justify-between">
-          <h3 className="text-sm font-semibold">{title}</h3>
-          <button className="text-haze hover:text-mist" onClick={onClose} aria-label="Close dialog">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-3 backdrop-blur-sm sm:p-4" onClick={onClose}>
+      <div
+        className="panel max-h-[90dvh] w-full max-w-lg overflow-y-auto p-4 shadow-2xl sm:p-5"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+      >
+        <header className="mb-3 flex items-start justify-between gap-3">
+          <h3 className="min-w-0 break-words text-sm font-semibold">{title}</h3>
+          <button className="shrink-0 text-haze hover:text-mist" onClick={onClose} aria-label="Close dialog">
             <X className="h-4 w-4" />
           </button>
         </header>
@@ -181,7 +192,7 @@ export function ConfirmDialog({
           </Field>
         )}
         <ErrorBanner message={error} />
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <Button variant="secondary" onClick={onCancel} disabled={busy}>
             Cancel
           </Button>
@@ -217,14 +228,18 @@ const statusTone: Record<string, keyof typeof badgeTones> = {
 };
 
 export function StatusPill({ status, label }: { status: string; label?: string }) {
-  return <Badge tone={statusTone[status] ?? "neutral"}>{label ?? status.replace(/_/g, " ")}</Badge>;
+  return (
+    <span className="inline-flex shrink-0 whitespace-nowrap">
+      <Badge tone={statusTone[status] ?? "neutral"}>{label ?? status.replace(/_/g, " ")}</Badge>
+    </span>
+  );
 }
 
 export function KeyValue({ k, v, mono }: { k: string; v: ReactNode; mono?: boolean }) {
   return (
-    <div className="flex items-baseline justify-between gap-3 py-1">
-      <span className="text-xs text-haze">{k}</span>
-      <span className={`text-sm text-mist ${mono ? "mono" : ""}`}>{v}</span>
+    <div className="flex min-w-0 items-baseline justify-between gap-3 py-1">
+      <span className="shrink-0 text-xs text-haze">{k}</span>
+      <span className={`min-w-0 break-words text-right text-sm text-mist ${mono ? "mono" : ""}`}>{v}</span>
     </div>
   );
 }

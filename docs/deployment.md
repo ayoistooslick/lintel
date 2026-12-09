@@ -72,6 +72,19 @@ The Docker image installs what Tabbycat needs at runtime: `git`, `tar`,
 `python3`/`python3-venv`, build tools, `postgresql-client`, `nodejs`/`npm` and
 `uv`. Without them, deploys fail at the "prepare Tabbycat" step.
 
+### Tabbycat is built in the image, not by the service
+
+The image runs `bun scripts/prebuild-tabbycat.ts`, which clones Tabbycat
+`v2.12.1`, runs `npm ci` and `npm run build`, creates the Python environment and
+keeps the result at `/opt/lintel-tabbycat`. At runtime each deployment copies
+those prepared files; it never runs npm.
+
+This is required on Render Free: the service has about 512 MB of memory, and
+Tabbycat's Vue build aborts there with
+`build-vue exited with code 134` (V8 heap allocation failure). Do not replace
+this with a larger Node heap limit; the container memory is the limit. See
+[tabbycat-build.md](tabbycat-build.md).
+
 ### Health endpoints
 
 | Endpoint | Meaning | Auth |

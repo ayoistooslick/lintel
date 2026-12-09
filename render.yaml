@@ -20,6 +20,13 @@ services:
         value: 3000
       - key: LINTEL_DATA_DIR
         value: /tmp/lintel
+      # The Tabbycat release is prebuilt into the image (see the Dockerfile).
+      # Reusing it keeps the Vue build out of the 512 MB service lifetime.
+      - key: LINTEL_TABBYCAT_BUNDLE_DIR
+        value: /opt/lintel-tabbycat
+      # Two gunicorn workers plus Bun do not fit in the free plan's memory.
+      - key: LINTEL_TABBYCAT_WORKERS
+        value: "1"
       - key: NODE_ENV
         value: production
       # The public URL of the site people use (the Vercel domain when the

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { api, createUser, freshDb, makeApp } from "./helpers";
+import { api, chatAndWait, createUser, freshDb, makeApp } from "./helpers";
 import { config } from "../../src/server/config";
 import { createInstanceRow, getInstance } from "../../src/server/instances/service";
 import { getDb } from "../../src/server/db";
@@ -86,22 +86,15 @@ describe("chat attachments", () => {
     expect(onDisk).toContain("Team 500,Inst 500");
     expect(onDisk).toBe(csv.replace(/\r\n/g, "\n"));
 
-    const res = await api(app, "POST", "/api/ai/chat", {
-      user,
-      body: {
-        instanceId: instance.id,
-        messages: [{ role: "user", content: "Import this teams list." }],
-        attachments: [{ filename: "teams.csv", size: csv.length, text: csv }],
-      },
+    const res = await chatAndWait(app, user, {
+      instanceId: instance.id,
+      messages: [{ role: "user", content: "Import this teams list." }],
+      attachments: [{ filename: "teams.csv", size: csv.length, text: csv }],
     });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      attachments: { filename: string; rows: number; kind: string }[];
-      usage: { remaining: number };
-    };
-    expect(body.attachments[0]!.rows).toBe(500);
-    expect(body.attachments[0]!.kind).toBe("teams");
-    expect(body.usage.remaining).toBe(4);
+    expect(res.attachments[0]!.rows).toBe(500);
+    expect(res.attachments[0]!.kind).toBe("teams");
+    expect((res.body.usage as { remaining: number }).remaining).toBe(4);
 
     // The model gets a summary plus the upload id, not 500 rows of CSV.
     expect(providerBodies[0]).toContain(stored.uploadId);

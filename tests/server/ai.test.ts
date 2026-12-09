@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { api, createUser, freshDb, makeApp, type TestUser } from "./helpers";
+import {
+  api,
+  chatAndWait,
+  createUser,
+  freshDb,
+  makeApp,
+  waitForOperation,
+  type ChatOutcome,
+  type TestUser,
+} from "./helpers";
 import { config } from "../../src/server/config";
 import { createInstanceRow, getInstance } from "../../src/server/instances/service";
 import { getDb } from "../../src/server/db";
@@ -88,12 +97,8 @@ afterEach(() => {
   config.aiApiKey = InitialAiConfig.key;
 });
 
-async function chat(
-  app: Hono<AppEnv>,
-  user: TestUser,
-  body: unknown,
-): Promise<Response> {
-  return api(app, "POST", "/api/ai/chat", { user, body });
+async function chat(app: Hono<AppEnv>, user: TestUser, body: unknown): Promise<ChatOutcome> {
+  return chatAndWait(app, user, body);
 }
 
 describe("ai assistant", () => {
@@ -116,9 +121,8 @@ describe("ai assistant", () => {
     try {
       const res = await chat(app, user, { messages: [{ role: "user", content: "hi" }] });
       expect(res.status).toBe(503);
-      const body = (await res.json()) as { error: { code: string; message: string } };
-      expect(body.error.code).toBe("service_unavailable");
-      expect(body.error.message).toContain("LINTEL_AI_BASE_URL");
+      expect(res.errorKind).toBe("service_unavailable");
+      expect(res.error).toContain("LINTEL_AI_BASE_URL");
     } finally {
       config.aiBaseUrl = previous;
     }
@@ -159,8 +163,8 @@ describe("ai assistant", () => {
     providerQueue.push({ error: 502, body: JSON.stringify({ error: "upstream" }) });
     const res = await chat(app, user, { messages: [{ role: "user", content: "hi" }] });
     expect(res.status).toBe(503);
-    const body = (await res.json()) as { error: { message: string } };
-    expect(body.error.message).toContain("AI provider");
+    expect(res.errorKind).toBe("provider");
+    expect(res.error).toContain("AI provider");
   });
 
   test("tools run against the user's real tournaments and report steps", async () => {
@@ -175,12 +179,11 @@ describe("ai assistant", () => {
 
     const res = await chat(app, user, { messages: [{ role: "user", content: "List my tournaments" }] });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { reply: string; steps: { tool: string; ok: boolean }[] };
     expect(providerCalls).toBe(2);
-    expect(body.steps.length).toBe(1);
-    expect(body.steps[0]!.tool).toBe("find_tournaments");
-    expect(body.steps[0]!.ok).toBe(true);
-    expect(body.reply).toContain("ai-visible-tourn");
+    expect(res.steps.length).toBe(1);
+    expect(res.steps[0]!.tool).toBe("find_tournaments");
+    expect(res.steps[0]!.ok).toBe(true);
+    expect(res.reply).toContain("ai-visible-tourn");
 
     // The tool result must have been visible to the model as a tool message.
     const secondRequest = capturedBodies[1] as {
@@ -212,10 +215,9 @@ describe("ai assistant", () => {
 
     const res = await chat(app, attacker, { messages: [{ role: "user", content: `Status of ${instance.id}` }] });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { reply: string; steps: { ok: boolean }[] };
     // The tool refused, and the model saw the refusal instead of tournament data.
-    expect(body.steps[0]!.ok).toBe(false);
-    expect(body.reply).toContain("responded");
+    expect(res.steps[0]!.ok).toBe(false);
+    expect(res.reply).toContain("responded");
 
     // Direct ownership guard on the conversation binding itself:
     const direct = await chat(app, attacker, {
@@ -269,14 +271,49 @@ describe("ai assistant", () => {
 
     const res = await chat(app, user, { messages: [{ role: "user", content: "import teams" }] });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { steps: { ok: boolean; summary: string }[] };
-    expect(body.steps[0]!.ok).toBe(false);
+    expect(res.steps[0]!.ok).toBe(false);
 
     // Nothing was written: no uploads, no import request, no job.
     const jobs = getDb().query("SELECT COUNT(*) AS c FROM jobs WHERE type = 'setup.import'").get() as { c: number };
     expect(jobs.c).toBe(0);
     const uploads = getDb().query("SELECT COUNT(*) AS c FROM uploads").get() as { c: number };
     expect(uploads.c).toBe(0);
+  });
+
+  test("dropping the connection and retrying does not run the same turn twice", async () => {
+    const app = makeApp();
+    const user = await createUser(app, { email: `ai-drop-${newId("a").slice(2)}@example.test` });
+    providerQueue.push({ content: "Created the tournament.", toolCalls: [] });
+    const body = {
+      requestId: "req-dropped-connection",
+      conversationId: "conv-drop",
+      messages: [{ role: "user", content: "Create a tournament for Ottawa WSDC." }],
+    };
+
+    // The phone goes dark here: the response is never read by the client.
+    const first = await api(app, "POST", "/api/ai/chat", { user, body });
+    expect(first.status).toBe(202);
+    const started = (await first.json()) as { operation: { id: string } };
+
+    // Reconnecting and polling by operation id recovers the answer.
+    const recovered = await waitForOperation(app, user, started.operation.id);
+    expect(recovered.status).toBe("succeeded");
+    expect(recovered.result?.reply).toContain("Created the tournament");
+    expect(providerCalls).toBe(1);
+
+    // Sending the same message again returns the same operation; the model is
+    // not called a second time and no second tournament is created.
+    const retry = await chatAndWait(app, user, body);
+    expect(retry.operation?.id).toBe(started.operation.id);
+    expect(providerCalls).toBe(1);
+
+    // The conversation history can be listed to recover results missed while
+    // the app was closed.
+    const list = await api(app, "GET", "/api/ai/operations?conversationId=conv-drop", { user });
+    expect(list.status).toBe(200);
+    const listed = (await list.json()) as { operations: { id: string; status: string }[] };
+    expect(listed.operations).toHaveLength(1);
+    expect(listed.operations[0]!.status).toBe("succeeded");
   });
 
   test("the model receives CSV header expectations in its system prompt", async () => {

@@ -209,7 +209,7 @@ export function InstanceDetailPage() {
               </Button>
               <Button variant="secondary" onClick={() => void runAction("redeploy")} disabled={busyAction !== null}>
                 <RotateCw className="h-4 w-4" />
-                Rebuild
+                Rebuild{instance.canRebuild.preservesData ? " (keeps data)" : ""}
               </Button>
             </>
           )}
@@ -226,7 +226,30 @@ export function InstanceDetailPage() {
           {accessNotice}
         </div>
       )}
-      {instance.lastError && instance.status !== "running" && <ErrorBanner message={instance.lastError} />}
+      {instance.lastError && instance.status !== "running" && (
+        <div className="space-y-2">
+          <ErrorBanner message={instance.lastError} />
+          {instance.deployStage.stage && (
+            <p className="text-sm text-haze">
+              Stopped at: <strong className="text-mist">{instance.deployStage.label}</strong>
+              {" — "}
+              {instance.deployStage.history
+                .filter((entry) => entry.ok && entry.stage !== instance.deployStage.stage)
+                .map((entry) => entry.label)
+                .join(", ") || "no earlier step finished"}
+              .
+            </p>
+          )}
+          {instance.canRebuild.safe && (
+            <p className="text-sm text-haze">Rebuilding is safe. {instance.canRebuild.reason}</p>
+          )}
+        </div>
+      )}
+      {instance.status === "deploying" && instance.deployStage.label && (
+        <p className="text-sm text-haze">
+          Working on: <strong className="text-mist">{instance.deployStage.label}</strong>
+        </p>
+      )}
 
       {instance.status === "running" && (
         <Card title="Getting started" className="border-signal/30">

@@ -25,15 +25,40 @@ export class ApiError extends Error {
   }
 }
 
+/** How long a normal API call may take before it is reported as a timeout. */
+const REQUEST_TIMEOUT_MS = 30_000;
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    credentials: "same-origin",
-    headers: {
-      ...(init?.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
-      ...(init?.headers ?? {}),
-    },
-    ...init,
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      credentials: "same-origin",
+      headers: {
+        ...(init?.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
+        ...(init?.headers ?? {}),
+      },
+      signal: init?.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      ...init,
+    });
+  } catch (err) {
+    // A dropped connection and a slow server are different problems and must
+    // not both read as "Failed to fetch".
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      throw new ApiError(0, "timeout", "Lintel took too long to answer. Check your connection and try again.");
+    }
+    throw new ApiError(
+      0,
+      "network",
+      "Lintel could not be reached. Check your internet connection; nothing you typed was lost.",
+    );
+  }
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    throw new ApiError(
+      res.status,
+      "backend_unavailable",
+      "Lintel's server is not available right now. It may be starting up; try again in a moment.",
+    );
+  }
   if (!res.ok) {
     let body: ApiErrorBody | null = null;
     try {

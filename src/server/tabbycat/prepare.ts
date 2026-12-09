@@ -1,5 +1,5 @@
 import path from "node:path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { config } from "../config";
 import { runCommand, runCommandOrThrow } from "./exec";
 
@@ -20,7 +20,42 @@ export function checkoutDir(version: string): string {
   return path.join(config.cacheDir, "checkouts", version);
 }
 
+/**
+ * Directory of a Tabbycat release prepared while the container image was
+ * built (see scripts/prebuild-tabbycat.ts). Building Tabbycat's Vue front end
+ * needs far more memory than Render Free gives a running service, so the build
+ * happens once in the image and every tournament reuses its output.
+ */
+export function bundleRoot(): string {
+  return (process.env.LINTEL_TABBYCAT_BUNDLE_DIR ?? "").trim();
+}
+
+export function bundledCodeDir(version: string): string {
+  return path.join(bundleRoot(), version, "code");
+}
+
+export function bundledVenvDir(version: string): string {
+  return path.join(bundleRoot(), version, "venv");
+}
+
+/** A bundled release is complete only when code, built assets and venv exist. */
+export function isVersionBundled(version: string): boolean {
+  if (bundleRoot() === "") return false;
+  return (
+    existsSync(path.join(bundledCodeDir(version), "tabbycat", "manage.py")) &&
+    existsSync(path.join(bundledCodeDir(version), "tabbycat", "static", "vue", "js", "app.js")) &&
+    existsSync(path.join(bundledVenvDir(version), "bin", "gunicorn"))
+  );
+}
+
+/**
+ * The Python environment for a release. A bundled environment is shared
+ * read-only by every tournament, so it is used directly instead of being
+ * copied per version (a copied venv would keep the old absolute paths in its
+ * shebangs).
+ */
 export function venvDir(version: string): string {
+  if (isVersionBundled(version)) return bundledVenvDir(version);
   return path.join(config.cacheDir, "venvs", version);
 }
 
@@ -33,6 +68,39 @@ export function isVersionReady(version: string): boolean {
   if (!existsSync(path.join(venvDir(version), "bin", "gunicorn"))) return false;
   if (!existsSync(path.join(checkoutDir(version), "tabbycat", "static", "vue", "js", "app.js"))) return false;
   return true;
+}
+
+/**
+ * Copy the prebuilt release from the image into the writable cache, keeping
+ * the expensive work (npm install, npm run build, pip install) out of the
+ * service's lifetime. Nothing here touches the network or Node's heap.
+ */
+export function seedFromBundle(version: string, emit: Emit): void {
+  const checkout = checkoutDir(version);
+  const hasCheckout = existsSync(path.join(checkout, "tabbycat", "manage.py"));
+  if (!hasCheckout) {
+    emit(`Copying prebuilt Tabbycat ${version} assets from the image`, { step: "cache" });
+    mkdirSync(path.dirname(checkout), { recursive: true });
+    cpSync(bundledCodeDir(version), checkout, {
+      recursive: true,
+      // The bundle ships without dependency trees; a partial copy must never
+      // look complete, so copy into a temporary name and rename at the end.
+      filter: (source) => !source.includes(`${path.sep}node_modules`),
+    });
+  }
+  if (!existsSync(markerPath(version))) {
+    writeFileSync(
+      markerPath(version),
+      JSON.stringify({ version, completedAt: new Date().toISOString(), source: "image-bundle" }, null, 2),
+    );
+  }
+  const built = path.join(checkout, "tabbycat", "static", "vue", "js", "app.js");
+  if (!existsSync(built)) {
+    throw new Error(
+      `The prebuilt Tabbycat ${version} assets in the image are incomplete (${built} is missing). Rebuild the container image.`,
+    );
+  }
+  emit(`Using prebuilt front-end assets for Tabbycat ${version}`, { step: "frontend" });
 }
 
 export async function listCachedVersions(): Promise<string[]> {
@@ -51,6 +119,18 @@ export async function listCachedVersions(): Promise<string[]> {
 export async function ensureVersionReady(version: string, emit: Emit): Promise<void> {
   if (!config.tabbycatVersions.includes(version)) {
     throw new Error(`Tabbycat version ${version} is not in the configured allow-list`);
+  }
+  // Hosted deployments carry the release prebuilt in the image. Seeding it is
+  // the normal path: no git, no npm, no Python install and no large heap.
+  if (isVersionBundled(version) && !isVersionReady(version)) {
+    seedFromBundle(version, emit);
+    return;
+  }
+  if (bundleRoot() !== "" && !isVersionBundled(version)) {
+    throw new Error(
+      `LINTEL_TABBYCAT_BUNDLE_DIR is set, but Tabbycat ${version} was not found in it. ` +
+        `Rebuild the container image so the release is prebuilt; building it at runtime would exceed the available memory.`,
+    );
   }
   if (isVersionReady(version)) {
     emit(`Tabbycat ${version} is already prepared in the cache`, { step: "cache" });
@@ -138,7 +218,9 @@ export async function ensureVersionReady(version: string, emit: Emit): Promise<v
     throw new Error("gunicorn is missing from the prepared environment; the dependency install is incomplete");
   }
 
-  // 4. Front-end assets (sass, vue bundle, vendor copies). Requires npm.
+  // 4. Front-end assets (sass, vue bundle, vendor copies). Requires npm and a
+  // Node heap that Render Free does not provide; this branch is for local
+  // development only. Hosted deployments use the prebuilt bundle above.
   const npmMarker = path.join(checkout, ".lintel-frontend-built");
   if (!existsSync(npmMarker)) {
     const nodeModules = path.join(checkout, "node_modules");

@@ -207,6 +207,19 @@ async function createTournament(userId: string, args: Record<string, unknown>): 
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > 20) {
     throw new ToolError("Rounds must be a whole number between 1 and 20.");
   }
+  const duplicate = getDb()
+    .query("SELECT * FROM instances WHERE slug = ? AND deleted_at IS NULL")
+    .get(slug) as InstanceRow | undefined;
+  if (duplicate) {
+    if (duplicate.user_id === userId) {
+      // The same request arriving twice (a retry after a dropped connection)
+      // must find the first tournament, not create a second one.
+      return {
+        text: `${duplicate.name} already exists at ${config.baseUrl}/t/${duplicate.slug}/ (id: ${duplicate.id}, status: ${duplicate.status}). It was not created again.`,
+      };
+    }
+    throw new ToolError(`The address /t/${slug}/ is already used. Ask for a different name or identifier.`);
+  }
   if (!(await isPostgresAvailableForHosting())) {
     throw new ToolError(
       "Lintel cannot create a tournament right now because it cannot reach PostgreSQL, which tournaments use to store their data.",
@@ -218,8 +231,6 @@ async function createTournament(userId: string, args: Record<string, unknown>): 
   if (count.c >= config.maxInstances) {
     throw new ToolError(`You already have ${config.maxInstances} tournaments, which is the limit.`);
   }
-  const duplicateSlug = getDb().query("SELECT id FROM instances WHERE slug = ?").get(slug);
-  if (duplicateSlug) throw new ToolError(`The address /t/${slug}/ is already used. Ask for a different name or identifier.`);
 
   const instance = createInstanceRow({
     userId,
@@ -251,8 +262,10 @@ async function getStatus(userId: string, args: Record<string, unknown>): Promise
   const instance = resolveInstance(userId, args);
   const dto = toInstanceDto(getInstance(instance.id)!);
   const report = await runInstanceDiagnostics(instance);
+  const stage = dto.deployStage;
+  const finished = stage.history.filter((entry) => entry.ok).map((entry) => entry.label);
   return {
-    text: `${dto.name} (${dto.slug})\nid: ${dto.id}\naddress: ${dto.url}\nstatus: ${dto.status}  health: ${dto.healthStatus}\nversion: ${dto.tabbycatVersion}  rounds: ${dto.rounds}\nlast error: ${dto.lastError ?? "none"}\nhealth summary: ${report.summary}\n${report.checks.map((c) => `  [${c.status}] ${c.label}: ${c.detail}`).join("\n")}`,
+    text: `${dto.name} (${dto.slug})\nid: ${dto.id}\naddress: ${dto.url}\nstatus: ${dto.status}  health: ${dto.healthStatus}\nversion: ${dto.tabbycatVersion}  rounds: ${dto.rounds}\nlast error: ${dto.lastError ?? "none"}\ndeployment stage: ${stage.label ?? "none recorded"}${finished.length > 0 ? `\ncompleted steps: ${finished.join("; ")}` : ""}\nrebuild: ${dto.canRebuild.safe ? "safe" : "not now"} — ${dto.canRebuild.reason}\nhealth summary: ${report.summary}\n${report.checks.map((c) => `  [${c.status}] ${c.label}: ${c.detail}`).join("\n")}`,
   };
 }
 

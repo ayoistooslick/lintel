@@ -128,26 +128,44 @@ function attachNotes(messages: ChatMessageInput[], notes: AttachmentNote[]): voi
   });
 }
 
+export interface TurnHooks {
+  /** Report what the assistant is doing now, for the operation's progress list. */
+  onProgress?: (label: string) => void;
+  /** Called as each tool step finishes, so steps survive in the operation row. */
+  onStep?: (step: TurnResult["steps"][number]) => void;
+  /**
+   * Tool runner. Durable operations pass one that records each call, so a
+   * retried request returns the stored result instead of acting twice.
+   */
+  executeTool?: (name: string, args: string) => Promise<string>;
+}
+
 async function runToolCalls(
   userId: string,
   calls: ToolCall[],
   history: ChatMessageInput[],
   steps: TurnResult["steps"],
+  hooks: TurnHooks,
 ): Promise<void> {
   for (const call of calls) {
     let output: string;
     let ok = true;
+    hooks.onProgress?.(friendlyToolName(call.name));
     try {
-      output = await executeTool(call.name, call.arguments, userId);
+      output = hooks.executeTool
+        ? await hooks.executeTool(call.name, call.arguments)
+        : await executeTool(call.name, call.arguments, userId);
     } catch (err) {
       ok = false;
       output = err instanceof ToolError ? err.message : "The operation failed unexpectedly.";
     }
-    steps.push({
+    const step = {
       tool: call.name,
       summary: ok ? summarizeSuccess(call.name, output) : `${friendlyToolName(call.name)} reported a problem`,
       ok,
-    });
+    };
+    steps.push(step);
+    hooks.onStep?.(step);
     const clipped =
       output.length > MAX_TOOL_OUTPUT_CHARS
         ? `${output.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n[The rest of this tool result was too long to show in full. The action itself ran on the complete data.]`
@@ -212,6 +230,7 @@ export async function runAssistantTurn(
   user: { id: string; email: string },
   messages: UiMessage[],
   attachments: AttachmentNote[],
+  hooks: TurnHooks = {},
 ): Promise<TurnResult> {
   const history: ChatMessageInput[] = [
     { role: "system", content: systemPrompt(user.email, new Date().toISOString()) },
@@ -223,6 +242,7 @@ export async function runAssistantTurn(
   let requestId = "";
   let model = config.aiModel;
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    hooks.onProgress?.(round === 0 ? "Thinking" : "Writing the answer");
     const turn = await chatCompletion(history, TOOL_DEFINITIONS);
     requestId = turn.requestId || requestId;
     model = turn.model || model;
@@ -238,7 +258,7 @@ export async function runAssistantTurn(
         function: { name: call.name, arguments: call.arguments },
       })),
     });
-    await runToolCalls(user.id, turn.toolCalls, history, steps);
+    await runToolCalls(user.id, turn.toolCalls, history, steps, hooks);
   }
   // The model kept calling tools; let it summarise once more without tools.
   const final = await chatCompletion(history, []);

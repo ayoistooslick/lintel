@@ -62,6 +62,12 @@ LINTEL_UV_PATH=uv
 LINTEL_PYTHON_VERSION=3.11
 LINTEL_TABBYCAT_WORKERS=2
 
+# A Tabbycat release prepared during the image build (see the Dockerfile and
+# docs/tabbycat-build.md). When set, deployments copy these files and never run
+# npm, which is what makes the Vue build fit on a small host. Leave empty on a
+# machine that should prepare Tabbycat itself.
+LINTEL_TABBYCAT_BUNDLE_DIR=
+
 # Behavior on server restart.
 LINTEL_AUTO_RESTART=true
 LINTEL_SCHEDULER_ENABLED=true

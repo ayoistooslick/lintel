@@ -12,6 +12,7 @@ import {
 } from "./exec";
 import type { InstanceRow } from "../instances/service";
 import { instanceDbName, pgEnv } from "./postgres";
+import { venvDir } from "./prepare";
 
 const log = createLogger("runtime");
 
@@ -113,7 +114,9 @@ export async function startInstanceProcess(instance: InstanceRow): Promise<numbe
     );
   }
   const paths = instancePaths(instance);
-  const venvBin = path.join(config.cacheDir, "venvs", instance.tabbycat_version, "bin");
+  // Resolved through prepare.ts: a hosted image keeps the environment in the
+  // shared, read-only bundle instead of the writable cache.
+  const venvBin = path.join(venvDir(instance.tabbycat_version), "bin");
   const existing = running.get(instance.id);
   if (existing && (await isProcessAlive(existing.pid))) return existing.pid;
   writeInstanceSettings(instance);

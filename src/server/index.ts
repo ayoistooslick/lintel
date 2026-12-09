@@ -10,6 +10,7 @@ import { reconcileInstances } from "./boot";
 import { purgeExpiredSessions } from "./auth/sessions";
 import { startRateLimitJanitor } from "./lib/ratelimit";
 import { checkPrerequisites } from "./tabbycat/prereqs";
+import { recoverInterruptedOperations } from "./ai/operations";
 
 const log = createLogger("server");
 
@@ -101,6 +102,18 @@ async function main() {
       ? "Using LINTEL_PUBLIC_HOSTNAME; verify the panel allocation and external routing match this hostname."
       : "Public hostname is not configured. Use the panel allocation IP and port to construct the access URL; 0.0.0.0 is only the bind address.",
   });
+
+  // Assistant operations cannot survive a restart mid-turn. Close them out
+  // before serving so no operation stays "running" forever; the tournament
+  // work those tools started continues in the durable job queue.
+  try {
+    const recoveredOperations = recoverInterruptedOperations();
+    if (recoveredOperations.recovered > 0) {
+      log.info("closed out interrupted assistant operations", recoveredOperations);
+    }
+  } catch (err) {
+    log.warn("assistant operation recovery failed", { message: err instanceof Error ? err.message : String(err) });
+  }
 
   // Background reconciliation and prerequisite probing (non-fatal).
   void reconcileInstances()

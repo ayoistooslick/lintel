@@ -1,0 +1,133 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { getDb, now, parseJson, json } from "../db";
+import type { InstanceRow } from "./service";
+
+/**
+ * The ordered steps of a tournament deployment. Each one is recorded as it
+ * starts, so the status shown to an organiser (and to the assistant) says where
+ * a failure happened rather than only "failed".
+ */
+export const DEPLOY_STAGES = [
+  "record",
+  "database",
+  "code",
+  "dependencies",
+  "frontend",
+  "migrate",
+  "static",
+  "tournament",
+  "start",
+  "health",
+] as const;
+
+export type DeployStage = (typeof DEPLOY_STAGES)[number];
+
+export const DEPLOY_STAGE_LABELS: Record<DeployStage, string> = {
+  record: "Tournament record created",
+  database: "PostgreSQL database created",
+  code: "Tabbycat code checked out",
+  dependencies: "Python and Node dependencies prepared",
+  frontend: "Front-end assets prepared",
+  migrate: "Database schema migrated",
+  static: "Static files collected",
+  tournament: "Tournament created in Tabbycat",
+  start: "Tabbycat server started",
+  health: "Health check passed",
+};
+
+export interface DeployStageEntry {
+  stage: DeployStage;
+  label: string;
+  at: number;
+  ok: boolean;
+}
+
+export function resetDeployStages(instanceId: string): void {
+  getDb()
+    .query("UPDATE instances SET deploy_stage = '', deploy_stage_at = ?, deploy_stage_history = '[]' WHERE id = ?")
+    .run(now(), instanceId);
+}
+
+/** Record that a stage started. The history keeps every step, not just the last. */
+export function recordDeployStage(instanceId: string, stage: DeployStage): void {
+  const row = getDb().query("SELECT deploy_stage_history FROM instances WHERE id = ?").get(instanceId) as
+    | { deploy_stage_history: string }
+    | undefined;
+  const history = parseJson<DeployStageEntry[]>(row?.deploy_stage_history ?? "[]", []);
+  const entry: DeployStageEntry = { stage, label: DEPLOY_STAGE_LABELS[stage], at: now(), ok: true };
+  history.push(entry);
+  getDb()
+    .query("UPDATE instances SET deploy_stage = ?, deploy_stage_at = ?, deploy_stage_history = ? WHERE id = ?")
+    .run(stage, entry.at, json(history.slice(-30)), instanceId);
+}
+
+/** Mark the recorded stages as failed up to the one that broke. */
+export function failDeployStage(instanceId: string, stage: DeployStage | null, message: string): void {
+  const row = getDb().query("SELECT deploy_stage_history FROM instances WHERE id = ?").get(instanceId) as
+    | { deploy_stage_history: string }
+    | undefined;
+  const history = parseJson<DeployStageEntry[]>(row?.deploy_stage_history ?? "[]", []);
+  if (stage) {
+    const last = history[history.length - 1];
+    if (last && last.stage === stage) last.ok = false;
+    else history.push({ stage, label: DEPLOY_STAGE_LABELS[stage], at: now(), ok: false });
+  }
+  getDb()
+    .query("UPDATE instances SET deploy_stage_history = ?, deploy_stage_at = ?, last_error = ? WHERE id = ?")
+    .run(json(history.slice(-30)), now(), message.slice(0, 4000), instanceId);
+}
+
+export function readDeployStage(instance: InstanceRow): {
+  stage: DeployStage | null;
+  label: string | null;
+  at: number | null;
+  history: DeployStageEntry[];
+} {
+  const stage = (instance.deploy_stage ?? "") as DeployStage | "";
+  return {
+    stage: stage === "" ? null : stage,
+    label: stage === "" ? null : DEPLOY_STAGE_LABELS[stage] ?? stage,
+    at: instance.deploy_stage_at ?? null,
+    history: parseJson<DeployStageEntry[]>(instance.deploy_stage_history ?? "[]", []),
+  };
+}
+
+/**
+ * Whether rebuilding a failed tournament is safe.
+ *
+ * A rebuild replaces the code tree and re-runs migrations. It must never drop
+ * the tournament's database: a deployment that failed after the tournament was
+ * imported still holds the organiser's teams and rounds. The database is only
+ * recreated when this instance has never completed a deployment.
+ */
+export function canRebuildInstance(instance: InstanceRow): {
+  safe: boolean;
+  reason: string;
+  preservesData: boolean;
+} {
+  const marker = path.join(instance.dir, "deployed.json");
+  const everDeployed = existsSync(marker);
+  const status = instance.status;
+  if (status === "deploying" || status === "deleting") {
+    return {
+      safe: false,
+      reason: `This tournament is currently ${status}. Wait for that operation to finish before rebuilding it.`,
+      preservesData: everDeployed,
+    };
+  }
+  if (everDeployed) {
+    return {
+      safe: true,
+      reason:
+        "Rebuilding keeps the tournament database and its media: the code tree is replaced, migrations are re-run, and the existing tournament is left in place.",
+      preservesData: true,
+    };
+  }
+  return {
+    safe: true,
+    reason:
+      "This tournament never finished its first deployment, so rebuilding starts from a clean database. Nothing in it is lost because nothing was ever created.",
+    preservesData: false,
+  };
+}

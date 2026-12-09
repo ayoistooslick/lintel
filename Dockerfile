@@ -9,6 +9,7 @@ FROM oven/bun:1.4.5-debian
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     LINTEL_DATA_DIR=/var/lib/lintel \
+    LINTEL_TABBYCAT_BUNDLE_DIR=/opt/lintel-tabbycat \
     PORT=3000
 
 RUN apt-get update \
@@ -40,6 +41,12 @@ RUN bun install --frozen-lockfile
 
 COPY . .
 RUN bun run build
+
+# Tabbycat's Vue front end is compiled here, once. Building it at runtime needs
+# more memory than the free plan gives a service (Node aborts with "JavaScript
+# heap out of memory", then "build-vue exited with code 134"). Every tournament
+# copies these prepared files and never runs npm.
+RUN bun scripts/prebuild-tabbycat.ts
 
 RUN mkdir -p /var/lib/lintel
 

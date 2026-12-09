@@ -14,14 +14,24 @@ import { recordAudit } from "../lib/audit";
 import { getInstance, type InstanceRow } from "../instances/service";
 import { config } from "../config";
 import { createLogger } from "../lib/logger";
+import { newId } from "../lib/ids";
 import { aiConfigured } from "./agent";
-import { runAssistantTurn, type AttachmentNote, type UiMessage } from "./turn";
+import type { AttachmentNote, UiMessage } from "./turn";
+import { executeTool } from "./tools";
 import { storeChatAttachment } from "./attachments";
+import {
+  beginOperation,
+  executeToolOnce,
+  findOperationByKey,
+  getOperation,
+  launchOperation,
+  listOperations,
+  toOperationDto,
+} from "./operations";
 import {
   AI_FEEDBACK_TAGS,
   findAiReply,
   getAiUsage,
-  recordAiReply,
   refundAiMessage,
   reserveAiMessage,
   saveFeedback,
@@ -44,6 +54,13 @@ const bodySchema = z.object({
   instanceId: z.string().trim().min(1, "Choose a tournament for the conversation").optional(),
   messages: z.array(messageSchema).min(1).max(24),
   attachments: z.array(attachmentSchema).max(config.aiMaxAttachments).default([]),
+  /**
+   * Stable id for this message, chosen by the client. Sending the same value
+   * again returns the existing operation, so a retry after a dropped
+   * connection cannot create a second tournament.
+   */
+  requestId: z.string().trim().min(8).max(200).optional(),
+  conversationId: z.string().trim().max(200).optional(),
 });
 
 const feedbackSchema = z.object({
@@ -139,38 +156,47 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
       );
     }
 
-    const { messages, attachments, instanceId } = parsed.data;
+    const { messages, attachments, instanceId, conversationId } = parsed.data;
     if (messages[messages.length - 1]!.role !== "user") {
       throw badRequest("The last message must be from you.");
     }
     const instance = assertInstanceAccess(instanceId, user.id);
+    if (attachments.length > 0 && !instance) {
+      throw badRequest("Choose a tournament before attaching tournament data.");
+    }
 
-    // Store every attachment in full before the model runs. A file is never
-    // silently clipped: if it cannot be accepted, the person is told why and
-    // no message is charged.
+    // Store every attachment in full before the operation starts. A file is
+    // never silently clipped: if it cannot be accepted, the person is told why
+    // and no message is charged.
     const notes: AttachmentNote[] = [];
-    if (attachments.length > 0) {
-      if (!instance) throw badRequest("Choose a tournament before attaching tournament data.");
-      for (const attachment of attachments) {
-        const stored = await storeChatAttachment({
-          userId: user.id,
-          instanceId: instance.id,
-          filename: attachment.filename,
-          text: attachment.text,
-        });
-        notes.push({
-          uploadId: stored.uploadId,
-          filename: stored.filename,
-          size: stored.sizeBytes,
-          kind: stored.kind,
-          rows: stored.rows,
-          header: stored.header,
-          issues: stored.issues,
-          preview: stored.preview,
-          duplicate: stored.duplicate,
-          note: stored.note,
-        });
-      }
+    for (const attachment of attachments) {
+      const stored = await storeChatAttachment({
+        userId: user.id,
+        instanceId: instance!.id,
+        filename: attachment.filename,
+        text: attachment.text,
+      });
+      notes.push({
+        uploadId: stored.uploadId,
+        filename: stored.filename,
+        size: stored.sizeBytes,
+        kind: stored.kind,
+        rows: stored.rows,
+        header: stored.header,
+        issues: stored.issues,
+        preview: stored.preview,
+        duplicate: stored.duplicate,
+        note: stored.note,
+      });
+    }
+
+    const requestKey = parsed.data.requestId ?? newId("req");
+
+    // Idempotency: the same message key returns the operation that already
+    // exists. This is the server-side guard, not a frontend convention.
+    const existing = findOperationByKey(user.id, requestKey);
+    if (existing) {
+      return c.json({ operation: toOperationDto(existing), deduplicated: true, usage: getAiUsage(user.id) });
     }
 
     // Last gate before spending provider credit: the durable daily budget.
@@ -183,56 +209,66 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
       );
     }
 
-    try {
-      const result = await runAssistantTurn(
-        { id: user.id, email: user.email },
-        messages as UiMessage[],
-        notes,
-      );
-      if (result.requestId) recordAiReply(user.id, result.requestId, result.model);
+    const { operation, created } = beginOperation({
+      userId: user.id,
+      requestKey,
+      conversationId: conversationId ?? "default",
+      instanceId: instance?.id ?? null,
+      messages: messages as UiMessage[],
+      attachments: notes,
+    });
+    if (!created) {
+      refundAiMessage(user.id);
+      return c.json({ operation: toOperationDto(operation), deduplicated: true, usage: getAiUsage(user.id) });
+    }
 
-      recordAudit({
-        actorId: user.id,
-        actorEmail: user.email,
-        action: "ai.chat",
-        targetType: "instance",
-        targetId: instance?.id ?? "",
-        ip: clientIp(c),
-        meta: {
-          tools: result.steps.map((s) => s.tool).join(","),
-          attachments: notes.length,
-          model: result.model,
-        },
-      });
+    // The turn runs in the background: closing the app, locking the phone or a
+    // dropped connection no longer cancels the work.
+    launchOperation(operation, { id: user.id, email: user.email }, (tool, rawArgs) =>
+      executeToolOnce(operation.id, tool, rawArgs, () => executeTool(tool, rawArgs, user.id)),
+    );
 
-      const usage = getAiUsage(user.id);
-      return c.json({
-        reply: result.reply,
-        steps: result.steps,
-        requestId: result.requestId || undefined,
-        model: result.model,
+    recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: "ai.chat",
+      targetType: "instance",
+      targetId: instance?.id ?? "",
+      ip: clientIp(c),
+      meta: { operationId: operation.id, attachments: attachments.length },
+    });
+
+    const usage = getAiUsage(user.id);
+    return c.json(
+      {
+        operation: toOperationDto(getOperation(user.id, operation.id)!),
         usage,
         usageNote: usageNote(usage),
-        attachments: notes.map((note) => ({
-          uploadId: note.uploadId,
-          filename: note.filename,
-          kind: note.kind,
-          rows: note.rows,
-          problems: note.issues.filter((i) => i.severity === "error").length,
-          duplicate: note.duplicate,
-        })),
-        instance: instance
-          ? { id: instance.id, name: instance.name, slug: instance.slug, status: instance.status, url: `/t/${instance.slug}/` }
-          : null,
-      });
-    } catch (err) {
-      // A provider outage produced no answer, so give the message back rather
-      // than spending the person's budget on nothing.
-      if (err instanceof AppError && err.code === "service_unavailable") {
-        refundAiMessage(user.id);
-      }
-      throw err;
-    }
+      },
+      202,
+    );
+  });
+
+  /**
+   * Current state of one operation. Polled by the page, including after a
+   * reload, so an answer produced while the app was closed is still delivered.
+   */
+  app.get("/api/ai/operations/:id", (c) => {
+    const user = currentUser(c);
+    const operation = getOperation(user.id, c.req.param("id"));
+    if (!operation) throw badRequest("That assistant operation does not exist for this account.");
+    return c.json({ operation: toOperationDto(operation), usage: getAiUsage(user.id) });
+  });
+
+  /** Operation history for one conversation, used to recover missed results. */
+  app.get("/api/ai/operations", (c) => {
+    const user = currentUser(c);
+    const conversationId = (c.req.query("conversationId") ?? "default").slice(0, 200);
+    const limit = Math.min(50, Math.max(1, Number.parseInt(c.req.query("limit") ?? "20", 10) || 20));
+    return c.json({
+      operations: listOperations(user.id, conversationId, limit).map(toOperationDto),
+      usage: getAiUsage(user.id),
+    });
   });
 
   app.post("/api/ai/feedback", async (c) => {

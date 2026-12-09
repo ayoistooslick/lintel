@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, r
 import { config } from "../config";
 import { runCommand, runCommandOrThrow } from "../tabbycat/exec";
 import { ensureVersionReady, checkoutDir, venvDir, type Emit } from "../tabbycat/prepare";
+import { failDeployStage, recordDeployStage, resetDeployStages, type DeployStage } from "../instances/stages";
 import {
   instanceEnv,
   instancePaths,
@@ -75,24 +76,39 @@ function copyBuiltArtifacts(version: string, instance: InstanceRow, emit: Emit):
   });
 }
 
+/**
+ * Give an instance its own copy of the prepared release.
+ *
+ * The release was built once (in the image when hosted, in the cache
+ * otherwise), so a deployment copies it instead of cloning, installing and
+ * compiling. Every tournament keeps its own code tree, which is what the
+ * per-instance asset URL rewriting and settings file need.
+ */
+async function materialiseCheckout(version: string, dest: string, emit: Emit): Promise<void> {
+  const source = checkoutDir(version);
+  if (!existsSync(path.join(source, "tabbycat", "manage.py"))) {
+    throw new Error(
+      `The prepared Tabbycat ${version} release is missing from this server. Redeploy after the preparation step completes, or rebuild the container image.`,
+    );
+  }
+  emit(`Copying the prepared Tabbycat ${version} release`, { step: "code" });
+  mkdirSync(path.dirname(dest), { recursive: true });
+  rmSync(dest, { recursive: true, force: true });
+  cpSync(source, dest, {
+    recursive: true,
+    filter: (from) => !from.includes(`${path.sep}.git`) && !from.includes(`${path.sep}node_modules`),
+  });
+}
+
 async function cloneInstanceCode(instance: InstanceRow, emit: Emit): Promise<void> {
   const paths = instancePaths(instance);
   if (existsSync(path.join(paths.djangoDir, "manage.py"))) {
-    emit("Code tree already present; skipping clone", { step: "code" });
+    emit("Code tree already present; skipping the copy", { step: "code" });
     return;
   }
-  emit(`Cloning Tabbycat ${instance.tabbycat_version} for this instance`, { step: "code" });
-  mkdirSync(paths.code, { recursive: true });
-  await runCommandOrThrow(
-    "git",
-    ["clone", "--depth", "1", "--branch", instance.tabbycat_version, `file://${mirrorPath()}`, paths.code],
-    { timeoutMs: 180_000, env: GIT_ENV, onLine: (l) => emit(l, { level: "debug", step: "code" }) },
-  );
+  await materialiseCheckout(instance.tabbycat_version, paths.code, emit);
 }
 
-function mirrorPath(): string {
-  return path.join(config.cacheDir, "git-mirror");
-}
 
 async function runManage(
   instance: InstanceRow,
@@ -124,44 +140,56 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
   const setStep = (patch: Partial<InstanceRow>) => updateInstance(instanceId, patch);
 
   const previousStatus = instance.status;
+  // A rebuild of a tournament that already exists must keep its database and
+  // media. Only a first-time deployment starts from a clean database.
+  const everDeployed = existsSync(path.join(paths.root, "deployed.json"));
+  const recreate = !everDeployed && (previousStatus === "failed" || previousStatus === "error");
   try {
     setStep({ status: "deploying", last_error: null });
+    resetDeployStages(instanceId);
+    recordDeployStage(instanceId, "record");
     emit(`Deploying "${instance.name}" (${instance.slug}) on port ${instance.port}`, { step: "validate" });
 
+    // The code tree and collected static files are rebuilt. The data directory
+    // holds the tournament's uploaded media, so it survives a redeploy.
     if (existsSync(paths.root)) {
       emit("Cleaning up a previous partial deployment", { step: "validate" });
       await stopInstanceProcess(instance).catch(() => undefined);
-      rmSync(paths.root, { recursive: true, force: true });
+      for (const dir of [paths.code, paths.staticRoot, paths.logs]) {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
     for (const dir of [paths.root, paths.data, paths.media, paths.logs, paths.staticRoot, paths.importDir]) {
       mkdirSync(dir, { recursive: true });
     }
 
-    emit(`Preparing Tabbycat ${instance.tabbycat_version} (one-time per version)`, { step: "prepare" });
+    emit(`Preparing Tabbycat ${instance.tabbycat_version} (built once, reused)`, { step: "prepare" });
+    recordDeployStage(instanceId, "dependencies");
     await ensureVersionReady(instance.tabbycat_version, emit);
 
+    recordDeployStage(instanceId, "code");
     await cloneInstanceCode(instance, emit);
 
+    recordDeployStage(instanceId, "frontend");
     emit("Installing pre-built front-end assets", { step: "configure" });
     copyBuiltArtifacts(instance.tabbycat_version, instance, emit);
     writeInstanceSettings(instance);
 
+    recordDeployStage(instanceId, "database");
     emit("Provisioning the PostgreSQL database", { step: "migrate" });
     await ensurePostgresReady();
     if (!(await postgresAcceptingConnectionsLocal()) && !config.pgAdminUser) {
       throw new Error("PostgreSQL is not available. Lintel cannot deploy without a reachable database cluster.");
     }
-    const recreate = previousStatus === "failed" || previousStatus === "error";
-    if (recreate) emit("Previous deployment failed; starting from a clean database", { step: "migrate" });
+    if (recreate) emit("First deployment of this tournament; starting with a clean database", { step: "migrate" });
+    else if (everDeployed) emit("Keeping the existing tournament database and media", { step: "migrate" });
     await ensureInstanceDatabase(instance, { recreate });
 
-    // Note: postgresAcceptingConnectionsLocal is imported from postgres.ts and
-    // is intentionally not re-exported as postgresAcceptingConnections here.
-    ;
-
+    recordDeployStage(instanceId, "migrate");
     emit("Creating database schema (migrate)", { step: "migrate" });
     await runManage(instance, ["migrate", "--noinput"], emit, "migrate");
 
+    recordDeployStage(instanceId, "static");
     emit("Collecting static assets", { step: "static" });
     await runManage(instance, ["collectstatic", "--noinput"], emit, "static");
 
@@ -178,40 +206,54 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
       { step: "admin" },
     );
 
-    emit("Creating the tournament", { step: "tournament" });
-    await runManage(
-      instance,
-      [
-        "importtournament",
-        // Options before the positional path: Tabbycat's parser rejects
-        // positional arguments that follow option flags.
-        "--importer",
-        "anorak",
-        "--slug",
-        instance.slug,
-        "--name",
-        instance.name,
-        "--short-name",
-        instance.slug,
-        "--auto-rounds",
-        String(instance.rounds),
-        "--force",
-        paths.importDir,
-      ],
-      emit,
-      "tournament",
-    );
+    recordDeployStage(instanceId, "tournament");
+    const alreadyExists = await tournamentExists(instance, emit);
+    if (alreadyExists) {
+      // Re-running the importer over live data would reset the tournament's
+      // teams, rounds and draws. A rebuild only needs the code and schema.
+      emit(`Tournament ${instance.slug} already exists; keeping its teams, rounds and results`, { step: "tournament" });
+    } else {
+      emit("Creating the tournament", { step: "tournament" });
+      await runManage(
+        instance,
+        [
+          "importtournament",
+          // Options before the positional path: Tabbycat's parser rejects
+          // positional arguments that follow option flags.
+          "--importer",
+          "anorak",
+          "--slug",
+          instance.slug,
+          "--name",
+          instance.name,
+          "--short-name",
+          instance.slug,
+          "--auto-rounds",
+          String(instance.rounds),
+          "--force",
+          paths.importDir,
+        ],
+        emit,
+        "tournament",
+      );
+    }
 
+    recordDeployStage(instanceId, "start");
     emit("Starting the application server", { step: "start" });
     const pid = await startInstanceProcess(instance);
     setStep({ pid });
 
+    recordDeployStage(instanceId, "health");
     emit("Verifying that the instance responds", { step: "verify" });
     const probe = await waitForHealthy({ ...instance, pid }, 60_000);
     if (!probe.ok) {
       throw new Error(`Instance did not become healthy: ${probe.message}`);
     }
 
+    writeFileSync(
+      path.join(paths.root, "deployed.json"),
+      JSON.stringify({ at: new Date().toISOString(), version: instance.tabbycat_version, pid }, null, 2),
+    );
     setStep({
       status: "running",
       pid,
@@ -228,9 +270,35 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
     const message = err instanceof Error ? err.message : String(err);
     emit(`Deployment failed: ${message}`, { level: "error", step: "failed" });
     await stopInstanceProcess(instance).catch(() => undefined);
+    const failedStage = (getInstance(instanceId)?.deploy_stage ?? "") as DeployStage | "";
+    failDeployStage(instanceId, failedStage === "" ? null : failedStage, message);
     setStep({ status: "failed", last_error: message, pid: null, health_status: "unhealthy", health_message: message });
     throw err;
   }
+}
+
+/** True when this tournament's Tabbycat row is already in the database. */
+async function tournamentExists(instance: InstanceRow, emit: Emit): Promise<boolean> {
+  const venvPython = path.join(venvDir(instance.tabbycat_version), "bin", "python");
+  const check = await runCommand(
+    venvPython,
+    [
+      "manage.py",
+      "shell",
+      "-c",
+      `from tournaments.models import Tournament; print("LINTEL_EXISTS=" + ("1" if Tournament.objects.filter(slug=${JSON.stringify(instance.slug)}).exists() else "0"))`,
+    ],
+    {
+      cwd: instancePaths(instance).djangoDir,
+      timeoutMs: 120_000,
+      env: { ...GIT_ENV, ...instanceEnv(instance) },
+      onLine: (line) => emit(line, { level: "debug", step: "tournament" }),
+    },
+  );
+  if (check.code !== 0) {
+    throw new Error(`Could not check whether ${instance.slug} already exists: ${check.stderr.trim().slice(-600) || "command failed"}`);
+  }
+  return check.stdout.includes("LINTEL_EXISTS=1");
 }
 
 export async function startStoppedInstance(instanceId: string, emit: Emit): Promise<number> {
@@ -347,15 +415,9 @@ export async function updateInstanceVersion(
 
   // The previous code tree stays recoverable from the git mirror, so rollback
   // re-clones the old tag instead of keeping a second full tree on disk.
-  emit("Cloning the new version", { step: "update" });
+  emit("Copying the new version", { step: "update" });
   const nextDir = `${paths.code}.next`;
-  rmSync(nextDir, { recursive: true, force: true });
-  mkdirSync(nextDir, { recursive: true });
-  await runCommandOrThrow(
-    "git",
-    ["clone", "--depth", "1", "--branch", targetVersion, `file://${mirrorPath()}`, nextDir],
-    { timeoutMs: 180_000, env: GIT_ENV, onLine: (l) => emit(l, { level: "debug", step: "update" }) },
-  );
+  await materialiseCheckout(targetVersion, nextDir, emit);
 
   const updated: InstanceRow = { ...instance, tabbycat_version: targetVersion };
   emit("Installing front-end assets", { step: "update" });
@@ -396,13 +458,8 @@ export async function updateInstanceVersion(
     emit("Rolling back to the previous version", { step: "rollback" });
     try {
       await stopInstanceProcess(updated).catch(() => undefined);
-      // Restore previous code by re-cloning the old version (cheap, mirrored).
-      rmSync(paths.code, { recursive: true, force: true });
-      mkdirSync(paths.code, { recursive: true });
-      await runCommand("git", ["clone", "--depth", "1", "--branch", fromVersion, `file://${mirrorPath()}`, paths.code], {
-        timeoutMs: 180_000,
-        env: GIT_ENV,
-      });
+      // Restore the previous code from the prepared local release.
+      await materialiseCheckout(fromVersion, paths.code, emit);
       copyBuiltArtifacts(fromVersion, instance, emit);
       writeInstanceSettings(instance);
       await runCommand(path.join(venvDir(fromVersion), "bin", "python"), ["manage.py", "migrate", "--noinput"], {

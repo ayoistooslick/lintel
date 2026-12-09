@@ -5,6 +5,7 @@ import { newId } from "../../src/server/lib/ids";
 import { createApp } from "../../src/server/http/app";
 import type { Hono } from "hono";
 import type { AppEnv } from "../../src/server/http/app";
+import type { AiOperationDto } from "../../src/shared/types";
 
 export function freshDb(): void {
   runMigrations();
@@ -78,6 +79,83 @@ export async function api(
   // rate-limit buckets do not leak between tests.
   if (!headers["x-forwarded-for"]) headers["x-forwarded-for"] = `10.9.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}`;
   return app.request(path, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) });
+}
+
+/**
+ * Send a chat message and wait for its durable operation to settle.
+ *
+ * The route answers 202 as soon as the operation is recorded; the turn runs in
+ * the background. These helpers keep the older test expectations (a reply, its
+ * steps, a status that reflects provider failures) meaningful.
+ */
+export interface ChatOutcome {
+  /** 202 accepted, or the error status from the route itself. */
+  status: number;
+  operation: AiOperationDto | null;
+  reply: string | null;
+  steps: { tool: string; summary: string; ok: boolean }[];
+  attachments: { filename: string; rows: number; kind: string | null }[];
+  error: string | null;
+  errorKind: string | null;
+  /** The first response body, including usage at the moment of acceptance. */
+  body: { usage?: unknown; error?: { code: string; message: string } };
+}
+
+export async function waitForOperation(
+  app: Hono<AppEnv>,
+  user: TestUser,
+  operationId: string,
+  timeoutMs = 15_000,
+): Promise<AiOperationDto> {
+  const deadline = Date.now() + timeoutMs;
+  let last: AiOperationDto | null = null;
+  while (Date.now() < deadline) {
+    const res = await api(app, "GET", `/api/ai/operations/${operationId}`, { user });
+    if (res.status === 200) {
+      const body = (await res.json()) as { operation: AiOperationDto };
+      last = body.operation;
+      if (last.status !== "queued" && last.status !== "running") return last;
+    }
+    await Bun.sleep(25);
+  }
+  if (last) return last;
+  throw new Error(`operation ${operationId} did not settle in ${timeoutMs}ms`);
+}
+
+export async function chatAndWait(
+  app: Hono<AppEnv>,
+  user: TestUser,
+  body: unknown,
+): Promise<ChatOutcome> {
+  const res = await api(app, "POST", "/api/ai/chat", { user, body });
+  const payload = (await res.json().catch(() => ({}))) as ChatOutcome["body"] & {
+    operation?: AiOperationDto;
+  };
+  if (!res.ok || !payload.operation) {
+    return {
+      status: res.status,
+      operation: null,
+      reply: null,
+      steps: [],
+      attachments: [],
+      error: payload.error?.message ?? null,
+      errorKind: payload.error?.code ?? null,
+      body: payload,
+    };
+  }
+  const operation = await waitForOperation(app, user, payload.operation.id);
+  const result = operation.result;
+  return {
+    // A provider failure keeps its old meaning: the request could not be served.
+    status: operation.status === "succeeded" ? 200 : operation.errorKind === "provider" || operation.errorKind === "timeout" ? 503 : 200,
+    operation,
+    reply: result?.reply ?? null,
+    steps: operation.steps,
+    attachments: result?.attachments ?? [],
+    error: operation.error,
+    errorKind: operation.errorKind,
+    body: payload,
+  };
 }
 
 export function insertUserDirect(email: string, role: "user" | "admin" = "user"): string {

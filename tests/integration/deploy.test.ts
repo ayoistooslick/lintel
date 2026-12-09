@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import path from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { config } from "../../src/server/config";
 import { getDb } from "../../src/server/db";
 import { runMigrations } from "../../src/server/db/migrate";
@@ -8,6 +8,8 @@ import { createInstanceRow, getInstance, updateInstance } from "../../src/server
 import { createBackup, getBackup, restoreBackup, listBackups } from "../../src/server/maintenance/backups";
 import { deployInstance, destroyInstance, healthCheckInstance } from "../../src/server/providers/localProcess";
 import { instancePaths } from "../../src/server/tabbycat/runtime";
+import { checkoutDir } from "../../src/server/tabbycat/prepare";
+import { readDeployStage } from "../../src/server/instances/stages";
 import { instanceDbName, runInstanceSql, tableCounts } from "../../src/server/tabbycat/postgres";
 import { newId } from "../../src/server/lib/ids";
 import { hashPassword } from "../../src/server/lib/crypto";
@@ -105,6 +107,83 @@ describe("real Tabbycat deployment lifecycle", () => {
     expect(health.httpStatus).toBeLessThan(500);
   }, 600_000);
 
+  test("deploys a second tournament and reuses the prepared release", async () => {
+    // The first deployment must already have run, so the release is prepared.
+    const first = getInstance(instanceId)!;
+    expect(first.status).toBe("running");
+    const prepared = checkoutDir(first.tabbycat_version);
+    const builtAt = statSync(path.join(prepared, "tabbycat", "static", "vue", "js", "app.js")).mtimeMs;
+
+    const secondSlug = process.env.LINTEL_IT_SLUG_2 ?? "it-second";
+    const existing = getDb().query("SELECT id FROM instances WHERE slug = ?").get(secondSlug) as
+      | { id: string }
+      | undefined;
+    const second = existing
+      ? getInstance(existing.id)!
+      : createInstanceRow({
+          userId,
+          name: "Second Integration Tournament",
+          slug: secondSlug,
+          version: first.tabbycat_version,
+          rounds: 3,
+          dir: path.join(config.instancesDir, secondSlug),
+        });
+
+    // Serialized per instance, but this is a separate tournament: deploying it
+    // must not touch the first one's files or database.
+    await deployInstance(second.id, emit);
+    const running = getInstance(second.id)!;
+    expect(running.status).toBe("running");
+    expect(running.health_status).toBe("healthy");
+    expect(instanceDbName(running)).not.toBe(instanceDbName(getInstance(instanceId)!));
+    expect(running.dir).not.toBe(getInstance(instanceId)!.dir);
+
+    const res = await fetch(`http://127.0.0.1:${running.port}/${secondSlug}/`);
+    expect(res.status).toBe(200);
+
+    // The shared release was used, not rebuilt: the built bundle is untouched,
+    // no node_modules is shipped into either instance, and the stage history
+    // shows the assets came from the image bundle.
+    expect(statSync(path.join(prepared, "tabbycat", "static", "vue", "js", "app.js")).mtimeMs).toBe(builtAt);
+    expect(existsSync(path.join(instancePaths(running).code, "node_modules"))).toBe(false);
+    expect(existsSync(path.join(instancePaths(getInstance(instanceId)!).code, "node_modules"))).toBe(false);
+    const stages = readDeployStage(running).history.map((entry) => entry.stage);
+    expect(stages).toContain("frontend");
+    expect(stages.at(-1)).toBe("health");
+
+    // Each instance rewrites the Vue asset prefix for its own address.
+    const bundle = readFileSync(path.join(instancePaths(running).code, "tabbycat", "static", "vue", "js", "app.js"), "utf8");
+    expect(bundle).toContain(`/t/${secondSlug}/static/vue/`);
+    const firstBundle = readFileSync(
+      path.join(instancePaths(getInstance(instanceId)!).code, "tabbycat", "static", "vue", "js", "app.js"),
+      "utf8",
+    );
+    expect(firstBundle).toContain(`/t/${slug}/static/vue/`);
+  }, 600_000);
+
+  test("rebuilds a failed tournament without dropping its data", async () => {
+    const running = getInstance(instanceId)!;
+    expect(running.status).toBe("running");
+    const dbName = instanceDbName(running);
+
+    // A change the organiser made after deployment. A rebuild must keep it.
+    await runInstanceSql(dbName, "UPDATE tournaments_tournament SET name = 'REBUILD-KEEP'");
+    expect(await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament")).toBe("REBUILD-KEEP");
+
+    // Fail the record the way a late deployment failure would, then rebuild.
+    updateInstance(instanceId, { status: "failed", pid: null, last_error: "forced failure for the rebuild test" });
+    await deployInstance(instanceId, emit);
+
+    const after = getInstance(instanceId)!;
+    expect(after.status).toBe("running");
+    expect(instanceDbName(after)).toBe(dbName);
+    expect(await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament")).toBe("REBUILD-KEEP");
+    // The importer must not have re-run and reset the tournament.
+    expect(existsSync(path.join(after.dir, "deployed.json"))).toBe(true);
+    expect(existsSync(path.join(after.dir, "deployed.json"))).toBe(true);
+    expect(after.deploy_stage).toBe("health");
+  }, 600_000);
+
   test("backs up, verifies, and restores the tournament data", async () => {
     const running = getInstance(instanceId)!;
     expect(running.status).toBe("running");
@@ -121,6 +200,7 @@ describe("real Tabbycat deployment lifecycle", () => {
 
     // Mutate data, then restore it away.
     const dbName = instanceDbName(getInstance(instanceId)!);
+    const nameAtBackup = await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament");
     await runInstanceSql(dbName, "UPDATE tournaments_tournament SET name = 'WRECKED-BY-TEST'");
     expect(await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament")).toBe("WRECKED-BY-TEST");
 
@@ -130,7 +210,7 @@ describe("real Tabbycat deployment lifecycle", () => {
 
     const afterRestore = await tableCounts(dbName);
     expect(afterRestore.tournaments_tournament ?? 0).toBeGreaterThanOrEqual(1);
-    expect(await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament")).toBe("Integration Tournament");
+    expect(await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament")).toBe(nameAtBackup);
 
     // The restored instance serves again.
     const health = await healthCheckInstance(instanceId);

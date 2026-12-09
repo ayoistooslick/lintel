@@ -16,7 +16,7 @@ import {
 import { api, useApi, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Badge, ErrorBanner } from "../components/ui";
-import type { AiUsageDto, InstanceDto } from "../shared/types";
+import type { AiErrorKind, AiOperationDto, AiUsageDto, InstanceDto } from "../shared/types";
 
 interface Step {
   tool: string;
@@ -49,13 +49,29 @@ interface PendingFile {
   id: string;
 }
 
-interface ChatResponse {
-  reply: string;
-  steps?: Step[];
-  requestId?: string;
+interface ChatStartResponse {
+  operation: AiOperationDto;
   usage?: AiUsageDto;
-  usageNote?: string;
-  attachments?: AttachmentSummary[];
+  deduplicated?: boolean;
+}
+
+/**
+ * A request that has been sent but not yet answered. It is stored before the
+ * network call, so closing the tab, locking the phone or losing the connection
+ * leaves enough behind to recover the same operation instead of starting a new
+ * one.
+ */
+interface PendingRequest {
+  requestKey: string;
+  conversationId: string;
+  operationId?: string;
+  payload?: {
+    instanceId?: string;
+    messages: { role: "user" | "assistant"; content: string }[];
+    attachments: { filename: string; size: number; text: string }[];
+  };
+  text?: string;
+  attachmentNames?: string[];
 }
 
 interface AiStatus {
@@ -81,6 +97,76 @@ function storageKey(userId: string | undefined): string {
 
 function newId(): string {
   return `m${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+}
+
+function uuid(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  }
+}
+
+/**
+ * One conversation per account, kept across reloads. The server groups
+ * operations by it, so a result produced while the app was closed can be found
+ * again.
+ */
+function conversationId(userId: string | undefined): string {
+  const key = `lintel-chat-conv:${userId ?? "anon"}`;
+  try {
+    const existing = localStorage.getItem(key);
+    if (existing) return existing;
+    const created = uuid();
+    localStorage.setItem(key, created);
+    return created;
+  } catch {
+    return "default";
+  }
+}
+
+function pendingKey(userId: string | undefined): string {
+  return `lintel-chat-pending:${userId ?? "anon"}`;
+}
+
+function loadPending(userId: string | undefined): PendingRequest | null {
+  try {
+    const raw = localStorage.getItem(pendingKey(userId));
+    return raw ? (JSON.parse(raw) as PendingRequest) : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePending(userId: string | undefined, pending: PendingRequest | null): void {
+  try {
+    if (pending) localStorage.setItem(pendingKey(userId), JSON.stringify(pending));
+    else localStorage.removeItem(pendingKey(userId));
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+/** Plain-language explanation for each way an operation can stop. */
+function describeFailure(kind: AiErrorKind | null, fallback: string): string {
+  switch (kind) {
+    case "network":
+      return "Your connection dropped before Lintel could answer. The work continues on the server — check this page again in a moment.";
+    case "timeout":
+      return "Lintel's server took too long to answer. The work may still be running; check this page again in a moment.";
+    case "backend_unavailable":
+      return "Lintel's server is restarting or unavailable. The work was saved and will not run twice.";
+    case "server_restart":
+      return fallback;
+    case "provider":
+      return fallback;
+    case "tool":
+      return `The action did not complete: ${fallback}`;
+    case "job":
+      return `A background job failed: ${fallback}`;
+    default:
+      return fallback;
+  }
 }
 
 function loadHistory(userId: string | undefined): ChatMessage[] {
@@ -114,6 +200,7 @@ export function AssistantPage() {
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadHistory(user?.id));
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
+  const [operation, setOperation] = useState<AiOperationDto | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [lastUsage, setLastUsage] = useState<AiUsageDto | null>(null);
@@ -121,6 +208,10 @@ export function AssistantPage() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const timezoneSynced = useRef(false);
+  // A stable conversation id groups operations on the server, so a result can
+  // be recovered after the app was closed.
+  const conversation = useRef(conversationId(user?.id));
+  const following = useRef<string | null>(null);
 
   const instances = useApi<{ instances: InstanceDto[] }>("/api/instances");
   const ai = useApi<AiStatus>("/api/ai/status");
@@ -128,6 +219,9 @@ export function AssistantPage() {
   // Signing in as a different person must not show the previous person's chat.
   useEffect(() => {
     setMessages(loadHistory(user?.id));
+    conversation.current = conversationId(user?.id);
+    setOperation(null);
+    following.current = null;
   }, [user?.id]);
 
   useEffect(() => {
@@ -212,6 +306,115 @@ export function AssistantPage() {
     if (next.length > 0) setFiles((prev) => [...prev, ...next]);
   };
 
+  /** Show a settled operation as a chat message, exactly once. */
+  const applyFinished = (op: AiOperationDto, meta?: PendingRequest) => {
+    const result = op.result;
+    if (op.status === "succeeded" && result) {
+      setMessages((prev) =>
+        prev.some((m) => m.id === `op-${op.id}`)
+          ? prev
+          : [
+              ...prev,
+              {
+                id: `op-${op.id}`,
+                role: "assistant",
+                content: result.reply,
+                steps: op.steps,
+                requestId: result.requestId,
+                attachmentSummary: result.attachments,
+              },
+            ],
+      );
+      setFiles([]);
+    } else if (op.status === "failed") {
+      const message = describeFailure(op.errorKind, op.error ?? "The assistant could not finish this request.");
+      setMessages((prev) =>
+        prev.some((m) => m.id === `op-${op.id}`)
+          ? prev
+          : [...prev, { id: `op-${op.id}`, role: "assistant", content: message, steps: op.steps, failed: true }],
+      );
+      // Nothing is lost: what the person typed stays in the box, and sending it
+      // again reuses the same operation instead of acting twice.
+      if (meta?.text) setInput(meta.text);
+    }
+    setOperation(op);
+    setPending(false);
+    following.current = null;
+    savePending(user?.id, null);
+    void api
+      .get<{ usage: AiUsageDto }>("/api/ai/usage")
+      .then((res) => setLastUsage(res.usage))
+      .catch(() => undefined);
+    void api
+      .get<{ instances: InstanceDto[] }>("/api/instances")
+      .then(() => instances.refresh())
+      .catch(() => undefined);
+    ai.refresh();
+  };
+
+  /**
+   * Poll an operation until it settles. The connection may drop at any point;
+   * the loop retries quietly because the work is on the server, not here.
+   */
+  const followOperation = async (id: string, meta?: PendingRequest) => {
+    following.current = id;
+    setPending(true);
+    let failures = 0;
+    for (;;) {
+      if (following.current !== id) return;
+      try {
+        const res = await api.get<{ operation: AiOperationDto }>(`/api/ai/operations/${id}`);
+        failures = 0;
+        setOperation(res.operation);
+        if (res.operation.status !== "running" && res.operation.status !== "queued") {
+          applyFinished(res.operation, meta);
+          return;
+        }
+      } catch {
+        failures += 1;
+        if (failures >= 5) setOperation((prev) => prev);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+  };
+
+  /** Send (or re-send with the same key) a request and follow it. */
+  const postRequest = async (record: PendingRequest) => {
+    setPending(true);
+    setOperation(null);
+    try {
+      const res = await api.post<ChatStartResponse>("/api/ai/chat", {
+        instanceId: record.payload?.instanceId,
+        messages: record.payload?.messages ?? [],
+        attachments: record.payload?.attachments ?? [],
+        requestId: record.requestKey,
+        conversationId: record.conversationId,
+      });
+      record.operationId = res.operation.id;
+      savePending(user?.id, record);
+      setOperation(res.operation);
+      if (res.usage) setLastUsage(res.usage);
+      await followOperation(res.operation.id, record);
+    } catch (err) {
+      const apiError = err instanceof ApiError ? err : null;
+      const kind = (apiError?.code === "rate_limited" ? null : apiError?.code ?? "network") as AiErrorKind | null;
+      // Keep the request so a retry reuses the same key: a tournament created
+      // before the connection dropped is not created a second time.
+      savePending(user?.id, record);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: newId(),
+          role: "assistant",
+          content: describeFailure(kind, apiError?.message ?? "The message could not be sent. It is still in the box."),
+          failed: true,
+        },
+      ]);
+      if (record.text) setInput(record.text);
+      setPending(false);
+    }
+  };
+
   const send = async () => {
     const text = input.trim();
     if ((!text && files.length === 0) || pending || outOfMessages || aiUnavailable) return;
@@ -219,12 +422,6 @@ export function AssistantPage() {
     setFeedbackError(null);
     const sentFiles = files;
     const attachmentNames = sentFiles.map((f) => f.file.name);
-    setMessages((prev) => [
-      ...prev,
-      { id: newId(), role: "user", content: text || "Here are the files.", attachmentNames },
-    ]);
-    setInput("");
-    setPending(true);
 
     // The browser sends the exact bytes it was given; the server stores the
     // whole file and gives the model a summary plus an upload id.
@@ -233,7 +430,6 @@ export function AssistantPage() {
       const body = await pendingFile.file.text().catch(() => null);
       if (body === null) {
         setFileError(`"${pendingFile.file.name}" could not be read. Attach it again.`);
-        setPending(false);
         setInput(text);
         return;
       }
@@ -243,52 +439,76 @@ export function AssistantPage() {
     const history = messages.slice(-MAX_HISTORY).map((m) => ({ role: m.role, content: m.content }));
     history.push({ role: "user", content: text || "(files attached)" });
 
-    try {
-      const res = await api.post<ChatResponse>("/api/ai/chat", {
-        instanceId: instanceId || undefined,
-        messages: history,
-        attachments,
-      });
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: newId(),
-          role: "assistant",
-          content: res.reply,
-          steps: res.steps ?? [],
-          requestId: res.requestId,
-          attachmentSummary: res.attachments,
-        },
-      ]);
-      setFiles([]);
-      if (res.usage) setLastUsage(res.usage);
-      instances.refresh();
-    } catch (err) {
-      const message = err instanceof ApiError ? err.message : err instanceof Error ? err.message : String(err);
-      // Keep the person's words and files so nothing has to be retyped.
-      setInput(text);
-      setFiles(sentFiles);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: newId(),
-          role: "assistant",
-          content:
-            err instanceof ApiError && err.code === "rate_limited"
-              ? message
-              : `${message} Your message was not lost — it is still in the box, so you can try again.`,
-          failed: true,
-        },
-      ]);
-      if (err instanceof ApiError && err.details && typeof err.details === "object" && "usage" in err.details) {
-        setLastUsage((err.details as { usage: AiUsageDto }).usage);
-      }
-      ai.refresh();
-      instances.refresh();
-    } finally {
-      setPending(false);
-    }
+    const record: PendingRequest = {
+      requestKey: uuid(),
+      conversationId: conversation.current,
+      payload: { instanceId: instanceId || undefined, messages: history, attachments },
+      text,
+      attachmentNames,
+    };
+    // Saved before the network call: a reload mid-send resumes this request.
+    savePending(user?.id, record);
+    setMessages((prev) => [
+      ...prev,
+      { id: newId(), role: "user", content: text || "Here are the files.", attachmentNames },
+    ]);
+    setInput("");
+    await postRequest(record);
   };
+
+  // Recover work that outlived the page: an unfinished operation, or a result
+  // that arrived while the app was closed.
+  useEffect(() => {
+    if (!user) return;
+    const stored = loadPending(user.id);
+    if (stored?.operationId) {
+      void followOperation(stored.operationId, stored);
+    } else if (stored?.payload) {
+      void postRequest(stored);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    void api
+      .get<{ operations: AiOperationDto[] }>(
+        `/api/ai/operations?conversationId=${encodeURIComponent(conversation.current)}`,
+      )
+      .then((res) => {
+        if (cancelled) return;
+        const missing = res.operations
+          .filter((op) => op.status === "succeeded" || op.status === "failed")
+          .reverse();
+        if (missing.length === 0) return;
+        setMessages((prev) => {
+          const next = [...prev];
+          for (const op of missing) {
+            const id = `op-${op.id}`;
+            if (next.some((m) => m.id === id)) continue;
+            const outcome = op.result;
+            if (op.status === "succeeded" && outcome) {
+              next.push({ id, role: "assistant", content: outcome.reply, steps: op.steps, requestId: outcome.requestId });
+            } else if (op.status === "failed") {
+              next.push({
+                id,
+                role: "assistant",
+                content: describeFailure(op.errorKind, op.error ?? "That request did not finish."),
+                steps: op.steps,
+                failed: true,
+              });
+            }
+          }
+          return next;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
 
   const rate = async (message: ChatMessage, rating: "up" | "down") => {
     if (!message.requestId) return;
@@ -388,9 +608,16 @@ export function AssistantPage() {
           ))}
 
           {pending ? (
-            <div className="flex items-center gap-2 text-sm text-haze">
-              <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
-              Working — creating a tournament, importing files and backups can take a minute…
+            <div className="flex flex-col gap-1 text-sm text-haze">
+              <div className="flex items-center gap-2">
+                <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+                {operation?.progress.at(-1)?.label ?? "Working"} — this keeps running if you close the app.
+              </div>
+              {operation && operation.steps.length > 0 ? (
+                <p className="pl-6 text-xs text-faint">
+                  {operation.steps.filter((s) => s.ok).map((s) => s.summary).join(" · ")}
+                </p>
+              ) : null}
             </div>
           ) : null}
 

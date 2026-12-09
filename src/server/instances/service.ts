@@ -3,6 +3,7 @@ import { config } from "../config";
 import { isValidSlug, newId } from "../lib/ids";
 import { conflict, validationFailed } from "../lib/errors";
 import { createLogger } from "../lib/logger";
+import { canRebuildInstance, readDeployStage } from "./stages";
 import type { HealthStatus, InstanceDto, InstanceStatus } from "../../shared/types";
 
 const log = createLogger("instances");
@@ -26,6 +27,9 @@ export interface InstanceRow {
   health_checked_at: number | null;
   last_error: string | null;
   deploy_job_id: string | null;
+  deploy_stage: string;
+  deploy_stage_at: number | null;
+  deploy_stage_history: string;
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
@@ -224,5 +228,7 @@ export function toInstanceDto(row: InstanceRow): InstanceDto {
     /** Whether the tournament has an administrator account Lintel can sign you into. */
     hasAdminAccount: Boolean(row.admin_username),
     adminAccount: row.admin_username || null,
+    deployStage: readDeployStage(row),
+    canRebuild: canRebuildInstance(row),
   };
 }

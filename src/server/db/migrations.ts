@@ -238,4 +238,53 @@ ALTER TABLE backups ADD COLUMN storage_driver TEXT;
 CREATE INDEX idx_backups_storage_key ON backups(storage_key);
 `,
   },
+  {
+    version: 5,
+    name: "durable_ai_operations_and_deploy_stages",
+    sql: `
+-- Where a deployment got to, so a failure names the real stage instead of just
+-- turning the tournament "failed".
+ALTER TABLE instances ADD COLUMN deploy_stage TEXT NOT NULL DEFAULT '';
+ALTER TABLE instances ADD COLUMN deploy_stage_at INTEGER;
+ALTER TABLE instances ADD COLUMN deploy_stage_history TEXT NOT NULL DEFAULT '[]';
+
+-- A long assistant request is an operation with its own identity, not an HTTP
+-- request. The request key makes a repeat of the same message return the same
+-- operation instead of running it twice.
+CREATE TABLE ai_operations (
+  id              TEXT PRIMARY KEY,
+  user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  request_key     TEXT NOT NULL,
+  conversation_id TEXT NOT NULL DEFAULT '',
+  instance_id     TEXT,
+  status          TEXT NOT NULL CHECK (status IN ('queued','running','succeeded','failed')),
+  request         TEXT NOT NULL,
+  result          TEXT,
+  error           TEXT,
+  error_kind      TEXT,
+  progress        TEXT NOT NULL DEFAULT '[]',
+  steps           TEXT NOT NULL DEFAULT '[]',
+  created_at      INTEGER NOT NULL,
+  started_at      INTEGER,
+  finished_at     INTEGER,
+  heartbeat_at    INTEGER,
+  updated_at      INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX idx_ai_operations_request ON ai_operations(user_id, request_key);
+CREATE INDEX idx_ai_operations_conversation ON ai_operations(user_id, conversation_id, created_at);
+
+-- One row per tool call. A retried operation finds the recorded result and
+-- returns it rather than creating a second tournament, import or backup.
+CREATE TABLE ai_operation_calls (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  operation_id TEXT NOT NULL REFERENCES ai_operations(id) ON DELETE CASCADE,
+  call_key     TEXT NOT NULL,
+  tool         TEXT NOT NULL,
+  ok           INTEGER NOT NULL,
+  output       TEXT NOT NULL,
+  created_at   INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX idx_ai_operation_calls_key ON ai_operation_calls(operation_id, call_key);
+`,
+  },
 ];

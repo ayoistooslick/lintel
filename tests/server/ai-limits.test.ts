@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Hono } from "hono";
-import { api, createUser, freshDb, makeApp, type TestUser } from "./helpers";
+import { chatAndWait, createUser, freshDb, makeApp, type ChatOutcome, type TestUser } from "./helpers";
 import { config } from "../../src/server/config";
 import { getDb } from "../../src/server/db";
 import type { AppEnv } from "../../src/server/http/app";
@@ -29,8 +29,12 @@ function stubProvider(): void {
   }) as unknown as typeof fetch;
 }
 
-function chat(app: Hono<AppEnv>, user: TestUser, body: unknown = { messages: [{ role: "user", content: "hi" }] }) {
-  return api(app, "POST", "/api/ai/chat", { user, body });
+function chat(
+  app: Hono<AppEnv>,
+  user: TestUser,
+  body: unknown = { messages: [{ role: "user", content: "hi" }] },
+): Promise<ChatOutcome> {
+  return chatAndWait(app, user, body);
 }
 
 beforeEach(() => {
@@ -54,19 +58,18 @@ describe("daily AI message limit", () => {
     for (let i = 0; i < 5; i++) {
       const res = await chat(app, user);
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { usage: { remaining: number } };
-      expect(body.usage.remaining).toBe(4 - i);
+      const usage = res.body.usage as { remaining: number };
+      expect(usage.remaining).toBe(4 - i);
     }
     expect(providerCalls).toBe(5);
 
     const sixth = await chat(app, user);
     expect(sixth.status).toBe(429);
-    const body = (await sixth.json()) as {
-      error: { message: string; details: { reason: string; usage: { remaining: number; limit: number } } };
-    };
-    expect(body.error.details.reason).toBe("ai_daily_limit");
-    expect(body.error.details.usage.remaining).toBe(0);
-    expect(body.error.message).toContain("reset at midnight");
+    const details = (sixth.body as { error?: { details?: { reason: string; usage: { remaining: number } } } }).error
+      ?.details as { reason: string; usage: { remaining: number } };
+    expect(details.reason).toBe("ai_daily_limit");
+    expect(details.usage.remaining).toBe(0);
+    expect(sixth.error).toContain("reset at midnight");
     expect(providerCalls).toBe(5);
   });
 

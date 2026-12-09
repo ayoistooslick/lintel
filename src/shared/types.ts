@@ -70,6 +70,88 @@ export interface InstanceDto {
    */
   hasAdminAccount: boolean;
   adminAccount: string | null;
+  /** How far the last deployment got, so a failure names the real stage. */
+  deployStage: DeployStageReport;
+  /** Whether a rebuild preserves the tournament's data. */
+  canRebuild: RebuildSafety;
+}
+
+export type DeployStage =
+  | "record"
+  | "database"
+  | "code"
+  | "dependencies"
+  | "frontend"
+  | "migrate"
+  | "static"
+  | "tournament"
+  | "start"
+  | "health";
+
+export interface DeployStageEntry {
+  stage: DeployStage;
+  label: string;
+  at: number;
+  ok: boolean;
+}
+
+export interface DeployStageReport {
+  stage: DeployStage | null;
+  label: string | null;
+  at: number | null;
+  history: DeployStageEntry[];
+}
+
+export interface RebuildSafety {
+  safe: boolean;
+  reason: string;
+  preservesData: boolean;
+}
+
+export type AiOperationStatus = "queued" | "running" | "succeeded" | "failed";
+
+/** What stopped an assistant operation, in a form the page can explain. */
+export type AiErrorKind =
+  | "network"
+  | "timeout"
+  | "backend_unavailable"
+  | "provider"
+  | "tool"
+  | "job"
+  | "server_restart";
+
+export interface AiOperationStep {
+  tool: string;
+  summary: string;
+  ok: boolean;
+}
+
+export interface AiOperationDto {
+  id: string;
+  conversationId: string;
+  instanceId: string | null;
+  status: AiOperationStatus;
+  progress: { label: string; at: number }[];
+  steps: AiOperationStep[];
+  result: {
+    reply: string;
+    requestId?: string;
+    model?: string;
+    attachments?: {
+      uploadId: string;
+      filename: string;
+      kind: string | null;
+      rows: number;
+      problems: number;
+      duplicate: boolean;
+    }[];
+  } | null;
+  error: string | null;
+  errorKind: AiErrorKind | null;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  updatedAt: number;
 }
 
 export interface JobDto {

@@ -179,6 +179,41 @@ In the browser, on the Vercel URL:
 7. Open `/support` and check the button state matches `LINTEL_SUPPORT_URL`.
 8. Check the browser console and `GET /api/health/ready` after a redeploy.
 
+## 9a. Rebuilding Ottawa WSDC
+
+Ottawa WSDC failed during the front-end build, before its tournament row was
+created. Its record and its PostgreSQL database are still there, and rebuilding
+is safe:
+
+1. Deploy the current `main`. The image now contains the prebuilt Tabbycat
+   release; confirm it printed `[prebuild] v2.12.1 prebuilt at
+   /opt/lintel-tabbycat/v2.12.1` in the Render build log.
+2. Open the tournament page. The banner names the stage that failed
+   ("Front-end assets prepared") and states that rebuilding is safe.
+3. Press **Rebuild**. A previously deployed tournament keeps its database and
+   media; this one never completed, so it starts from a clean database.
+4. Watch the stage line move through `database → code → dependencies →
+   frontend → migrate → static → tournament → start → health`.
+5. Confirm `/t/ottawa-wsdc/` answers and the health check passes.
+
+If the image was built before this change, Render has no prebuilt release and
+the deployment now stops with an explicit message instead of OOM-killing Node.
+Rebuild the image ("Clear build cache & deploy") so the prebuild step runs.
+
+## 9b. Assistant operations
+
+The assistant now returns `202` and an operation id. Verify after deploying:
+
+1. Ask: "Create a tournament for Ottawa WSDC."
+2. Lock the phone or switch away while it runs, then return.
+3. The page recovers the operation by id and shows the result, or its progress.
+4. Send the same message again; it must return the same operation and must not
+   create a second tournament.
+
+`GET /api/ai/operations?conversationId=<id>` lists the conversation's history.
+A provider failure is reported as a provider problem, a dropped connection as a
+connection problem, and a restart as a restart — not as "Failed to fetch".
+
 ## 10. Remaining manual work
 
 - Replace the Render hostname placeholder in `vercel.json` and commit it.
@@ -203,3 +238,9 @@ In the browser, on the Vercel URL:
   were not exercised live in this environment.
 - Tournament processes are children of the backend process: a backend restart
   restarts them, with a short outage.
+- Assistant operations survive a lost browser connection, but not the loss of
+  the server's SQLite metadata. On Render Free that metadata is in `/tmp`, so a
+  service replacement forgets the operations (their tournament jobs also stop).
+- The Docker image now carries the prepared Tabbycat release (about 1 GB). The
+  image build needs enough memory for `npm run build`; Render's build machines
+  provide it, but this was not exercised from this environment.

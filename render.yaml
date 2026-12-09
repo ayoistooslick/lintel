@@ -3,28 +3,23 @@
 # Nothing here contains a secret: every value marked `sync: false` is entered in
 # the Render dashboard (Environment), never committed.
 #
-# A disk is required for tournament code, media and temporary build files. A
-# Render service without a disk loses all of that on every deploy and restart;
-# uploads and backup archives survive in object storage, but a tournament has to
-# be redeployed after its files disappear. See docs/deployment.md.
+# This free-tier testing deployment intentionally has no persistent disk. All
+# metadata, tournament files, uploads and backups are ephemeral and can be lost
+# when Render restarts or replaces the instance.
 services:
   - type: web
     name: lintel-api
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: starter
+    plan: free
     region: frankfurt
     healthCheckPath: /api/health
     autoDeploy: true
-    disk:
-      name: lintel-data
-      mountPath: /var/lib/lintel
-      sizeGB: 10
     envVars:
       - key: PORT
         value: 3000
       - key: LINTEL_DATA_DIR
-        value: /var/lib/lintel
+        value: /tmp/lintel
       - key: NODE_ENV
         value: production
       # The public URL of the site people use (the Vercel domain when the
@@ -51,19 +46,10 @@ services:
         sync: false
       - key: LINTEL_PG_ADMIN_DB
         value: postgres
-      # Object storage (Neon Object Storage or any S3-compatible bucket).
+      # Local storage keeps this free-tier test deployment bootable even when
+      # object-storage credentials are unavailable. It is also ephemeral.
       - key: LINTEL_STORAGE_DRIVER
-        value: s3
-      - key: LINTEL_S3_ENDPOINT
-        sync: false
-      - key: LINTEL_S3_REGION
-        sync: false
-      - key: LINTEL_S3_BUCKET
-        sync: false
-      - key: LINTEL_S3_ACCESS_KEY_ID
-        sync: false
-      - key: LINTEL_S3_SECRET_ACCESS_KEY
-        sync: false
+        value: local
       # Optional features.
       - key: LINTEL_AI_BASE_URL
         value: https://coarena.ai/api/v1

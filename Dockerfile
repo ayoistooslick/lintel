@@ -4,7 +4,7 @@
 # Tabbycat's prepare step runs git, npm and Python, and backups use the
 # PostgreSQL client tools. The image installs those once so a Render deploy has
 # them at runtime.
-FROM oven/bun:1.2-debian
+FROM oven/bun:1.4.5-debian
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \

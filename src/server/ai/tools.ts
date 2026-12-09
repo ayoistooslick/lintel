@@ -361,7 +361,8 @@ async function checkHealth(userId: string, args: Record<string, unknown>): Promi
     return `${label} — ${check.label}: ${check.detail}${check.nextStep ? ` Next: ${check.nextStep}` : ""}`;
   });
   return {
-    text: `Health check for ${instance.name}: ${report.summary}\n${lines.join("\n")}\nThis was a read-only check; nothing was restarted or changed.`,
+    text: `Health check for ${instance.name}: ${report.summary}\nChecked in order: the process, the local Tabbycat port, the public /t/${instance.slug}/ address (does it really return Tabbycat?), and the Tabbycat sign-in Lintel uses for Open Tabbycat, then the database, files and logs.\n${lines.join("\n")}\nThis was a read-only check; nothing was restarted or changed.`,
+
   };
 }
 
@@ -762,7 +763,7 @@ export const toolCatalog: ToolSpec[] = [
       function: {
         name: "check_health",
         description:
-          "Run a read-only health check: process, local port, tournament address, PostgreSQL, the tournament database, the last setup operation, files, disk space and recent log errors. Reports what worked, what needs attention, what is not working and what could not be checked. Never restarts anything.",
+          "Run a read-only health check: whether the process is alive, whether Tabbycat answers on its local port, whether the public /t/<slug>/ address really serves the Tabbycat interface (not the Lintel app), whether Lintel can sign in to Tabbycat, plus PostgreSQL, the tournament database, the last setup operation, files, disk space and recent log errors. Reports what worked, what needs attention, what is not working and what could not be checked. Never restarts anything.",
         parameters: instanceIdOnly,
       },
     },

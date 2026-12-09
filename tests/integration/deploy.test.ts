@@ -13,6 +13,11 @@ import { readDeployStage } from "../../src/server/instances/stages";
 import { instanceDbName, runInstanceSql, tableCounts } from "../../src/server/tabbycat/postgres";
 import { newId } from "../../src/server/lib/ids";
 import { hashPassword } from "../../src/server/lib/crypto";
+import { handleTournamentRequest } from "../../src/server/http/proxy";
+import { createTabbycatSignIn } from "../../src/server/tabbycat/admin";
+import { buildTournamentSignInResponse } from "../../src/server/http/cookies";
+import { runInstanceDiagnostics } from "../../src/server/diagnostics/health";
+
 
 /**
  * End-to-end lifecycle against a real Tabbycat deployment on PostgreSQL.
@@ -105,6 +110,67 @@ describe("real Tabbycat deployment lifecycle", () => {
     expect(health.processAlive).toBe(true);
     // The root path redirects to the tournament; any non-5xx is healthy.
     expect(health.httpStatus).toBeLessThan(500);
+  }, 600_000);
+
+  test("serves the tournament at /t/<slug>/ and hands off a scoped session", async () => {
+    const running = getInstance(instanceId)!;
+    expect(running.status).toBe("running");
+    updateInstance(instanceId, { is_public: 1 });
+    const publicRow = getInstance(instanceId)!;
+
+    // 1. The public tournament address returns Tabbycat, not the Lintel app.
+    const rootUrl = new URL(`https://lintel.example/t/${slug}/`);
+    const root = await handleTournamentRequest(new Request(rootUrl), rootUrl);
+    expect(root?.status).toBe(200);
+    const rootHtml = await root!.text();
+    expect(rootHtml.toLowerCase()).toContain("<html");
+    expect(rootHtml).toContain("csrfmiddlewaretoken");
+    expect(rootHtml).not.toContain('data-lintel-proxy-error="true"');
+
+    // 2. Nested pages are forwarded under the tournament slug, and Tabbycat's
+    //    own login redirect stays inside /t/<slug>/.
+    const adminUrl = new URL(`https://lintel.example/t/${slug}/admin/`);
+    const signedOut = await handleTournamentRequest(new Request(adminUrl), adminUrl);
+    expect(signedOut?.status).toBe(302);
+    expect(signedOut!.headers.get("location")).toMatch(new RegExp(`^/t/${slug}/accounts/login/`));
+
+    // 3. Django static assets load through the public prefix, served by Lintel.
+    const styleUrl = new URL(`https://lintel.example/t/${slug}/static/css/style.css`);
+    const style = await handleTournamentRequest(new Request(styleUrl), styleUrl);
+    expect(style?.status).toBe(200);
+    expect(style!.headers.get("content-type")).toContain("text/css");
+
+    // 4. Query strings survive the public prefix.
+    const queryUrl = new URL(`https://lintel.example/t/${slug}/?q=test`);
+    const query = await handleTournamentRequest(new Request(queryUrl), queryUrl);
+    expect(query?.status).toBe(200);
+
+    // 5. Open Tabbycat: a session scoped to /t/<slug>/ is created and accepted.
+    const signIn = await createTabbycatSignIn(publicRow);
+    expect(signIn.cookiePath).toBe(`/t/${slug}`);
+    const handoff = buildTournamentSignInResponse(publicRow.slug, signIn, true);
+    expect(handoff.status).toBe(303);
+    expect(handoff.headers.get("location")).toBe(`/t/${slug}/`);
+    const cookie = handoff.headers.getSetCookie()[0]!;
+    expect(cookie).toContain(`Path=/t/${slug}`);
+    expect(cookie).toContain("Secure");
+
+    const signedIn = await handleTournamentRequest(
+      new Request(adminUrl, { headers: { cookie: `${signIn.cookieName}=${encodeURIComponent(signIn.sessionKey)}` } }),
+      adminUrl,
+    );
+    expect(signedIn?.status).toBe(200);
+    expect((await signedIn!.text()).toLowerCase()).toContain("<html");
+
+    // 6. Health describes what was actually checked.
+    const report = await runInstanceDiagnostics(getInstance(instanceId)!);
+    const route = report.checks.find((c) => c.id === "route")!;
+    const signin = report.checks.find((c) => c.id === "signin")!;
+    expect(route.status).toBe("ok");
+    expect(route.detail).toContain("Tabbycat");
+    expect(signin.status).toBe("ok");
+
+    updateInstance(instanceId, { is_public: 0 });
   }, 600_000);
 
   test("deploys a second tournament and reuses the prepared release", async () => {

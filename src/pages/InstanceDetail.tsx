@@ -75,33 +75,27 @@ export function InstanceDetailPage() {
   };
 
   /**
-   * Sign in to the tournament itself. Lintel creates the session on the server
-   * and sets it as a cookie for this tournament's URL, so no password is ever
-   * shown, stored in the browser, or put in a link.
+   * Sign in to the tournament itself.
+   *
+   * The browser posts a form straight to Lintel, which creates the Tabbycat
+   * session, sets it as a cookie scoped to `/t/<slug>`, and answers with a 303
+   * to the tournament. That is one navigation: no blank tab, no waiting on a
+   * fetch, and no popup timing problem on mobile browsers. If the browser
+   * refuses a new tab the form opens in the current one; either way the
+   * tournament (or a clear error page) loads instead of the Lintel dashboard.
    */
-  const openTabbycat = async () => {
+  const openTabbycat = () => {
     if (!instance) return;
     setActionError(null);
     setAccessNotice(null);
-    setBusyAction("signin");
-    const tab = window.open("", "_blank");
-    try {
-      const res = await api.post<{ url: string; account: string }>(
-        `/api/instances/${instance.id}/tabbycat-session`,
-      );
-      if (tab) tab.location.replace(res.url);
-      else window.location.assign(res.url);
-      setAccessNotice(`Signed in as ${res.account}. You can manage the tournament directly.`);
-    } catch (err) {
-      tab?.close();
-      setActionError(
-        err instanceof ApiError
-          ? err.message
-          : "Could not sign you in to the tournament. Try again, or open the tournament login page instead.",
-      );
-    } finally {
-      setBusyAction(null);
-    }
+    const form = document.createElement("form");
+    form.method = "POST";
+    form.action = `/api/instances/${instance.id}/tabbycat-open`;
+    form.target = "_blank";
+    form.style.display = "none";
+    document.body.appendChild(form);
+    form.submit();
+    form.remove();
   };
 
   const resetAdminPassword = async () => {
@@ -184,9 +178,9 @@ export function InstanceDetailPage() {
         <div className="flex flex-wrap items-center gap-2">
           {instance.status === "running" && (
             <>
-              <Button onClick={() => void openTabbycat()} disabled={busyAction !== null}>
+              <Button onClick={openTabbycat} disabled={busyAction !== null}>
                 <LogIn className="h-4 w-4" />
-                {busyAction === "signin" ? "Signing in…" : "Open Tabbycat"}
+                Open Tabbycat
               </Button>
               <Button variant="secondary" onClick={() => void runAction("restart")} disabled={busyAction !== null}>
                 <RotateCw className="h-4 w-4" />
@@ -279,9 +273,9 @@ export function InstanceDetailPage() {
             </Step>
           </ol>
           <div className="mt-4 flex flex-wrap gap-2">
-            <Button onClick={() => void openTabbycat()} disabled={busyAction !== null}>
+            <Button onClick={openTabbycat} disabled={busyAction !== null}>
               <LogIn className="h-4 w-4" />
-              {busyAction === "signin" ? "Signing in…" : "Open Tabbycat"}
+              Open Tabbycat
             </Button>
             <Link
               to={`/setup?instance=${instance.id}`}
@@ -389,7 +383,7 @@ export function InstanceDetailPage() {
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => void openTabbycat()}
+                onClick={openTabbycat}
                 disabled={busyAction !== null || instance.status !== "running"}
               >
                 <LogIn className="h-3.5 w-3.5" />

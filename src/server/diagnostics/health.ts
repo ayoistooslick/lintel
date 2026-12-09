@@ -5,6 +5,7 @@ import type { HealthReport, HealthCheckItem } from "../../shared/types";
 import type { InstanceRow } from "../instances/service";
 import { isProcessAlive } from "../tabbycat/exec";
 import { probeInstance, instancePaths } from "../tabbycat/runtime";
+import { probeAuthenticatedAccess, probePublicRoute } from "../tabbycat/access";
 import { instanceDbName, isPostgresAvailableForHosting, runInstanceSql } from "../tabbycat/postgres";
 
 /**
@@ -69,42 +70,32 @@ function diskCheck(): HealthCheckItem {
   }
 }
 
-async function proxyCheck(instance: InstanceRow): Promise<HealthCheckItem> {
-  if (instance.status !== "running") {
-    return item("proxy", "Tournament address", "unknown", "Skipped because the tournament is not running.");
-  }
-  try {
-    const res = await fetch(`${config.baseUrl}/t/${instance.slug}/`, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(6000),
-      headers: { "user-agent": "lintel-health-check" },
-    });
-    // 401 on a private tournament is expected: the proxy answered and asked
-    // for a Lintel sign-in. A 502/503/504 means the tournament server did not.
-    if (res.status === 401 || res.status === 403) {
-      return item("proxy", "Tournament address", "ok", "Reachable. Private tournaments ask visitors to sign in first.");
-    }
-    if (res.status >= 500) {
-      return item(
-        "proxy",
-        "Tournament address",
-        "failing",
-        `The address answered with HTTP ${res.status}, which usually means the tournament server is not responding.`,
-        "Try Start or Restart on the Hosting page, then check again.",
-      );
-    }
-    if (res.status >= 400) {
-      return item("proxy", "Tournament address", "attention", `The address answered with HTTP ${res.status}.`);
-    }
-    return item("proxy", "Tournament address", "ok", `Reachable (HTTP ${res.status}).`);
-  } catch (err) {
-    return item(
-      "proxy",
-      "Tournament address",
-      "unknown",
-      `Lintel could not reach its own public address from the server (${err instanceof Error ? err.message : String(err)}). This can happen on a private network even though the tournament itself is fine.`,
-    );
-  }
+/**
+ * The public route, exercised through the same routing function the HTTP server
+ * uses. This must return Tabbycat itself: a listening gunicorn used to be
+ * enough to report "healthy" even when the browser got the Lintel page.
+ */
+async function publicRouteCheck(instance: InstanceRow): Promise<HealthCheckItem> {
+  const layer = await probePublicRoute(instance);
+  return item(
+    "route",
+    "Public tournament address",
+    layer.status,
+    layer.detail,
+    layer.status === "failing" ? "Start or restart the tournament, then check again. If it persists, rebuild it from the Hosting page." : undefined,
+  );
+}
+
+/** The Tabbycat sign-in Lintel uses for "Open Tabbycat". */
+async function signInCheck(instance: InstanceRow): Promise<HealthCheckItem> {
+  const layer = await probeAuthenticatedAccess(instance);
+  return item(
+    "signin",
+    "Tabbycat sign-in",
+    layer.status,
+    layer.detail,
+    layer.status === "failing" ? "Open the tournament's Hosting page and rebuild it if sign-in keeps failing." : undefined,
+  );
 }
 
 export async function runInstanceDiagnostics(instance: InstanceRow): Promise<HealthReport> {
@@ -157,8 +148,14 @@ export async function runInstanceDiagnostics(instance: InstanceRow): Promise<Hea
         ),
   );
 
-  // 3. The public /t/<slug>/ address.
-  checks.push(await proxyCheck(instance));
+  // 3. The public /t/<slug>/ address, and the sign-in it hands off to.
+  if (running && processAlive) {
+    checks.push(await publicRouteCheck(instance));
+    checks.push(await signInCheck(instance));
+  } else {
+    checks.push(item("route", "Public tournament address", "unknown", "Skipped because the tournament is not running."));
+    checks.push(item("signin", "Tabbycat sign-in", "unknown", "Skipped because the tournament is not running."));
+  }
 
   // 4. PostgreSQL.
   const pgOk = await isPostgresAvailableForHosting().catch(() => false);

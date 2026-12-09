@@ -1,30 +1,66 @@
 import http from "node:http";
 import path from "node:path";
 import { createReadStream, existsSync, statSync } from "node:fs";
+import { config } from "../config";
 import { getInstanceBySlug, type InstanceRow } from "../instances/service";
 import { parseCookies, SESSION_COOKIE, getUserByToken } from "../auth/sessions";
 import { createLogger } from "../lib/logger";
+import { scopeCookieToTournament } from "./cookies";
 
 const log = createLogger("proxy");
 
 /**
- * Serve an instance at /t/<slug>/... The prefix is stripped before the
- * request reaches gunicorn (Django runs with FORCE_SCRIPT_NAME=/t/<slug>),
- * except for static asset requests which keep the prefix so WhiteNoise's
- * STATIC_URL match succeeds. Media files are served by Lintel directly.
+ * Everything under `/t/` belongs to hosted tournaments and must never fall
+ * through to the Lintel single-page app. Returning the app shell for a
+ * tournament address is what made the dashboard appear instead of Tabbycat.
+ *
+ * The prefix is removed before the request reaches gunicorn (Django runs with
+ * FORCE_SCRIPT_NAME=/t/<slug>). Media and static files are served by Lintel
+ * directly from the instance's own directories.
  */
-export async function handleTournamentRequest(req: Request, url: URL): Promise<Response | null> {
-  const match = /^\/t\/([a-z0-9-]+)(\/.*)?$/.exec(url.pathname);
-  if (!match) return null;
-  const slug = match[1]!;
-  const rest = match[2] ?? "/";
+export interface TournamentRequestOptions {
+  /**
+   * Use this row instead of the database lookup. Deployment health checks need
+   * it because the row still says "deploying" while the server is starting.
+   */
+  instance?: InstanceRow;
+  /**
+   * Skip the Lintel sign-in gate. Only for in-process checks: this is never
+   * reachable from an HTTP request, so it cannot make a private tournament
+   * public.
+   */
+  internal?: boolean;
+}
 
-  const instance = getInstanceBySlug(slug);
-  if (!instance) {
-    return notFoundResponse(`No tournament is hosted at /t/${slug}/`);
+export async function handleTournamentRequest(
+  req: Request,
+  url: URL,
+  opts: TournamentRequestOptions = {},
+): Promise<Response | null> {
+  if (url.pathname !== "/t" && !url.pathname.startsWith("/t/")) return null;
+
+  const stripped = url.pathname.replace(/^\/t\/?/, "");
+  if (stripped === "") {
+    return proxyErrorPage(
+      404,
+      "No tournament was named",
+      "Use the tournament's own address, for example /t/&lt;identifier&gt;/.",
+    );
+  }
+  const slash = stripped.indexOf("/");
+  const slug = slash === -1 ? stripped : stripped.slice(0, slash);
+  const rest = slash === -1 ? "/" : stripped.slice(slash);
+
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) {
+    return proxyErrorPage(404, `No tournament is hosted at /t/${escapeHtml(slug)}/`);
   }
 
-  if (!instance.is_public) {
+  const instance = opts.instance ?? getInstanceBySlug(slug);
+  if (!instance) {
+    return proxyErrorPage(404, `No tournament is hosted at /t/${slug}/`);
+  }
+
+  if (!opts.internal && !instance.is_public) {
     const cookies = parseCookies(req.headers.get("cookie") ?? undefined);
     const token = cookies[SESSION_COOKIE];
     const user = token ? getUserByToken(token) : null;
@@ -35,13 +71,20 @@ export async function handleTournamentRequest(req: Request, url: URL): Promise<R
       );
     }
     if (user.id !== instance.user_id && user.role !== "admin") {
-      return notFoundResponse("You do not have access to this tournament");
+      return proxyErrorPage(404, "You do not have access to this tournament");
     }
   }
 
-  // Media: served by Lintel from the instance's persistent media directory.
   if (rest === "/media" || rest.startsWith("/media/")) {
-    return serveMedia(instance, rest.replace(/^\/media\/?/, ""));
+    return serveInstanceFile(path.join(instance.dir, "data", "media"), rest.replace(/^\/media\/?/, ""), {
+      cacheControl: "private, max-age=300",
+    });
+  }
+
+  if (rest === "/static" || rest.startsWith("/static/")) {
+    return serveInstanceFile(path.join(instance.dir, "staticfiles"), rest.replace(/^\/static\/?/, ""), {
+      cacheControl: "public, max-age=86400",
+    });
   }
 
   if (["stopped", "failed", "deleting", "deleted", "pending"].includes(instance.status) || !instance.pid) {
@@ -51,70 +94,98 @@ export async function handleTournamentRequest(req: Request, url: URL): Promise<R
     );
   }
 
-  const keepPrefix = rest === "/static" || rest.startsWith("/static/");
-  let upstreamPath = keepPrefix ? rest : stripPrefix(rest, `/t/${slug}`);
-  // Tabbycat mounts the tournament at /<slug>/ and redirects / there. Django
-  // builds that redirect with FORCE_SCRIPT_NAME, so forwarding the bare root
-  // would send the browser to /t/<slug>/<slug>/. Forward the tournament's own
-  // URL for the root request instead.
-  if (upstreamPath === "/" && !keepPrefix) upstreamPath = `/${slug}/`;
+  // Tabbycat mounts tournament pages at /<slug>/ (see tabbycat/urls.py), so
+  // every public page must be forwarded with the slug in front. Django's URL
+  // resolver sees PATH_INFO, not the script name, so forwarding the bare
+  // /round/1/ would 404 while /<slug>/round/1/ resolves.
+  const upstreamPath = rest === "/" ? `/${slug}/` : `${APP_LEVEL_PATHS.has(firstSegment(rest)) ? "" : `/${slug}`}${rest}`;
   return proxyToInstance(req, instance, upstreamPath);
 }
 
-function stripPrefix(p: string, prefix: string): string {
-  if (p === prefix) return "/";
-  if (p.startsWith(prefix + "/")) return p.slice(prefix.length) || "/";
-  return p;
+/**
+ * Tabs served by the Tabbycat project itself, outside the per-tournament URL
+ * space. `/accounts/` holds the login pages that tournament pages redirect to,
+ * and `/database/` is Django's own admin (Tabbycat's tournament admin lives at
+ * `/<slug>/admin/`).
+ */
+const APP_LEVEL_PATHS = new Set([
+  "accounts",
+  "api",
+  "archive",
+  "create",
+  "database",
+  "i18n",
+  "jet",
+  "jsi18n",
+  "load-demo",
+  "notifications",
+  "start",
+  "style",
+  "summernote",
+]);
+
+function firstSegment(rest: string): string {
+  const trimmed = rest.replace(/^\//, "");
+  const slash = trimmed.indexOf("/");
+  return slash === -1 ? trimmed : trimmed.slice(0, slash);
 }
 
-function notFoundResponse(message: string): Response {
-  return new Response(
-    `<!doctype html><html><body style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h1 style="font-size:20px">${message}</h1></div></body></html>`,
-    { status: 404, headers: { "Content-Type": "text/html; charset=utf-8" } },
-  );
-}
+/* ------------------------------------------------------------------------- */
+/* Response repair                                                           */
+/* ------------------------------------------------------------------------- */
 
-function serveMedia(instance: InstanceRow, relative: string): Response {
-  const mediaRoot = path.join(instance.dir, "data", "media");
-  const resolved = path.resolve(mediaRoot, relative);
-  if (!resolved.startsWith(mediaRoot + path.sep) && resolved !== mediaRoot) {
-    return new Response("Not found", { status: 404 });
+/**
+ * Keep every redirect inside the tournament prefix.
+ *
+ * Django usually builds Location with FORCE_SCRIPT_NAME already applied. When
+ * it (or a middleware) returns a root-relative path instead, that path would
+ * take the browser out of `/t/<slug>/` and back to the Lintel app.
+ */
+export function rewriteLocationForTournament(
+  location: string,
+  slug: string,
+  publicBaseUrl: string = config.baseUrl,
+): string {
+  if (location === "" || location.startsWith("#")) return location;
+  const prefix = `/t/${slug}`;
+  const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(location);
+  let parsed: URL | null = null;
+  if (absolute) {
+    try {
+      parsed = new URL(location);
+    } catch {
+      return location;
+    }
   }
-  if (!existsSync(resolved) || !statSync(resolved).isFile()) {
-    return new Response("Not found", { status: 404 });
-  }
-  const stream = createReadStream(resolved);
-  const web = new ReadableStream<Uint8Array>({
-    start(controller) {
-      stream.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk as Buffer)));
-      stream.on("end", () => controller.close());
-      stream.on("error", (err) => controller.error(err));
-    },
-  });
-  return new Response(web, {
-    headers: {
-      "Content-Type": contentTypeFor(resolved),
-      "Content-Length": String(statSync(resolved).size),
-      "Cache-Control": "private, max-age=300",
-    },
-  });
+  const rawPath = parsed ? parsed.pathname : (location.split(/[?#]/)[0] ?? "");
+  const suffix = parsed ? `${parsed.search}${parsed.hash}` : location.slice(rawPath.length);
+
+  if (rawPath === prefix || rawPath.startsWith(`${prefix}/`)) return location;
+  // A link to a different tournament is already a valid public path.
+  if (rawPath.startsWith("/t/")) return location;
+
+  const scoped =
+    rawPath === "" || rawPath === "/"
+      ? `${prefix}/`
+      : `${prefix}${rawPath.startsWith("/") ? rawPath : `/${rawPath}`}`;
+
+  if (!parsed) return `${scoped}${suffix}`;
+
+  const loopback = ["127.0.0.1", "::1", "[::1]", "localhost", "0.0.0.0"].includes(parsed.hostname);
+  const base = parseBase(publicBaseUrl);
+  if (loopback) return `${base}${scoped}${suffix}`;
+  if (base !== "" && `${parsed.protocol}//${parsed.host}` === base) return `${base}${scoped}${suffix}`;
+  // An absolute link to some other site is left alone.
+  return location;
 }
 
-function contentTypeFor(file: string): string {
-  const ext = path.extname(file).toLowerCase();
-  const map: Record<string, string> = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".svg": "image/svg+xml",
-    ".pdf": "application/pdf",
-    ".txt": "text/plain; charset=utf-8",
-    ".csv": "text/csv; charset=utf-8",
-    ".zip": "application/zip",
-    ".webp": "image/webp",
-  };
-  return map[ext] ?? "application/octet-stream";
+function parseBase(baseUrl: string): string {
+  try {
+    const url = new URL(baseUrl);
+    return `${url.protocol}//${url.host}`;
+  } catch {
+    return "";
+  }
 }
 
 const HOP_BY_HOP = new Set([
@@ -136,29 +207,54 @@ export function proxyToInstance(req: Request, instance: InstanceRow, upstreamPat
     req.headers.forEach((value, key) => {
       if (!HOP_BY_HOP.has(key.toLowerCase())) headers[key] = value;
     });
-    headers["host"] = req.headers.get("host") ?? `127.0.0.1:${instance.port}`;
-    headers["x-forwarded-proto"] = "http";
+    const host = req.headers.get("host") ?? `127.0.0.1:${instance.port}`;
+    const proto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || (config.baseUrl.startsWith("https") ? "https" : "http");
+    headers["host"] = host;
+    headers["x-forwarded-host"] = req.headers.get("x-forwarded-host") ?? host;
+    headers["x-forwarded-proto"] = proto;
     headers["x-forwarded-prefix"] = `/t/${instance.slug}`;
-    // Preserve the original host so Django's CSRF origin check passes.
+    // Preserve the original origin so Django's CSRF origin check passes.
     if (req.headers.get("origin")) headers["origin"] = req.headers.get("origin")!;
+
+    const search = (() => {
+      try {
+        return new URL(req.url).search;
+      } catch {
+        return "";
+      }
+    })();
 
     const proxied = http.request(
       {
         host: "127.0.0.1",
         port: instance.port,
         method: req.method,
-        path: upstreamPath + (new URL(req.url).search || ""),
+        path: upstreamPath + search,
         headers,
       },
       (pres) => {
-        const outHeaders: Record<string, string> = {};
+        const outHeaders = new Headers();
+        const cookies: string[] = [];
         for (let i = 0; i < pres.rawHeaders.length; i += 2) {
           const key = pres.rawHeaders[i]!;
-          if (HOP_BY_HOP.has(key.toLowerCase())) continue;
-          if (key.toLowerCase() === "set-cookie") continue;
-          outHeaders[key] = pres.rawHeaders[i + 1]!;
+          const value = pres.rawHeaders[i + 1] ?? "";
+          const lower = key.toLowerCase();
+          if (HOP_BY_HOP.has(lower)) continue;
+          if (lower === "set-cookie") {
+            cookies.push(scopeCookieToTournament(value, instance.slug));
+            continue;
+          }
+          if (lower === "location") {
+            outHeaders.set(key, rewriteLocationForTournament(value, instance.slug));
+            continue;
+          }
+          outHeaders.append(key, value);
         }
-        const setCookies = pres.headers["set-cookie"];
+        // `Headers.append` keeps one header line per cookie, which is exactly
+        // what Set-Cookie needs. Collapsing them into a comma-separated value
+        // would corrupt every cookie but the first.
+        for (const cookie of cookies) outHeaders.append("set-cookie", cookie);
+
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
             pres.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk as Buffer)));
@@ -166,20 +262,17 @@ export function proxyToInstance(req: Request, instance: InstanceRow, upstreamPat
             pres.on("error", (err) => controller.error(err));
           },
         });
-        const response = new Response(stream, { status: pres.statusCode ?? 502, headers: outHeaders });
-        if (setCookies) {
-          for (const cookie of setCookies) response.headers.append("set-cookie", cookie);
-        }
-        resolve(response);
+        resolve(new Response(stream, { status: pres.statusCode ?? 502, headers: outHeaders }));
       },
     );
 
     proxied.on("error", (err) => {
       log.warn("proxy error", { instance: instance.slug, message: err.message });
       resolve(
-        new Response(
-          `<!doctype html><html><body style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h1 style="font-size:20px">The tournament server is not responding</h1><p style="opacity:.7">${err.message}</p></div></body></html>`,
-          { status: 502, headers: { "Content-Type": "text/html; charset=utf-8" } },
+        proxyErrorPage(
+          502,
+          "The tournament server is not responding",
+          `${escapeHtml(err.message)} — start or restart the tournament from the Hosting page.`,
         ),
       );
     });
@@ -199,4 +292,98 @@ export function proxyToInstance(req: Request, instance: InstanceRow, upstreamPat
       proxied.end();
     }
   });
+}
+
+/* ------------------------------------------------------------------------- */
+/* Static files                                                              */
+/* ------------------------------------------------------------------------- */
+
+const STATIC_TYPES: Record<string, string> = {
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".eot": "application/vnd.ms-fontobject",
+  ".pdf": "application/pdf",
+  ".zip": "application/zip",
+};
+
+function serveInstanceFile(
+  root: string,
+  relative: string,
+  opts: { cacheControl: string },
+): Response {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(relative);
+  } catch {
+    return new Response("Bad request", { status: 400 });
+  }
+  const resolved = path.resolve(root, decoded);
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+    return new Response("Not found", { status: 404 });
+  }
+  if (!existsSync(resolved) || !statSync(resolved).isFile()) {
+    return new Response("Not found", { status: 404 });
+  }
+  const stream = createReadStream(resolved);
+  const web = new ReadableStream<Uint8Array>({
+    start(controller) {
+      stream.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk as Buffer)));
+      stream.on("end", () => controller.close());
+      stream.on("error", (err) => controller.error(err));
+    },
+  });
+  return new Response(web, {
+    headers: {
+      "Content-Type": contentTypeFor(resolved),
+      "Content-Length": String(statSync(resolved).size),
+      "Cache-Control": opts.cacheControl,
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+function contentTypeFor(file: string): string {
+  return STATIC_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+}
+
+/* ------------------------------------------------------------------------- */
+/* Error pages                                                               */
+/* ------------------------------------------------------------------------- */
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/**
+ * Lintel's own pages carry this marker. Health checks use it to tell a real
+ * Tabbycat page apart from a proxy error page.
+ */
+export const PROXY_ERROR_MARKER = 'data-lintel-proxy-error="true"';
+
+function proxyErrorPage(status: number, title: string, detail?: string): Response {
+  return new Response(
+    `<!doctype html><html><body ${PROXY_ERROR_MARKER} style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center;max-width:34rem;padding:1rem"><h1 style="font-size:20px">${title}</h1>${detail ? `<p style="opacity:.7">${detail}</p>` : ""}</div></body></html>`,
+    { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
+  );
 }

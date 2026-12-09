@@ -79,9 +79,16 @@ async function main() {
       // The real socket address is passed through to the app so rate limits key
       // on something a caller cannot forge with an X-Forwarded-For header.
       const peerAddress = server.requestIP(req)?.address ?? "";
-      if (url.pathname.startsWith("/t/")) {
+      // Every /t path belongs to a hosted tournament. It must never fall
+      // through to the Lintel single-page app: serving the dashboard at a
+      // tournament address is what made Tabbycat look unreachable.
+      if (url.pathname === "/t" || url.pathname.startsWith("/t/")) {
         const proxied = await handleTournamentRequest(req, url);
         if (proxied) return proxied;
+        return new Response(
+          `<!doctype html><html><body data-lintel-proxy-error="true" style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h1 style="font-size:20px">No tournament is hosted at this address</h1></div></body></html>`,
+          { status: 404, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
+        );
       }
       if (url.pathname.startsWith("/api/")) {
         return app.fetch(req, { peerAddress });

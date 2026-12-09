@@ -16,6 +16,7 @@ import {
 import { getInstance, updateInstance, type InstanceRow } from "../instances/service";
 import { dropInstanceDatabase, ensureInstanceDatabase, ensurePostgresReady, postgresAcceptingConnectionsLocal } from "../tabbycat/postgres";
 import { ensureTabbycatAdmin } from "../tabbycat/admin";
+import { probeTournamentAccess } from "../tabbycat/access";
 
 const GIT_ENV = {
   GIT_CONFIG_COUNT: "1",
@@ -250,6 +251,18 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
       throw new Error(`Instance did not become healthy: ${probe.message}`);
     }
 
+    // A listening gunicorn is not enough: the browser must receive Tabbycat
+    // through /t/<slug>/ and Lintel must be able to sign in to it. Fail the
+    // deployment here rather than report a healthy tournament nobody can open.
+    const access = await probeTournamentAccess({ ...instance, pid, status: "running" });
+    emit(access.summary, { step: "verify", level: access.layers.publicRoute.status === "failing" ? "error" : "info" });
+    if (access.layers.publicRoute.status === "failing") {
+      throw new Error(`The tournament started but its address is not serving Tabbycat: ${access.layers.publicRoute.detail}`);
+    }
+    if (access.layers.authenticated.status === "failing") {
+      throw new Error(`The tournament started but Lintel cannot sign in to it: ${access.layers.authenticated.detail}`);
+    }
+
     writeFileSync(
       path.join(paths.root, "deployed.json"),
       JSON.stringify({ at: new Date().toISOString(), version: instance.tabbycat_version, pid }, null, 2),
@@ -260,7 +273,7 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
       admin_username: admin.username,
       admin_password_enc: null,
       health_status: "healthy",
-      health_message: probe.message,
+      health_message: access.summary,
       health_checked_at: Date.now(),
       last_error: null,
     });

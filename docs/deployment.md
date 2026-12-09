@@ -40,14 +40,37 @@ hosting action reports clearly that PostgreSQL is unavailable.
 - **Build command:** `bun run build`
 - **Output directory:** `dist`
 
-`vercel.json` holds those values and three rewrites:
+`vercel.json` holds those values and these rewrites, in order:
 
-- `/api/:path*` and `/t/:path*` are proxied to the Render service. Replace
-  `REPLACE-WITH-YOUR-RENDER-SERVICE.onrender.com` in `vercel.json` with the real
-  Render hostname; Vercel does not substitute environment variables inside
-  `vercel.json`.
+- `/api/:path*` is proxied to the Render service.
+- `/t`, `/t/:path*` and `/t/(.*)` are proxied to the Render service. All three
+  are listed so a tournament address works with or without a trailing slash.
+  Replace `lintel-api-m9iw.onrender.com` in `vercel.json` with the real Render
+  hostname when it changes; Vercel does not substitute environment variables
+  inside `vercel.json`.
 - Everything else falls back to `index.html`, so client-side routes such as
-  `/support`, `/hosting/<id>` and `/account` work on a hard refresh.
+  `/support`, `/hosting/<id>` and `/account` work on a hard refresh. The
+  fallback deliberately excludes `api/` and `t/`: a tournament address must
+  never be answered with the Lintel page. The backend enforces the same rule
+  (`/t/...` never reaches the SPA), so a missing rewrite cannot turn a
+  tournament URL into the dashboard.
+
+### Turn off Vercel Deployment Protection for the public site
+
+A production alias that still has **Vercel Authentication** enabled answers
+`/t/<slug>/` (and `/api/*`) with `302` to `vercel.com/sso-api`, so nobody outside
+the Vercel team can open a tournament, even when Lintel itself is healthy.
+
+In the Vercel project: **Settings → Deployment Protection → Vercel
+Authentication → Production: Disabled** (keep it on for preview deployments if
+you want). Then check from outside:
+
+```bash
+curl -fsSI https://<vercel-host>/t/<slug>/ | head -n 5
+```
+
+A `200` (or a `302` to `/t/<slug>/accounts/login/`) comes from Tabbycat. A `302`
+to `vercel.com/sso-api` is still Vercel's login, not Lintel's.
 
 Proxying through Vercel (rather than calling Render with
 `VITE_API_BASE_URL`) is deliberate: the browser stays on one origin, so session
@@ -91,7 +114,7 @@ this with a larger Node heap limit; the container memory is the limit. See
 | --- | --- | --- |
 | `GET /api/health` | Liveness: the process answers and the metadata database responds. Use this for the platform check. | Public |
 | `GET /api/health/ready` | Readiness: metadata database, object storage (`storageDriver`), and whether PostgreSQL is reachable. Returns **503** when the metadata database or object storage is unusable. | Public |
-| `GET /api/instances/:id/diagnostics` | Per-tournament health: process, local port, public `/t/<slug>/` address, PostgreSQL, the tournament database, last job, files, disk space, recent log errors. | Signed-in owner/admin |
+| `GET /api/instances/:id/diagnostics` | Per-tournament health: process, local port, the public `/t/<slug>/` route (does it really return Tabbycat?), the Tabbycat sign-in cookie, PostgreSQL, the tournament database, last job, files, disk space, recent log errors. | Signed-in owner/admin |
 
 `hostingDatabase: false` on `/api/health/ready` is expected on a deployment that
 has no tournament PostgreSQL: sign-in and downloads still work, hosting does

@@ -21,6 +21,11 @@ import {
 import { enqueueJob, getJob, listEvents, listJobsForInstance, toJobDto, cancelJob } from "../jobs/queue";
 import { instancePaths } from "../tabbycat/runtime";
 import { createTabbycatSignIn, rotateTabbycatAdminPassword } from "../tabbycat/admin";
+import {
+  buildTournamentSignInResponse,
+  isSecureConnection,
+  serializeTournamentSessionCookie,
+} from "../http/cookies";
 import { describeInstanceFailure, InstanceScriptError } from "../tabbycat/python";
 import { applyTournamentChanges, summarizeIssues } from "../tabbycat/config";
 import { AppError } from "../lib/errors";
@@ -513,18 +518,70 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       targetId: instance.id,
       ip: clientIp(c),
     });
-    const secure = config.baseUrl.startsWith("https") ? "; Secure" : "";
     const maxAge = Math.max(60, Math.floor((signIn.expiresAt - Date.now()) / 1000));
     c.header(
       "Set-Cookie",
-      `${signIn.cookieName}=${encodeURIComponent(signIn.sessionKey)}; Path=${signIn.cookiePath}; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`,
+      serializeTournamentSessionCookie({
+        name: signIn.cookieName,
+        value: signIn.sessionKey,
+        slug: instance.slug,
+        maxAgeSeconds: maxAge,
+        secure: isSecureConnection(c.req.raw),
+      }),
     );
+    c.header("Cache-Control", "no-store");
     return c.json({
       url: `/t/${instance.slug}/`,
       account: signIn.username,
       instance: instance.name,
       expiresAt: signIn.expiresAt,
     });
+  });
+
+  /**
+   * Open Tabbycat: the sign-in hand-off as one browser navigation.
+   *
+   * The instance page posts a form here (in a new tab where the browser allows
+   * it). Lintel creates the session, returns it as a cookie scoped to
+   * `/t/<slug>`, and redirects straight to the tournament. The session key is
+   * never placed in the URL or a response body, and a failure renders an error
+   * page instead of quietly sending the browser back to the Lintel dashboard.
+   */
+  app.post("/api/instances/:id/tabbycat-open", async (c) => {
+    const user = currentUser(c);
+    let instance: InstanceRow;
+    try {
+      instance = ownedInstance(c, user.id, user.role === "admin");
+    } catch (err) {
+      return signInErrorPage(
+        err instanceof AppError ? err.status : 404,
+        err instanceof AppError ? err.message : "This tournament could not be found.",
+      );
+    }
+    if (instance.status !== "running") {
+      return signInErrorPage(
+        409,
+        `This tournament is ${instance.status}. Start it from the Hosting page, then try again.`,
+      );
+    }
+    let signIn;
+    try {
+      signIn = await createTabbycatSignIn(instance);
+    } catch (err) {
+      return signInErrorPage(
+        409,
+        err instanceof InstanceScriptError ? err.message : describeInstanceFailure(String(err)),
+      );
+    }
+    recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: "instance.tabbycat_sign_in",
+      targetType: "instance",
+      targetId: instance.id,
+      ip: clientIp(c),
+    });
+    return buildTournamentSignInResponse(instance.slug, signIn, isSecureConnection(c.req.raw));
   });
 
   /**
@@ -570,4 +627,17 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
 export function parsePayload<T>(payload: string | null, fallback: T): T {
   return parseJson(payload, fallback);
+}
+
+/** A readable page for a browser that navigated here, not a JSON blob. */
+function signInErrorPage(status: number, message: string): Response {
+  const safe = message
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+  return new Response(
+    `<!doctype html><html><body style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center;max-width:34rem;padding:1rem"><h1 style="font-size:20px">Could not open Tabbycat</h1><p style="opacity:.8">${safe}</p><p><a style="color:#f2a950" href="/hosting">Back to Lintel</a></p></div></body></html>`,
+    { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
+  );
 }

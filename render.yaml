@@ -35,7 +35,11 @@ services:
       - key: LINTEL_PG_PORT
         value: 5432
       - key: LINTEL_PG_USER
-        value: lintel
+        sync: false
+      - key: LINTEL_PG_PASSWORD
+        sync: false
+      - key: LINTEL_PG_CREATE_ROLE
+        value: "false"
       - key: LINTEL_PG_ADMIN_USER
         sync: false
       - key: LINTEL_PG_ADMIN_HOST

@@ -29,6 +29,7 @@ RUN apt-get update \
 # uv manages the Python 3.11 environment each Tabbycat version runs in.
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
  && mv /root/.local/bin/uv /usr/local/bin/uv \
+ && mv /root/.local/bin/uvx /usr/local/bin/uvx \
  && uv --version
 
 WORKDIR /app

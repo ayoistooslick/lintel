@@ -7,11 +7,11 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://REPLACE-WITH-YOUR-RENDER-SERVICE.onrender.com/api/:path*"
+      "destination": "https://lintel-api-m9iw.onrender.com/api/:path*"
     },
     {
       "source": "/t/:path*",
-      "destination": "https://REPLACE-WITH-YOUR-RENDER-SERVICE.onrender.com/t/:path*"
+      "destination": "https://lintel-api-m9iw.onrender.com/t/:path*"
     },
     {
       "source": "/((?!assets/).*)",

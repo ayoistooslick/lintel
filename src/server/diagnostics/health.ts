@@ -196,11 +196,10 @@ export async function runInstanceDiagnostics(instance: InstanceRow): Promise<Hea
   }
 
   // 6. The last deployment or maintenance job.
-  const lastJob = getDb()
-    .query(
-      "SELECT type, status, error, finished_at FROM jobs WHERE instance_id = ? AND type IN ('instance.deploy','instance.redeploy','maintenance.update','maintenance.restore') ORDER BY created_at DESC LIMIT 1",
-    )
-    .get(instance.id) as { type: string; status: string; error: string | null; finished_at: number | null } | undefined;
+  const lastJob = await getDb().get<{ type: string; status: string; error: string | null; finished_at: number | null }>(
+    "SELECT type, status, error, finished_at FROM jobs WHERE instance_id = ? AND type IN ('instance.deploy','instance.redeploy','maintenance.update','maintenance.restore') ORDER BY created_at DESC LIMIT 1",
+    instance.id,
+  );
   if (!lastJob) {
     checks.push(item("jobs", "Last setup operation", "unknown", "No deployment or maintenance operation has run yet."));
   } else if (lastJob.status === "failed") {

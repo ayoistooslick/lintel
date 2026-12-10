@@ -27,10 +27,16 @@ LINTEL_SECRET_KEY=change-me-to-a-long-random-string
 # Where Lintel keeps its database, instance files, backups and uploads. Mount
 # this entire directory on persistent panel storage.
 LINTEL_DATA_DIR=./.lintel-data
-# Lintel's *own* metadata already lives in a local SQLite file. Set LINTEL_DB
-# only if you want that file placed somewhere specific; it is not Tabbycat's
-# database (Tabbycat is PostgreSQL-only).
-LINTEL_DB=./.lintel-data/lintel.sqlite3
+# Lintel's *own* metadata lives in PostgreSQL. The pooled endpoint serves
+# queries; the direct endpoint runs migrations and provisioning. On Neon, copy
+# both connection strings from the project dashboard. LINTEL_APP_DATABASE_SSL
+# accepts require, disable or verify-full. LINTEL_APP_DATABASE_POOL sets the
+# pooled client size (default 5) and LINTEL_APP_DATABASE_ATTEMPTS the retry
+# count for transient connection errors.
+LINTEL_APP_DATABASE_URL=postgres://user:password@host/db?sslmode=require
+LINTEL_APP_DATABASE_URL_DIRECT=postgres://user:password@host/db?sslmode=require
+LINTEL_APP_DATABASE_POOL=5
+LINTEL_APP_DATABASE_SSL=require
 
 # Port range allocated to Tabbycat instances (bound on loopback only, exposed
 # through the authenticated /t/<slug>/ reverse proxy).
@@ -111,7 +117,8 @@ LINTEL_STORAGE_DRIVER=local
 # LINTEL_SUPPORT_URL=
 
 # --- Hosting mode (Tabbycat tournaments) -------------------------------------------------------
-# Lintel itself runs from a single local SQLite file and does not need PostgreSQL.
+# Lintel's own metadata needs its own PostgreSQL database (LINTEL_APP_DATABASE_URL).
+# The LINTEL_PG_* settings below are for tournament databases.
 # Hosting Tabbycat tournaments does: each tournament gets its own PostgreSQL
 # database, and Lintel provisions roles and databases on demand.
 #
@@ -152,18 +159,17 @@ automatically on the next boot in hosting mode.
 
 Lintel has two practical modes, and they are intentionally different:
 
-### 1. Lintel-only mode (filesystem, no PostgreSQL)
+### 1. Lintel-only mode (no tournament PostgreSQL)
 
-Lintel's own metadata — your account, your instances, jobs, backups metadata,
-settings — already lives in a local SQLite file inside `LINTEL_DATA_DIR`. In
-this mode Lintel boots with no PostgreSQL at all. You can sign up, sign in,
-and manage your account and your instance records from a single persistent
-directory. The SQLite file is the database for *Lintel*.
+Lintel's own metadata — your account, your instances, jobs, backup metadata,
+settings — lives in its own PostgreSQL database, configured with
+`LINTEL_APP_DATABASE_URL`. This is required in every mode; without it the server
+refuses to start. In this mode you can sign up, sign in and manage your account
+and instance records without a tournament cluster.
 
 What this mode does **not** do: host live Tabbycat tournaments. Each Tabbycat
-tournament needs its own PostgreSQL database, and Tabbycat's models and
-migrations are PostgreSQL-only (ArrayFields, JSONB, extensions). So a
-"filesystem" Lintel cannot run a tournament against only SQLite.
+tournament needs its own PostgreSQL database (`LINTEL_PG_*`), and Tabbycat's
+models and migrations are PostgreSQL-only (ArrayFields, JSONB, extensions).
 
 When hosting is unavailable, Lintel says so clearly on the home page, the
 system-status page, and when someone tries to create a tournament: the request
@@ -247,9 +253,10 @@ it is never treated as proof of public reachability. Set
 hostname. The exact public URL is then `scheme://hostname:port`, unless the
 panel terminates TLS or maps the allocation through a different external port.
 
-Persist the whole `LINTEL_DATA_DIR` directory. It contains the Lintel SQLite
-metadata database, the Tabbycat source and virtual environments, per-instance
-data and media, uploads, logs, and backup archives. A panel allocation alone
+`LINTEL_DATA_DIR` holds the Tabbycat source and virtual environments,
+per-instance data and media, logs, and staging files. It is rebuildable, so a
+panel that loses it only needs a redeploy — accounts, tournaments and job
+history are in PostgreSQL. A panel allocation alone
 does not guarantee persistence across container recreation.
 
 The panel also needs PostgreSQL 13+, its client tools, `uv`, Python 3.11,

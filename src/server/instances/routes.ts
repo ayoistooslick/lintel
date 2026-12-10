@@ -30,9 +30,13 @@ import { describeInstanceFailure, InstanceScriptError } from "../tabbycat/python
 import { applyTournamentChanges, summarizeIssues } from "../tabbycat/config";
 import { AppError } from "../lib/errors";
 
-function ownedInstance(c: { req: { param: (k: string) => string } }, userId: string, isAdmin: boolean): InstanceRow {
+async function ownedInstance(
+  c: { req: { param: (k: string) => string } },
+  userId: string,
+  isAdmin: boolean,
+): Promise<InstanceRow> {
   const id = c.req.param("id");
-  const instance = getInstance(id);
+  const instance = await getInstance(id);
   if (!instance) throw notFound("Instance not found");
   if (instance.user_id !== userId && !isAdmin) throw forbidden("You do not have access to this instance");
   return instance;
@@ -68,6 +72,16 @@ const deleteSchema = z.object({
   confirm: z.string().trim().min(1, "Type the instance identifier to confirm"),
 });
 
+const ACTIVE_TYPES =
+  "('instance.deploy','instance.delete','instance.start','instance.stop','instance.restart','maintenance.restore','maintenance.update')";
+
+async function pendingOperation(instanceId: string): Promise<unknown> {
+  return getDb().get(
+    `SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running') AND type IN ${ACTIVE_TYPES}`,
+    instanceId,
+  );
+}
+
 export function registerInstanceRoutes(app: Hono<AppEnv>) {
   app.post("/api/instances", async (c) => {
     const user = currentUser(c);
@@ -79,9 +93,11 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       throw badRequest(`Version ${version} is not available. Choose one of: ${config.tabbycatVersions.join(", ")}`);
     }
 
-    const deployRequiresPostgres = !await import("../tabbycat/postgres").then((m) => m.isPostgresAvailableForHosting());
+    const deployRequiresPostgres = !(await import("../tabbycat/postgres").then((m) =>
+      m.isPostgresAvailableForHosting(),
+    ));
 
-    const instance = createInstanceRow({
+    const instance = await createInstanceRow({
       userId: user.id,
       name: body.name,
       slug,
@@ -94,7 +110,11 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       // Lintel can still record the requested instance even when hosting is
       // unavailable. A deploy job is not queued unless PostgreSQL is reachable,
       // because the hosting engine is the thing that needs it.
-      updateInstance(instance.id, { status: "pending", last_error: "Hosting is unavailable: PostgreSQL is not reachable. Start a PostgreSQL cluster Lintel can talk to, or set LINTEL_PG_ADMIN_* so Lintel can provision role and instance databases." });
+      await updateInstance(instance.id, {
+        status: "pending",
+        last_error:
+          "Hosting is unavailable: PostgreSQL is not reachable. Start a PostgreSQL cluster Lintel can talk to, or set LINTEL_PG_ADMIN_* so Lintel can provision role and instance databases.",
+      });
       recordAudit({
         actorId: user.id,
         actorEmail: user.email,
@@ -105,19 +125,23 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
         meta: { slug, version, rounds: body.rounds, hosting: "unavailable" },
       });
       return c.json(
-        { instance: toInstanceDto(getInstance(instance.id)!), note: "Your instance was recorded, but it could not be set up because PostgreSQL is not reachable. Hosting requires a running PostgreSQL cluster Lintel can talk to." },
+        {
+          instance: toInstanceDto((await getInstance(instance.id))!),
+          note: "Your instance was recorded, but it could not be set up because PostgreSQL is not reachable. Hosting requires a running PostgreSQL cluster Lintel can talk to.",
+        },
         422,
       );
     }
 
-    const job = enqueueJob({
+    const job = await enqueueJob({
       type: "instance.deploy",
       ownerId: user.id,
       instanceId: instance.id,
       payload: { instanceId: instance.id },
       priority: 50,
+      idempotencyKey: `deploy:${instance.id}`,
     });
-    updateInstance(instance.id, { deploy_job_id: job.id, status: "deploying" });
+    await updateInstance(instance.id, { deploy_job_id: job.id, status: "deploying" });
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
@@ -127,64 +151,66 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       ip: clientIp(c),
       meta: { slug, version, rounds: body.rounds },
     });
-    return c.json({ instance: toInstanceDto(getInstance(instance.id)!), job: toJobDto(job) }, 201);
+    return c.json(
+      { instance: toInstanceDto((await getInstance(instance.id))!), job: toJobDto(job) },
+      201,
+    );
   });
 
-  app.get("/api/instances", (c) => {
+  app.get("/api/instances", async (c) => {
     const user = currentUser(c);
-    return c.json({ instances: listInstancesForUser(user.id).map(toInstanceDto) });
+    return c.json({ instances: (await listInstancesForUser(user.id)).map(toInstanceDto) });
   });
 
-  app.get("/api/activity", (c) => {
+  app.get("/api/activity", async (c) => {
     const user = currentUser(c);
     const db = getDb();
-    const jobs = db
-      .query(
+    const [jobs, setupRequests, taskRows, schedules] = await Promise.all([
+      db.all<Parameters<typeof toJobDto>[0]>(
         `SELECT j.* FROM jobs j
          LEFT JOIN instances i ON i.id = j.instance_id
          WHERE (j.owner_id = ? OR (i.user_id = ? AND i.deleted_at IS NULL))
          ORDER BY j.created_at DESC LIMIT 25`,
-      )
-      .all(user.id, user.id) as Parameters<typeof toJobDto>[0][];
-    const setupRequests = db
-      .query(
+        user.id,
+        user.id,
+      ),
+      db.all<{
+        id: string;
+        kind: string;
+        status: string;
+        error: string | null;
+        created_at: number;
+        instance_id: string;
+      }>(
         `SELECT s.* FROM setup_requests s JOIN instances i ON i.id = s.instance_id
          WHERE s.user_id = ? ORDER BY s.created_at DESC LIMIT 10`,
-      )
-      .all(user.id) as {
-      id: string;
-      kind: string;
-      status: string;
-      error: string | null;
-      created_at: number;
-      instance_id: string;
-    }[];
-    const taskRows = db
-      .query(
+        user.id,
+      ),
+      db.all<{
+        id: string;
+        kind: string;
+        status: string;
+        summary: string;
+        created_at: number;
+        instance_id: string;
+      }>(
         `SELECT t.* FROM maintenance_tasks t JOIN instances i ON i.id = t.instance_id
          WHERE i.user_id = ? ORDER BY t.created_at DESC LIMIT 10`,
-      )
-      .all(user.id) as {
-      id: string;
-      kind: string;
-      status: string;
-      summary: string;
-      created_at: number;
-      instance_id: string;
-    }[];
-    const schedules = db
-      .query(
+        user.id,
+      ),
+      db.all<{
+        id: string;
+        kind: string;
+        interval_minutes: number;
+        next_run_at: number;
+        last_run_at: number | null;
+        instance_id: string;
+      }>(
         `SELECT s.* FROM schedules s JOIN instances i ON i.id = s.instance_id
          WHERE i.user_id = ? AND s.enabled = 1 ORDER BY s.next_run_at ASC LIMIT 10`,
-      )
-      .all(user.id) as {
-      id: string;
-      kind: string;
-      interval_minutes: number;
-      next_run_at: number;
-      last_run_at: number | null;
-      instance_id: string;
-    }[];
+        user.id,
+      ),
+    ]);
     return c.json({
       jobs: jobs.map(toJobDto),
       setupRequests: setupRequests.map((s) => ({
@@ -214,16 +240,16 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
     });
   });
 
-  app.get("/api/instances/:id", (c) => {
+  app.get("/api/instances/:id", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
-    const jobs = listJobsForInstance(instance.id, 5).map(toJobDto);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    const jobs = (await listJobsForInstance(instance.id, 5)).map(toJobDto);
     return c.json({ instance: toInstanceDto(instance), recentJobs: jobs });
   });
 
   app.patch("/api/instances/:id", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(patchSchema, await c.req.json().catch(() => ({})));
     const patch: Partial<InstanceRow> = {};
 
@@ -249,7 +275,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       patch.name = body.name;
     }
     if (body.isPublic !== undefined) patch.is_public = body.isPublic ? 1 : 0;
-    updateInstance(instance.id, patch);
+    await updateInstance(instance.id, patch);
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
@@ -259,33 +285,33 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       ip: clientIp(c),
       meta: body as Record<string, unknown>,
     });
-    return c.json({ instance: toInstanceDto(getInstance(instance.id)!) });
+    return c.json({ instance: toInstanceDto((await getInstance(instance.id))!) });
   });
 
   app.post("/api/instances/:id/actions", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(actionSchema, await c.req.json().catch(() => ({})));
 
     const jobType = `instance.${body.action}`;
-    const pending = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running') AND type IN ('instance.deploy','instance.delete','instance.start','instance.stop','instance.restart','maintenance.restore','maintenance.update')")
-      .get(instance.id);
-    if (pending) throw conflict("Another operation is already in progress for this instance");
+    if (await pendingOperation(instance.id)) {
+      throw conflict("Another operation is already in progress for this instance");
+    }
 
     // The standalone /api/instances/:id/<action> routes enqueue the same job,
     // so both paths behave identically.
     if (body.action === "redeploy") {
       if (instance.status === "running") throw conflict("Stop the instance before redeploying");
-      updateInstance(instance.id, { status: "deploying", last_error: null });
+      await updateInstance(instance.id, { status: "deploying", last_error: null });
     }
 
-    const job = enqueueJob({
+    const job = await enqueueJob({
       type: jobType,
       ownerId: user.id,
       instanceId: instance.id,
       payload: { instanceId: instance.id },
       priority: 60,
+      idempotencyKey: `${jobType}:${instance.id}`,
     });
     recordAudit({
       actorId: user.id,
@@ -300,19 +326,19 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/redeploy", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (instance.status === "running") throw conflict("Stop the instance before redeploying");
-    const pending = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running') AND type IN ('instance.deploy','instance.delete','instance.start','instance.stop','instance.restart','maintenance.restore','maintenance.update')")
-      .get(instance.id);
-    if (pending) throw conflict("Another operation is already in progress for this instance");
-    updateInstance(instance.id, { status: "deploying", last_error: null });
-    const job = enqueueJob({
+    if (await pendingOperation(instance.id)) {
+      throw conflict("Another operation is already in progress for this instance");
+    }
+    await updateInstance(instance.id, { status: "deploying", last_error: null });
+    const job = await enqueueJob({
       type: "instance.redeploy",
       ownerId: user.id,
       instanceId: instance.id,
       payload: { instanceId: instance.id },
       priority: 60,
+      idempotencyKey: `deploy:${instance.id}`,
     });
     recordAudit({
       actorId: user.id,
@@ -327,19 +353,24 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/start", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
-    const pending = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running') AND type IN ('instance.deploy','instance.delete','instance.start','instance.stop','instance.restart','maintenance.restore','maintenance.update')")
-      .get(instance.id);
-    if (pending) throw conflict("Another operation is already in progress for this instance");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    if (await pendingOperation(instance.id)) {
+      throw conflict("Another operation is already in progress for this instance");
+    }
     const hostOk = await import("../tabbycat/postgres").then((m) => m.isPostgresAvailableForHosting());
-    if (!hostOk) throw new AppError("conflict", "Hosting is unavailable: PostgreSQL is not reachable, so this instance cannot be started. Start a PostgreSQL cluster Lintel can talk to, or set LINTEL_PG_ADMIN_* so Lintel can provision role and instance databases.");
-    const job = enqueueJob({
+    if (!hostOk) {
+      throw new AppError(
+        "conflict",
+        "Hosting is unavailable: PostgreSQL is not reachable, so this instance cannot be started. Start a PostgreSQL cluster Lintel can talk to, or set LINTEL_PG_ADMIN_* so Lintel can provision role and instance databases.",
+      );
+    }
+    const job = await enqueueJob({
       type: "instance.start",
       ownerId: user.id,
       instanceId: instance.id,
       payload: { instanceId: instance.id },
       priority: 60,
+      idempotencyKey: `start:${instance.id}`,
     });
     recordAudit({
       actorId: user.id,
@@ -354,17 +385,17 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/stop", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
-    const pending = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running') AND type IN ('instance.deploy','instance.delete','instance.start','instance.stop','instance.restart','maintenance.restore','maintenance.update')")
-      .get(instance.id);
-    if (pending) throw conflict("Another operation is already in progress for this instance");
-    const job = enqueueJob({
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    if (await pendingOperation(instance.id)) {
+      throw conflict("Another operation is already in progress for this instance");
+    }
+    const job = await enqueueJob({
       type: "instance.stop",
       ownerId: user.id,
       instanceId: instance.id,
       payload: { instanceId: instance.id },
       priority: 60,
+      idempotencyKey: `stop:${instance.id}`,
     });
     recordAudit({
       actorId: user.id,
@@ -379,19 +410,24 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/restart", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
-    const pending = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running') AND type IN ('instance.deploy','instance.delete','instance.start','instance.stop','instance.restart','maintenance.restore','maintenance.update')")
-      .get(instance.id);
-    if (pending) throw conflict("Another operation is already in progress for this instance");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    if (await pendingOperation(instance.id)) {
+      throw conflict("Another operation is already in progress for this instance");
+    }
     const hostOk = await import("../tabbycat/postgres").then((m) => m.isPostgresAvailableForHosting());
-    if (!hostOk) throw new AppError("conflict", "Hosting is unavailable: PostgreSQL is not reachable, so this instance cannot be restarted. Start a PostgreSQL cluster Lintel can talk to, or set LINTEL_PG_ADMIN_* so Lintel can provision role and instance databases.");
-    const job = enqueueJob({
+    if (!hostOk) {
+      throw new AppError(
+        "conflict",
+        "Hosting is unavailable: PostgreSQL is not reachable, so this instance cannot be restarted. Start a PostgreSQL cluster Lintel can talk to, or set LINTEL_PG_ADMIN_* so Lintel can provision role and instance databases.",
+      );
+    }
+    const job = await enqueueJob({
       type: "instance.restart",
       ownerId: user.id,
       instanceId: instance.id,
       payload: { instanceId: instance.id },
       priority: 60,
+      idempotencyKey: `restart:${instance.id}`,
     });
     recordAudit({
       actorId: user.id,
@@ -406,22 +442,24 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
   app.delete("/api/instances/:id", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(deleteSchema, await c.req.json().catch(() => ({})));
     if (body.confirm !== instance.slug) {
       throw badRequest(`Type the instance identifier "${instance.slug}" to confirm deletion`);
     }
-    const pending = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running')")
-      .get(instance.id);
+    const pending = await getDb().get(
+      "SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running')",
+      instance.id,
+    );
     if (pending) throw conflict("Wait for the current operation to finish before deleting");
-    updateInstance(instance.id, { status: "deleting" });
-    const job = enqueueJob({
+    await updateInstance(instance.id, { status: "deleting" });
+    const job = await enqueueJob({
       type: "instance.delete",
       ownerId: user.id,
       instanceId: instance.id,
       payload: { instanceId: instance.id },
       priority: 10,
+      idempotencyKey: `delete:${instance.id}`,
     });
     recordAudit({
       actorId: user.id,
@@ -435,32 +473,32 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
     return c.json({ job: toJobDto(job) });
   });
 
-  app.get("/api/instances/:id/jobs", (c) => {
+  app.get("/api/instances/:id/jobs", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
-    return c.json({ jobs: listJobsForInstance(instance.id, 50).map(toJobDto) });
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    return c.json({ jobs: (await listJobsForInstance(instance.id, 50)).map(toJobDto) });
   });
 
-  app.get("/api/jobs/:id", (c) => {
+  app.get("/api/jobs/:id", async (c) => {
     const user = currentUser(c);
-    const job = getJob(c.req.param("id"));
+    const job = await getJob(c.req.param("id"));
     if (!job) throw notFound("Job not found");
     if (job.owner_id !== user.id && user.role !== "admin") throw forbidden();
     const after = Number(c.req.query("after") ?? 0);
-    const events = listEvents(job.id, Number.isFinite(after) ? after : 0, 500);
+    const events = await listEvents(job.id, Number.isFinite(after) ? after : 0, 500);
     return c.json({
       job: toJobDto(job),
       events,
-      nextCursor: events.length > 0 ? events[events.length - 1]!.id : (Number.isFinite(after) ? after : 0),
+      nextCursor: events.length > 0 ? events[events.length - 1]!.id : Number.isFinite(after) ? after : 0,
     });
   });
 
   app.post("/api/jobs/:id/cancel", async (c) => {
     const user = currentUser(c);
-    const job = getJob(c.req.param("id"));
+    const job = await getJob(c.req.param("id"));
     if (!job) throw notFound("Job not found");
     if (job.owner_id !== user.id && user.role !== "admin") throw forbidden();
-    const ok = cancelJob(job.id);
+    const ok = await cancelJob(job.id);
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
@@ -471,9 +509,9 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
     return c.json({ canceled: ok });
   });
 
-  app.get("/api/instances/:id/logs", (c) => {
+  app.get("/api/instances/:id/logs", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     const logFile = instancePaths(instance).gunicornLog;
     if (!existsSync(logFile)) return c.json({ lines: [], file: null });
     const maxBytes = 128 * 1024;
@@ -497,7 +535,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
    */
   app.post("/api/instances/:id/tabbycat-session", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (instance.status !== "running") {
       throw conflict("Start this tournament before signing in to it.");
     }
@@ -551,7 +589,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
     const user = currentUser(c);
     let instance: InstanceRow;
     try {
-      instance = ownedInstance(c, user.id, user.role === "admin");
+      instance = await ownedInstance(c, user.id, user.role === "admin");
     } catch (err) {
       return signInErrorPage(
         err instanceof AppError ? err.status : 404,
@@ -595,7 +633,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
    */
   app.post("/api/instances/:id/reset-admin-password", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (!["running", "stopped", "error"].includes(instance.status)) {
       throw conflict("Deploy this tournament before resetting its administrator password.");
     }

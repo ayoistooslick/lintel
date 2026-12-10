@@ -17,29 +17,25 @@ export function registerAdminRoutes(app: Hono<AppEnv>) {
   app.get("/api/admin/overview", async (c) => {
     requireAdmin(c);
     const db = getDb();
-    const instanceStatuses = db
-      .query("SELECT status, COUNT(*) AS c FROM instances WHERE deleted_at IS NULL GROUP BY status")
-      .all() as { status: string; c: number }[];
-    const jobStatuses = db
-      .query("SELECT status, COUNT(*) AS c FROM jobs GROUP BY status")
-      .all() as { status: string; c: number }[];
-    const failedJobs = db
-      .query("SELECT * FROM jobs WHERE status = 'failed' ORDER BY finished_at DESC LIMIT 10")
-      .all() as JobRow[];
-    const recentAudit = db
-      .query("SELECT * FROM audit_events ORDER BY id DESC LIMIT 20")
-      .all() as (AuditEventDto & { meta: string })[];
-    const users = (db.query("SELECT COUNT(*) AS c FROM users").get() as { c: number }).c;
-    const unhealthy = db
-      .query("SELECT id, slug, health_status, health_message FROM instances WHERE deleted_at IS NULL AND health_status != 'healthy' AND status = 'running'")
-      .all() as { id: string; slug: string; health_status: string; health_message: string }[];
+    const [instanceStatuses, jobStatuses, failedJobs, recentAudit, userCount, unhealthy] = await Promise.all([
+      db.all<{ status: string; c: number }>(
+        "SELECT status, COUNT(*) AS c FROM instances WHERE deleted_at IS NULL GROUP BY status",
+      ),
+      db.all<{ status: string; c: number }>("SELECT status, COUNT(*) AS c FROM jobs GROUP BY status"),
+      db.all<JobRow>("SELECT * FROM jobs WHERE status = 'failed' ORDER BY finished_at DESC LIMIT 10"),
+      db.all<AuditEventDto & { meta: string }>("SELECT * FROM audit_events ORDER BY id DESC LIMIT 20"),
+      db.get<{ c: number }>("SELECT COUNT(*) AS c FROM users"),
+      db.all<{ id: string; slug: string; health_status: string; health_message: string }>(
+        "SELECT id, slug, health_status, health_message FROM instances WHERE deleted_at IS NULL AND health_status != 'healthy' AND status = 'running'",
+      ),
+    ]);
 
     return c.json({
       counts: {
-        users,
-        instances: instanceStatuses.reduce((acc, r) => acc + r.c, 0),
-        instancesByStatus: Object.fromEntries(instanceStatuses.map((r) => [r.status, r.c])),
-        jobsByStatus: Object.fromEntries(jobStatuses.map((r) => [r.status, r.c])),
+        users: Number(userCount?.c ?? 0),
+        instances: instanceStatuses.reduce((acc, r) => acc + Number(r.c), 0),
+        instancesByStatus: Object.fromEntries(instanceStatuses.map((r) => [r.status, Number(r.c)])),
+        jobsByStatus: Object.fromEntries(jobStatuses.map((r) => [r.status, Number(r.c)])),
       },
       failedJobs: failedJobs.map(toJobDto),
       unhealthyInstances: unhealthy,
@@ -47,36 +43,36 @@ export function registerAdminRoutes(app: Hono<AppEnv>) {
     });
   });
 
-  app.get("/api/admin/instances", (c) => {
+  app.get("/api/admin/instances", async (c) => {
     requireAdmin(c);
-    const rows = listAllInstances(500);
+    const rows = await listAllInstances(500);
     const owners = new Map(
-      (getDb().query("SELECT id, email FROM users").all() as { id: string; email: string }[]).map((u) => [u.id, u.email]),
+      (
+        await getDb().all<{ id: string; email: string }>("SELECT id, email FROM users")
+      ).map((u) => [u.id, u.email]),
     );
     return c.json({
       instances: rows.map((r) => ({ ...toInstanceDto(r), userEmail: owners.get(r.user_id) ?? "unknown" })),
     });
   });
 
-  app.get("/api/admin/users", (c) => {
+  app.get("/api/admin/users", async (c) => {
     requireAdmin(c);
-    const rows = getDb()
-      .query("SELECT id, email, name, role, disabled, created_at FROM users ORDER BY created_at DESC LIMIT 500")
-      .all() as {
+    const rows = await getDb().all<{
       id: string;
       email: string;
       name: string;
       role: string;
       disabled: number;
       created_at: number;
-    }[];
+    }>("SELECT id, email, name, role, disabled, created_at FROM users ORDER BY created_at DESC LIMIT 500");
     return c.json({
       users: rows.map((u) => ({
         id: u.id,
         email: u.email,
         name: u.name,
         role: u.role,
-        disabled: u.disabled === 1,
+        disabled: Number(u.disabled) === 1,
         createdAt: u.created_at,
       })),
     });
@@ -92,9 +88,10 @@ export function registerAdminRoutes(app: Hono<AppEnv>) {
       }),
       await c.req.json().catch(() => ({})),
     );
-    const target = getDb().query("SELECT * FROM users WHERE id = ?").get(targetId) as
-      | { id: string; email: string; role: string; disabled: number }
-      | undefined;
+    const target = await getDb().get<{ id: string; email: string; role: string; disabled: number }>(
+      "SELECT * FROM users WHERE id = ?",
+      targetId,
+    );
     if (!target) throw notFound("User not found");
 
     // Guards against self-elevation/self-lockout: roles only change through
@@ -104,16 +101,17 @@ export function registerAdminRoutes(app: Hono<AppEnv>) {
       if (body.disabled === true) throw forbidden("You cannot disable your own account");
     }
     if (body.role) {
-      getDb().query("UPDATE users SET role = ?, updated_at = ? WHERE id = ?").run(body.role, Date.now(), targetId);
+      await getDb().run("UPDATE users SET role = ?, updated_at = ? WHERE id = ?", body.role, Date.now(), targetId);
     }
     if (body.disabled !== undefined) {
-      getDb().query("UPDATE users SET disabled = ?, updated_at = ? WHERE id = ?").run(
+      await getDb().run(
+        "UPDATE users SET disabled = ?, updated_at = ? WHERE id = ?",
         body.disabled ? 1 : 0,
         Date.now(),
         targetId,
       );
       if (body.disabled) {
-        getDb().query("DELETE FROM sessions WHERE user_id = ?").run(targetId);
+        await getDb().run("DELETE FROM sessions WHERE user_id = ?", targetId);
       }
     }
     recordAudit({
@@ -128,27 +126,30 @@ export function registerAdminRoutes(app: Hono<AppEnv>) {
     return c.json({ ok: true });
   });
 
-  app.get("/api/admin/audit", (c) => {
+  app.get("/api/admin/audit", async (c) => {
     requireAdmin(c);
     const limit = Math.min(Number(c.req.query("limit") ?? 100), 500);
     const action = c.req.query("action");
-    const rows = (
-      action
-        ? getDb().query("SELECT * FROM audit_events WHERE action LIKE ? ORDER BY id DESC LIMIT ?").all(`${action}%`, limit)
-        : getDb().query("SELECT * FROM audit_events ORDER BY id DESC LIMIT ?").all(limit)
-    ) as (AuditEventDto & { meta: string })[];
+    const rows = action
+      ? await getDb().all<AuditEventDto & { meta: string }>(
+          "SELECT * FROM audit_events WHERE action LIKE ? ORDER BY id DESC LIMIT ?",
+          `${action}%`,
+          limit,
+        )
+      : await getDb().all<AuditEventDto & { meta: string }>(
+          "SELECT * FROM audit_events ORDER BY id DESC LIMIT ?",
+          limit,
+        );
     return c.json({ events: rows.map((e) => ({ ...e, meta: parseJson(e.meta, {}) })) });
   });
 
-  app.get("/api/admin/jobs", (c) => {
+  app.get("/api/admin/jobs", async (c) => {
     requireAdmin(c);
     const status = c.req.query("status");
     const limit = Math.min(Number(c.req.query("limit") ?? 100), 500);
-    const rows = (
-      status
-        ? getDb().query("SELECT * FROM jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?").all(status, limit)
-        : getDb().query("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?").all(limit)
-    ) as JobRow[];
+    const rows = status
+      ? await getDb().all<JobRow>("SELECT * FROM jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?", status, limit)
+      : await getDb().all<JobRow>("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", limit);
     return c.json({ jobs: rows.map(toJobDto) });
   });
 
@@ -163,20 +164,22 @@ export function registerAdminRoutes(app: Hono<AppEnv>) {
       diskFree = null;
     }
     const hostOk = await import("../tabbycat/postgres").then((m) => m.isPostgresAvailableForHosting());
+    const [users, instances, runningInstances, jobs] = await Promise.all([
+      db.get<{ c: number }>("SELECT COUNT(*) AS c FROM users"),
+      db.get<{ c: number }>("SELECT COUNT(*) AS c FROM instances WHERE deleted_at IS NULL"),
+      db.get<{ c: number }>("SELECT COUNT(*) AS c FROM instances WHERE status = 'running' AND deleted_at IS NULL"),
+      db.get<{ c: number }>("SELECT COUNT(*) AS c FROM jobs"),
+    ]);
     const payload: SystemStatusDto = {
       prerequisites: await checkPrerequisites(true),
       versions: await Promise.all(
         config.tabbycatVersions.map(async (tag) => ({ tag, cached: await isVersionReady(tag) })),
       ),
       counts: {
-        users: (db.query("SELECT COUNT(*) AS c FROM users").get() as { c: number }).c,
-        instances: (db.query("SELECT COUNT(*) AS c FROM instances WHERE deleted_at IS NULL").get() as { c: number }).c,
-        runningInstances: (
-          db.query("SELECT COUNT(*) AS c FROM instances WHERE status = 'running' AND deleted_at IS NULL").get() as {
-            c: number;
-          }
-        ).c,
-        jobs: (db.query("SELECT COUNT(*) AS c FROM jobs").get() as { c: number }).c,
+        users: Number(users?.c ?? 0),
+        instances: Number(instances?.c ?? 0),
+        runningInstances: Number(runningInstances?.c ?? 0),
+        jobs: Number(jobs?.c ?? 0),
       },
       dataDir: config.dataDir,
       diskFreeBytes: diskFree,
@@ -185,4 +188,3 @@ export function registerAdminRoutes(app: Hono<AppEnv>) {
     return c.json(payload);
   });
 }
-

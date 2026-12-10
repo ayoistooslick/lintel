@@ -46,24 +46,24 @@ function startMockTabbycat(handler?: (req: Request, url: URL) => Response | Prom
   return { server, seen, port };
 }
 
-function makeInstance(port: number, overrides: Partial<InstanceRow> = {}): InstanceRow {
-  createInstanceRow({
-    userId: overrides.user_id ?? insertUserDirect(`owner-${Math.random().toString(36).slice(2)}@example.test`),
+async function makeInstance(port: number, overrides: Partial<InstanceRow> = {}): Promise<InstanceRow> {
+  await createInstanceRow({
+    userId: overrides.user_id ?? await insertUserDirect(`owner-${Math.random().toString(36).slice(2)}@example.test`),
     name: "Delta Regional Open",
     slug: SLUG,
     version: config.defaultTabbycatVersion,
     rounds: 5,
     dir: path.join(config.instancesDir, SLUG),
   });
-  const row = getInstanceBySlug(SLUG)!;
-  updateInstance(row.id, {
+  const row = (await getInstanceBySlug(SLUG))!;
+  await updateInstance(row.id, {
     status: "running",
     pid: process.pid,
     port,
     is_public: 1,
     ...overrides,
   });
-  return getInstanceBySlug(SLUG)!;
+  return (await getInstanceBySlug(SLUG))!;
 }
 
 async function get(pathname: string): Promise<Response> {
@@ -79,12 +79,12 @@ afterEach(() => {
 });
 
 describe("public tournament routing", () => {
-  beforeEach(() => freshDb());
+  beforeEach(async () => await freshDb());
 
   test("/t/delta-regional-open/ reaches the Tabbycat process", async () => {
     const { server, seen, port } = startMockTabbycat();
     servers.push(server);
-    makeInstance(port);
+    await makeInstance(port);
 
     const res = await get(`/t/${SLUG}/`);
     expect(res.status).toBe(200);
@@ -97,7 +97,7 @@ describe("public tournament routing", () => {
   test("nested tournament routes reach Tabbycat", async () => {
     const { server, seen, port } = startMockTabbycat();
     servers.push(server);
-    makeInstance(port);
+    await makeInstance(port);
 
     const res = await get(`/t/${SLUG}/round/1/draw/`);
     expect(res.status).toBe(200);
@@ -108,7 +108,7 @@ describe("public tournament routing", () => {
   test("Tabbycat's own root-level pages keep their real path", async () => {
     const { server, seen, port } = startMockTabbycat();
     servers.push(server);
-    makeInstance(port);
+    await makeInstance(port);
 
     await get(`/t/${SLUG}/accounts/login/`);
     expect(seen.at(-1)?.path).toBe(`/accounts/login/`);
@@ -119,7 +119,7 @@ describe("public tournament routing", () => {
   test("query strings survive proxying", async () => {
     const { server, seen, port } = startMockTabbycat();
     servers.push(server);
-    makeInstance(port);
+    await makeInstance(port);
 
     await get(`/t/${SLUG}/round/1/draw/?foo=bar&x=1`);
     expect(seen.at(-1)?.search).toBe("?foo=bar&x=1");
@@ -128,7 +128,7 @@ describe("public tournament routing", () => {
   test("static assets load through the public prefix", async () => {
     const { server, seen, port } = startMockTabbycat();
     servers.push(server);
-    makeInstance(port);
+    await makeInstance(port);
     const assetDir = path.join(config.instancesDir, SLUG, "staticfiles", "styles");
     mkdirSync(assetDir, { recursive: true });
     writeFileSync(path.join(assetDir, "base.css"), ".tab { color: red; }");
@@ -150,7 +150,7 @@ describe("public tournament routing", () => {
       return new Response(null, { status: 302, headers: { Location: `/t/${SLUG}/already-scoped/` } });
     });
     servers.push(server);
-    makeInstance(port);
+    await makeInstance(port);
 
     const unprefixed = await get(`/t/${SLUG}/accounts/login/`);
     expect(unprefixed.status).toBe(302);
@@ -168,7 +168,7 @@ describe("public tournament routing", () => {
       return new Response(TABBYCAT_PAGE, { headers });
     });
     servers.push(server);
-    makeInstance(port);
+    await makeInstance(port);
 
     const res = await get(`/t/${SLUG}/`);
     const cookies = res.headers.getSetCookie();
@@ -208,7 +208,7 @@ describe("public tournament routing", () => {
   test("a private tournament still requires a Lintel sign-in", async () => {
     const { server, port } = startMockTabbycat();
     servers.push(server);
-    makeInstance(port, { is_public: 0 });
+    await makeInstance(port, { is_public: 0 });
 
     const res = await get(`/t/${SLUG}/`);
     expect(res.status).toBe(401);
@@ -217,7 +217,7 @@ describe("public tournament routing", () => {
 });
 
 describe("Tabbycat session cookie", () => {
-  test("is scoped to the tournament, HttpOnly, SameSite and Secure", () => {
+  test("is scoped to the tournament, HttpOnly, SameSite and Secure", async () => {
     const header = serializeTournamentSessionCookie({
       name: "sessionid",
       value: "secret-key",
@@ -233,7 +233,7 @@ describe("Tabbycat session cookie", () => {
     expect(header.toLowerCase()).not.toContain("domain=");
   });
 
-  test("omits Secure only when the browser connection is not HTTPS", () => {
+  test("omits Secure only when the browser connection is not HTTPS", async () => {
     const header = serializeTournamentSessionCookie({
       name: "sessionid",
       value: "v",
@@ -244,7 +244,7 @@ describe("Tabbycat session cookie", () => {
     expect(header).not.toContain("Secure");
   });
 
-  test("the Open Tabbycat response redirects to the tournament and hides the key", () => {
+  test("the Open Tabbycat response redirects to the tournament and hides the key", async () => {
     const res = buildTournamentSignInResponse(
       SLUG,
       { sessionKey: "secret-key", cookieName: "sessionid", expiresAt: Date.now() + 60_000 },
@@ -259,7 +259,7 @@ describe("Tabbycat session cookie", () => {
     expect(cookies[0]).toContain(`Path=/t/${SLUG}`);
   });
 
-  test("cookies from Tabbycat are forced into the tournament path", () => {
+  test("cookies from Tabbycat are forced into the tournament path", async () => {
     expect(scopeCookieToTournament("sessionid=a; Path=/; HttpOnly", SLUG)).toBe(
       `sessionid=a; Path=/t/${SLUG}; HttpOnly`,
     );
@@ -271,12 +271,12 @@ describe("Tabbycat session cookie", () => {
 });
 
 describe("health checks see the public interface, not just the process", () => {
-  beforeEach(() => freshDb());
+  beforeEach(async () => await freshDb());
 
   test("healthy only when /t/<slug>/ really returns Tabbycat", async () => {
     const { server, port } = startMockTabbycat();
     servers.push(server);
-    const instance = makeInstance(port);
+    const instance = await makeInstance(port);
     const layer = await probePublicRoute(instance);
     expect(layer.status).toBe("ok");
     expect(layer.detail).toContain("Tabbycat");
@@ -284,7 +284,7 @@ describe("health checks see the public interface, not just the process", () => {
 
   test("a live process with an unreachable interface is not healthy", async () => {
     // Pick a port where nothing listens, while the process itself is "alive".
-    const instance = makeInstance(65531);
+    const instance = await makeInstance(65531);
     const layer = await probePublicRoute(instance);
     expect(layer.status).toBe("failing");
     const report = await probeTournamentAccess(instance);
@@ -300,7 +300,7 @@ describe("health checks see the public interface, not just the process", () => {
         }),
     );
     servers.push(server);
-    const instance = makeInstance(port);
+    const instance = await makeInstance(port);
     const layer = await probePublicRoute(instance);
     expect(layer.status).toBe("failing");
     expect(layer.detail).toContain("did not return the Tabbycat interface");

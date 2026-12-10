@@ -33,8 +33,8 @@ function teamsCsv(rows: number): string {
   return lines.join("\n") + "\n";
 }
 
-function instanceFor(userId: string, slug: string) {
-  const instance = createInstanceRow({
+async function instanceFor(userId: string, slug: string) {
+  const instance = await createInstanceRow({
     userId,
     name: "Attachment Tournament",
     slug,
@@ -42,14 +42,13 @@ function instanceFor(userId: string, slug: string) {
     rounds: 4,
     dir: `/tmp/attachments-${slug}`,
   });
-  getDb()
-    .query("UPDATE instances SET status = 'running', pid = 999999, health_status = 'healthy' WHERE id = ?")
+  await getDb().query("UPDATE instances SET status = 'running', pid = 999999, health_status = 'healthy' WHERE id = ?")
     .run(instance.id);
-  return getInstance(instance.id)!;
+  return (await getInstance(instance.id))!;
 }
 
-beforeEach(() => {
-  freshDb();
+beforeEach(async () => {
+  await freshDb();
   providerBodies = [];
   providerCalls = 0;
   config.aiBaseUrl = "https://provider.test/v1";
@@ -67,7 +66,7 @@ describe("chat attachments", () => {
   test("a large CSV is stored in full, counted in full and not clipped into the prompt", async () => {
     const app = makeApp();
     const user = await createUser(app);
-    const instance = instanceFor(user.id, "attach-full");
+    const instance = await instanceFor(user.id, "attach-full");
     const csv = teamsCsv(500);
 
     const stored = await storeChatAttachment({
@@ -81,7 +80,7 @@ describe("chat attachments", () => {
     expect(stored.sizeBytes).toBeGreaterThan(8_000);
 
     // The exact uploaded bytes live on the server, including the last row.
-    const row = getDb().query("SELECT path FROM uploads WHERE id = ?").get(stored.uploadId) as { path: string };
+    const row = await getDb().query("SELECT path FROM uploads WHERE id = ?").get(stored.uploadId) as { path: string };
     const onDisk = readFileSync(row.path, "utf8");
     expect(onDisk).toContain("Team 500,Inst 500");
     expect(onDisk).toBe(csv.replace(/\r\n/g, "\n"));
@@ -106,9 +105,9 @@ describe("chat attachments", () => {
     const app = makeApp();
     void app;
     const user = { id: "" };
-    const created = createUserSync();
+    const created = await createUserSync();
     user.id = created;
-    const instance = instanceFor(user.id, "attach-dupe");
+    const instance = await instanceFor(user.id, "attach-dupe");
     const first = await storeChatAttachment({
       userId: user.id,
       instanceId: instance.id,
@@ -123,7 +122,7 @@ describe("chat attachments", () => {
     });
     expect(second.duplicate).toBe(true);
     expect(second.uploadId).toBe(first.uploadId);
-    const count = getDb().query("SELECT COUNT(*) AS c FROM uploads").get() as { c: number };
+    const count = await getDb().query("SELECT COUNT(*) AS c FROM uploads").get() as { c: number };
     expect(count.c).toBe(1);
   });
 
@@ -131,8 +130,8 @@ describe("chat attachments", () => {
     const app = makeApp();
     const owner = await createUser(app, { email: "attach-owner@example.test" });
     const attacker = await createUser(app, { email: "attach-attacker@example.test" });
-    const instance = instanceFor(owner.id, "attach-owner-tourn");
-    const other = instanceFor(attacker.id, "attach-attacker-tourn");
+    const instance = await instanceFor(owner.id, "attach-owner-tourn");
+    const other = await instanceFor(attacker.id, "attach-attacker-tourn");
     const stored = await storeChatAttachment({
       userId: owner.id,
       instanceId: instance.id,
@@ -161,7 +160,7 @@ describe("chat attachments", () => {
   test("invalid rows are reported with row numbers and nothing is imported", async () => {
     const app = makeApp();
     const user = await createUser(app);
-    const instance = instanceFor(user.id, "attach-invalid");
+    const instance = await instanceFor(user.id, "attach-invalid");
     const stored = await storeChatAttachment({
       userId: user.id,
       instanceId: instance.id,
@@ -178,14 +177,14 @@ describe("chat attachments", () => {
     );
     expect(output).toContain("Nothing was imported");
     expect(output).toContain("row 3");
-    const jobs = getDb().query("SELECT COUNT(*) AS c FROM jobs WHERE type = 'setup.import'").get() as { c: number };
+    const jobs = await getDb().query("SELECT COUNT(*) AS c FROM jobs WHERE type = 'setup.import'").get() as { c: number };
     expect(jobs.c).toBe(0);
   });
 
   test("spreadsheets are refused with a clear next step, and are not charged", async () => {
     const app = makeApp();
     const user = await createUser(app);
-    const instance = instanceFor(user.id, "attach-xlsx");
+    const instance = await instanceFor(user.id, "attach-xlsx");
     const res = await api(app, "POST", "/api/ai/chat", {
       user,
       body: {
@@ -197,14 +196,14 @@ describe("chat attachments", () => {
     expect(res.status).toBe(422);
     const body = (await res.json()) as { error: { message: string } };
     expect(body.error.message).toContain("Save");
-    expect(getAiUsage(user.id).used).toBe(0);
+    expect((await getAiUsage(user.id)).used).toBe(0);
     expect(providerCalls).toBe(0);
   });
 
   test("oversized attachments are rejected before the provider runs", async () => {
     const app = makeApp();
     const user = await createUser(app);
-    const instance = instanceFor(user.id, "attach-big");
+    const instance = await instanceFor(user.id, "attach-big");
     const previous = config.aiMaxAttachmentBytes;
     config.aiMaxAttachmentBytes = 1_000;
     try {
@@ -217,7 +216,7 @@ describe("chat attachments", () => {
         },
       });
       expect(res.status).toBe(422);
-      expect(getAiUsage(user.id).used).toBe(0);
+      expect((await getAiUsage(user.id)).used).toBe(0);
       expect(providerCalls).toBe(0);
     } finally {
       config.aiMaxAttachmentBytes = previous;
@@ -225,10 +224,9 @@ describe("chat attachments", () => {
   });
 });
 
-function createUserSync(): string {
+async function createUserSync(): Promise<string> {
   const id = `usr_${Math.random().toString(36).slice(2)}`;
-  getDb()
-    .query(
+  await getDb().query(
       "INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at, timezone) VALUES (?, ?, 'Test', 'x', 'user', 0, 1, 1, 'UTC')",
     )
     .run(id, `${id}@example.test`);

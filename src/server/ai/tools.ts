@@ -43,17 +43,18 @@ function ownedOrReject(instance: InstanceRow, userId: string): InstanceRow {
  * find_tournaments, a slug, or a name in ordinary language. Ambiguous names are
  * reported to the user rather than guessed.
  */
-function resolveInstance(userId: string, opts: { instanceId?: unknown; tournament?: unknown } = {}): InstanceRow {
+async function resolveInstance(userId: string, opts: { instanceId?: unknown; tournament?: unknown } = {}): Promise<InstanceRow> {
   const raw = String(opts.instanceId ?? opts.tournament ?? "").trim();
   if (raw === "") {
     throw new ToolError("Tell me which tournament you mean, or call find_tournaments first to see your tournaments.");
   }
-  const byId = getInstance(raw);
+  const byId = await getInstance(raw);
   if (byId) return ownedOrReject(byId, userId);
 
-  const mine = getDb()
-    .query("SELECT * FROM instances WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at DESC")
-    .all(userId) as InstanceRow[];
+  const mine = await getDb().all<InstanceRow>(
+    "SELECT * FROM instances WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at DESC",
+    userId,
+  );
   const needle = raw.toLowerCase();
   const exact = mine.filter((i) => i.slug.toLowerCase() === needle || i.name.toLowerCase() === needle);
   if (exact.length === 1) return exact[0]!;
@@ -76,7 +77,7 @@ function resolveInstance(userId: string, opts: { instanceId?: unknown; tournamen
 async function waitForJob(jobId: string, timeoutMs: number, throwOnFail = true): Promise<JobRow> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const job = getJob(jobId);
+    const job = await getJob(jobId);
     if (!job) throw new ToolError("The job handling this request disappeared. Try again.");
     if (job.status === "succeeded") return job;
     if (job.status === "failed" || job.status === "canceled") {
@@ -98,10 +99,11 @@ interface ValidationReportLite {
   issues?: { file?: string; field?: string; row?: number; severity: string; message: string }[];
 }
 
-function parseValidation(requestId: string): ValidationReportLite | null {
-  const row = getDb().query("SELECT validation_report FROM setup_requests WHERE id = ?").get(requestId) as
-    | { validation_report: string | null }
-    | undefined;
+async function parseValidation(requestId: string): Promise<ValidationReportLite | null> {
+  const row = await getDb().get<{ validation_report: string | null }>(
+    "SELECT validation_report FROM setup_requests WHERE id = ?",
+    requestId,
+  );
   if (!row?.validation_report) return null;
   try {
     return JSON.parse(row.validation_report) as ValidationReportLite;
@@ -126,24 +128,29 @@ function rowCounts(report: ValidationReportLite | null): string {
   return (report?.files ?? []).map((f) => `${f.filename} (${f.rows} rows)`).join(", ");
 }
 
-function recordRequest(
+async function recordRequest(
   userId: string,
   instance: InstanceRow,
   kind: "configure" | "import",
   payload: Record<string, unknown>,
-): string {
+): Promise<string> {
   const requestId = newId("srq");
-  getDb()
-    .query(
-      `INSERT INTO setup_requests (id, user_id, instance_id, kind, status, payload, validation_report, job_id, error, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'draft', ?, NULL, NULL, NULL, ?, ?)`,
-    )
-    .run(requestId, userId, instance.id, kind, json(payload), now(), now());
+  await getDb().run(
+    `INSERT INTO setup_requests (id, user_id, instance_id, kind, status, payload, validation_report, job_id, error, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'draft', ?, NULL, NULL, NULL, ?, ?)`,
+    requestId,
+    userId,
+    instance.id,
+    kind,
+    json(payload),
+    now(),
+    now(),
+  );
   return requestId;
 }
 
-function runValidateJob(userId: string, instance: InstanceRow, requestId: string): Promise<JobRow> {
-  const job = enqueueJob({
+async function runValidateJob(userId: string, instance: InstanceRow, requestId: string): Promise<JobRow> {
+  const job = await enqueueJob({
     type: "setup.validate",
     ownerId: userId,
     instanceId: instance.id,
@@ -161,9 +168,10 @@ function runValidateJob(userId: string, instance: InstanceRow, requestId: string
 type Executor = (userId: string, args: Record<string, unknown>) => Promise<{ text: string }>;
 
 async function findTournaments(userId: string): Promise<{ text: string }> {
-  const rows = getDb()
-    .query("SELECT * FROM instances WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 50")
-    .all(userId) as InstanceRow[];
+  const rows = await getDb().all<InstanceRow>(
+    "SELECT * FROM instances WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 50",
+    userId,
+  );
   if (rows.length === 0) {
     return {
       text: "You have no tournaments yet. You can ask me to create one, for example: \"Create a five-round tournament called Delta Regional Open.\"",
@@ -207,9 +215,10 @@ async function createTournament(userId: string, args: Record<string, unknown>): 
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > 20) {
     throw new ToolError("Rounds must be a whole number between 1 and 20.");
   }
-  const duplicate = getDb()
-    .query("SELECT * FROM instances WHERE slug = ? AND deleted_at IS NULL")
-    .get(slug) as InstanceRow | undefined;
+  const duplicate = await getDb().get<InstanceRow>(
+    "SELECT * FROM instances WHERE slug = ? AND deleted_at IS NULL",
+    slug,
+  );
   if (duplicate) {
     if (duplicate.user_id === userId) {
       // The same request arriving twice (a retry after a dropped connection)
@@ -225,14 +234,15 @@ async function createTournament(userId: string, args: Record<string, unknown>): 
       "Lintel cannot create a tournament right now because it cannot reach PostgreSQL, which tournaments use to store their data.",
     );
   }
-  const count = getDb()
-    .query("SELECT COUNT(*) AS c FROM instances WHERE user_id = ? AND deleted_at IS NULL")
-    .get(userId) as { c: number };
-  if (count.c >= config.maxInstances) {
+  const count = await getDb().get<{ c: number }>(
+    "SELECT COUNT(*) AS c FROM instances WHERE user_id = ? AND deleted_at IS NULL",
+    userId,
+  );
+  if (Number(count?.c ?? 0) >= config.maxInstances) {
     throw new ToolError(`You already have ${config.maxInstances} tournaments, which is the limit.`);
   }
 
-  const instance = createInstanceRow({
+  const instance = await createInstanceRow({
     userId,
     name,
     slug,
@@ -240,16 +250,17 @@ async function createTournament(userId: string, args: Record<string, unknown>): 
     rounds,
     dir: path.join(config.instancesDir, slug),
   });
-  const job = enqueueJob({
+  const job = await enqueueJob({
     type: "instance.deploy",
     ownerId: userId,
     instanceId: instance.id,
     payload: { instanceId: instance.id },
     priority: 50,
+    idempotencyKey: `deploy:${instance.id}`,
   });
-  updateInstance(instance.id, { deploy_job_id: job.id, status: "deploying" });
+  await updateInstance(instance.id, { deploy_job_id: job.id, status: "deploying" });
   const deployed = await waitForJob(job.id, 300_000, false);
-  const dto = toInstanceDto(getInstance(instance.id)!);
+  const dto = toInstanceDto((await getInstance(instance.id))!);
   return {
     text:
       deployed.status === "succeeded"
@@ -259,8 +270,8 @@ async function createTournament(userId: string, args: Record<string, unknown>): 
 }
 
 async function getStatus(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
-  const instance = resolveInstance(userId, args);
-  const dto = toInstanceDto(getInstance(instance.id)!);
+  const instance = await resolveInstance(userId, args);
+  const dto = toInstanceDto((await getInstance(instance.id))!);
   const report = await runInstanceDiagnostics(instance);
   const stage = dto.deployStage;
   const finished = stage.history.filter((entry) => entry.ok).map((entry) => entry.label);
@@ -270,7 +281,7 @@ async function getStatus(userId: string, args: Record<string, unknown>): Promise
 }
 
 async function readSettings(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
-  const instance = resolveInstance(userId, args);
+  const instance = await resolveInstance(userId, args);
   if (!["running", "stopped", "error"].includes(instance.status)) {
     throw new ToolError("This tournament has not finished being created, so its settings are not available yet.");
   }
@@ -291,7 +302,7 @@ async function readSettings(userId: string, args: Record<string, unknown>): Prom
 }
 
 async function changeSettings(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
-  const instance = resolveInstance(userId, args);
+  const instance = await resolveInstance(userId, args);
   if (!["running", "stopped", "error"].includes(instance.status)) {
     throw new ToolError("This tournament has not finished being created, so its settings cannot be changed yet.");
   }
@@ -311,16 +322,16 @@ async function changeSettings(userId: string, args: Record<string, unknown>): Pr
     throw new ToolError("Give at least one change: a `changes` list, a `name`, or a `shortName`.");
   }
 
-  const requestId = recordRequest(userId, instance, "configure", { name, shortName, changes });
+  const requestId = await recordRequest(userId, instance, "configure", { name, shortName, changes });
   await runValidateJob(userId, instance, requestId);
-  const report = parseValidation(requestId);
+  const report = await parseValidation(requestId);
   if (!report?.ok) {
     return {
       text: `The change was NOT applied. Problems found: ${errorSummary(report, "The check could not run; see the Setup page for details.")}`,
     };
   }
 
-  const applyJob = enqueueJob({
+  const applyJob = await enqueueJob({
     type: "setup.configure",
     ownerId: userId,
     instanceId: instance.id,
@@ -329,9 +340,10 @@ async function changeSettings(userId: string, args: Record<string, unknown>): Pr
     maxAttempts: 1,
   });
   await waitForJob(applyJob.id, 150_000);
-  const after = getDb().query("SELECT status, error FROM setup_requests WHERE id = ?").get(requestId) as
-    | { status: string; error: string | null }
-    | undefined;
+  const after = await getDb().get<{ status: string; error: string | null }>(
+    "SELECT status, error FROM setup_requests WHERE id = ?",
+    requestId,
+  );
   if (after?.status !== "succeeded") {
     return { text: `The change could not be applied: ${after?.error ?? after?.status ?? "unknown"}. Nothing was changed.` };
   }
@@ -341,9 +353,9 @@ async function changeSettings(userId: string, args: Record<string, unknown>): Pr
 }
 
 async function checkHealth(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
-  const instance = resolveInstance(userId, args);
+  const instance = await resolveInstance(userId, args);
   const report = await runInstanceDiagnostics(instance);
-  updateInstance(instance.id, {
+  await updateInstance(instance.id, {
     health_status:
       report.status === "ok" ? "healthy" : report.status === "attention" ? "degraded" : report.status === "failing" ? "unhealthy" : "unknown",
     health_message: report.summary,
@@ -367,7 +379,7 @@ async function checkHealth(userId: string, args: Record<string, unknown>): Promi
 }
 
 async function createNewBackup(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
-  const instance = resolveInstance(userId, args);
+  const instance = await resolveInstance(userId, args);
   if (instance.status === "deploying" || instance.status === "deleting") {
     throw new ToolError(`${instance.slug} is still ${instance.status}; wait for that to finish before making a backup.`);
   }
@@ -382,8 +394,8 @@ async function createNewBackup(userId: string, args: Record<string, unknown>): P
 }
 
 async function listExistingBackups(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
-  const instance = resolveInstance(userId, args);
-  const rows = listBackups(instance.id).slice(0, 10);
+  const instance = await resolveInstance(userId, args);
+  const rows = (await listBackups(instance.id)).slice(0, 10);
   if (rows.length === 0) return { text: `${instance.name} has no backups yet.` };
   return {
     text: rows
@@ -396,7 +408,7 @@ async function listExistingBackups(userId: string, args: Record<string, unknown>
 }
 
 async function importCsv(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
-  const instance = resolveInstance(userId, args);
+  const instance = await resolveInstance(userId, args);
   if (!["running", "stopped", "error"].includes(instance.status)) {
     throw new ToolError("This tournament has not finished being created, so data cannot be imported yet.");
   }
@@ -454,7 +466,7 @@ async function importCsv(userId: string, args: Record<string, unknown>): Promise
  * never has to regenerate them.
  */
 async function importUploadedFiles(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
-  const instance = resolveInstance(userId, args);
+  const instance = await resolveInstance(userId, args);
   if (!["running", "stopped", "error"].includes(instance.status)) {
     throw new ToolError("This tournament has not finished being created, so data cannot be imported yet.");
   }
@@ -490,7 +502,7 @@ async function importUploadedFiles(userId: string, args: Record<string, unknown>
     };
   }
 
-  const already = findEarlierImport(instance.id, files.map((f) => f.uploadId));
+  const already = await findEarlierImport(instance.id, files.map((f) => f.uploadId));
   if (already) {
     return {
       text: `These exact files were already imported into ${instance.name} (${new Date(already.created_at).toLocaleString()}). I did not run them again, to avoid duplicate teams or speakers. If you meant to add more data, attach the new rows as a separate file.`,
@@ -500,13 +512,15 @@ async function importUploadedFiles(userId: string, args: Record<string, unknown>
   return applyImportRequest(userId, instance, files.map((f) => f.uploadId), report);
 }
 
-function findEarlierImport(instanceId: string, uploadIds: string[]): { created_at: number } | null {
+async function findEarlierImport(
+  instanceId: string,
+  uploadIds: string[],
+): Promise<{ created_at: number } | null> {
   const wanted = [...uploadIds].sort().join(",");
-  const rows = getDb()
-    .query(
-      "SELECT created_at, payload FROM setup_requests WHERE instance_id = ? AND kind = 'import' AND status = 'succeeded' ORDER BY created_at DESC LIMIT 20",
-    )
-    .all(instanceId) as { created_at: number; payload: string }[];
+  const rows = await getDb().all<{ created_at: number; payload: string }>(
+    "SELECT created_at, payload FROM setup_requests WHERE instance_id = ? AND kind = 'import' AND status = 'succeeded' ORDER BY created_at DESC LIMIT 20",
+    instanceId,
+  );
   for (const row of rows) {
     try {
       const payload = JSON.parse(row.payload) as { uploads?: string[] };
@@ -524,16 +538,16 @@ async function applyImportRequest(
   uploadIds: string[],
   report: ValidationReportLite,
 ): Promise<{ text: string }> {
-  const requestId = recordRequest(userId, instance, "import", { uploads: uploadIds });
+  const requestId = await recordRequest(userId, instance, "import", { uploads: uploadIds });
   await runValidateJob(userId, instance, requestId);
-  const second = parseValidation(requestId);
+  const second = await parseValidation(requestId);
   if (!second?.ok) {
     return {
       text: `The import was NOT run. Problems in the files: ${errorSummary(second, "The check could not run; see the Setup page.")}`,
     };
   }
 
-  const importJob = enqueueJob({
+  const importJob = await enqueueJob({
     type: "setup.import",
     ownerId: userId,
     instanceId: instance.id,
@@ -542,9 +556,10 @@ async function applyImportRequest(
     maxAttempts: 1,
   });
   await waitForJob(importJob.id, 300_000);
-  const after = getDb().query("SELECT status, error FROM setup_requests WHERE id = ?").get(requestId) as
-    | { status: string; error: string | null }
-    | undefined;
+  const after = await getDb().get<{ status: string; error: string | null }>(
+    "SELECT status, error FROM setup_requests WHERE id = ?",
+    requestId,
+  );
   if (after?.status !== "succeeded") {
     return { text: `The import failed: ${after?.error ?? after?.status ?? "unknown"} — nothing was changed.` };
   }
@@ -555,7 +570,7 @@ async function applyImportRequest(
 }
 
 async function startTournament(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
-  const instance = resolveInstance(userId, args);
+  const instance = await resolveInstance(userId, args);
   if (instance.status === "running") return { text: `${instance.slug} is already running: ${config.baseUrl}/t/${instance.slug}/` };
   if (instance.status === "deploying" || instance.status === "deleting") {
     throw new ToolError(`${instance.slug} is currently ${instance.status}; wait for that to finish.`);
@@ -565,15 +580,16 @@ async function startTournament(userId: string, args: Record<string, unknown>): P
       `${instance.slug} was recorded but never created (hosting was unavailable at the time). Redeploy it from the Hosting page once PostgreSQL is reachable.`,
     );
   }
-  const job = enqueueJob({
+  const job = await enqueueJob({
     type: "instance.start",
     ownerId: userId,
     instanceId: instance.id,
     payload: { instanceId: instance.id },
     priority: 20,
+    idempotencyKey: `start:${instance.id}`,
   });
   await waitForJob(job.id, 120_000, false);
-  const after = getInstance(instance.id)!;
+  const after = (await getInstance(instance.id))!;
   return {
     text:
       after.status === "running"

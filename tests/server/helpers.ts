@@ -7,10 +7,16 @@ import type { Hono } from "hono";
 import type { AppEnv } from "../../src/server/http/app";
 import type { AiOperationDto } from "../../src/shared/types";
 
-export function freshDb(): void {
-  runMigrations();
+/**
+ * Empty every application table between tests. PostgreSQL is the only store,
+ * so this is the same database the running server uses.
+ */
+export async function freshDb(): Promise<void> {
+  await runMigrations();
   const db = getDb();
   for (const table of [
+    "ai_operation_calls",
+    "ai_operations",
     "job_events",
     "jobs",
     "setup_requests",
@@ -25,7 +31,7 @@ export function freshDb(): void {
     "instances",
     "users",
   ]) {
-    db.query(`DELETE FROM ${table}`).run();
+    await db.run(`DELETE FROM ${table}`);
   }
 }
 
@@ -57,7 +63,7 @@ export async function createUser(
   const cookie = setCookie.split(";")[0]!;
   const body = (await res.json()) as { user: { id: string; role: "user" | "admin" } };
   if (opts.role && opts.role !== body.user.role) {
-    getDb().query("UPDATE users SET role = ? WHERE id = ?").run(opts.role, body.user.id);
+    await getDb().run("UPDATE users SET role = ? WHERE id = ?", opts.role, body.user.id);
   }
   return { id: body.user.id, email, cookie, role: opts.role ?? body.user.role };
 }
@@ -77,8 +83,14 @@ export async function api(
   if (opts.user) headers["cookie"] = opts.user.cookie;
   // Unique caller identity per request unless a test pins one, so in-process
   // rate-limit buckets do not leak between tests.
-  if (!headers["x-forwarded-for"]) headers["x-forwarded-for"] = `10.9.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}`;
-  return app.request(path, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) });
+  if (!headers["x-forwarded-for"]) {
+    headers["x-forwarded-for"] = `10.9.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}`;
+  }
+  return app.request(path, {
+    method,
+    headers,
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+  });
 }
 
 /**
@@ -147,7 +159,12 @@ export async function chatAndWait(
   const result = operation.result;
   return {
     // A provider failure keeps its old meaning: the request could not be served.
-    status: operation.status === "succeeded" ? 200 : operation.errorKind === "provider" || operation.errorKind === "timeout" ? 503 : 200,
+    status:
+      operation.status === "succeeded"
+        ? 200
+        : operation.errorKind === "provider" || operation.errorKind === "timeout"
+          ? 503
+          : 200,
     operation,
     reply: result?.reply ?? null,
     steps: operation.steps,
@@ -158,13 +175,17 @@ export async function chatAndWait(
   };
 }
 
-export function insertUserDirect(email: string, role: "user" | "admin" = "user"): string {
+export async function insertUserDirect(email: string, role: "user" | "admin" = "user"): Promise<string> {
   const id = newId("usr");
-  getDb()
-    .query(
-      `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
-       VALUES (?, ?, 'Direct', ?, ?, 0, ?, ?)`,
-    )
-    .run(id, email, hashPassword("password12345"), role, Date.now(), Date.now());
+  await getDb().run(
+    `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
+     VALUES (?, ?, 'Direct', ?, ?, 0, ?, ?)`,
+    id,
+    email,
+    hashPassword("password12345"),
+    role,
+    Date.now(),
+    Date.now(),
+  );
   return id;
 }

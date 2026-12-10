@@ -54,33 +54,40 @@ export function backupDir(instanceId: string): string {
   return path.join(config.backupsDir, instanceId);
 }
 
-export function getBackup(id: string): BackupRow | null {
-  return (getDb().query("SELECT * FROM backups WHERE id = ? AND deleted_at IS NULL").get(id) as BackupRow | undefined) ?? null;
+export async function getBackup(id: string): Promise<BackupRow | null> {
+  return getDb().get<BackupRow>("SELECT * FROM backups WHERE id = ? AND deleted_at IS NULL", id);
 }
 
-export function listBackups(instanceId: string): BackupRow[] {
-  return getDb()
-    .query("SELECT * FROM backups WHERE instance_id = ? AND deleted_at IS NULL ORDER BY created_at DESC")
-    .all(instanceId) as BackupRow[];
+export async function listBackups(instanceId: string): Promise<BackupRow[]> {
+  return getDb().all<BackupRow>(
+    "SELECT * FROM backups WHERE instance_id = ? AND deleted_at IS NULL ORDER BY created_at DESC",
+    instanceId,
+  );
 }
 
-function insertBackupRow(input: {
+async function insertBackupRow(input: {
   instanceId: string;
   userId: string;
   jobId?: string | null;
   label: string;
   kind: BackupRow["kind"];
   version: string;
-}): BackupRow {
+}): Promise<BackupRow> {
   const id = newId("bkp");
-  getDb()
-    .query(
-      `INSERT INTO backups (id, instance_id, user_id, job_id, label, kind, status, path, size_bytes,
-        sha256, verified, verification_report, tabbycat_version, created_at, deleted_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'creating', NULL, 0, NULL, 0, NULL, ?, ?, NULL)`,
-    )
-    .run(id, input.instanceId, input.userId, input.jobId ?? null, input.label, input.kind, input.version, now());
-  return getBackup(id)!;
+  await getDb().run(
+    `INSERT INTO backups (id, instance_id, user_id, job_id, label, kind, status, path, size_bytes,
+      sha256, verified, verification_report, tabbycat_version, created_at, deleted_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'creating', NULL, 0, NULL, 0, NULL, ?, ?, NULL)`,
+    id,
+    input.instanceId,
+    input.userId,
+    input.jobId ?? null,
+    input.label,
+    input.kind,
+    input.version,
+    now(),
+  );
+  return (await getBackup(id))!;
 }
 
 function sha256File(file: string): string {
@@ -125,7 +132,7 @@ export async function createBackup(
   emit: Emit,
   label = "",
 ): Promise<BackupRow> {
-  const instance = getInstance(instanceId);
+  const instance = await getInstance(instanceId);
   if (!instance) throw new Error("Instance record not found");
   const paths = instancePaths(instance);
   const dbName = instanceDbName(instance);
@@ -134,7 +141,7 @@ export async function createBackup(
     throw new Error("Instance database does not exist; nothing to back up");
   }
 
-  const backup = insertBackupRow({ instanceId, userId, label, kind, version: instance.tabbycat_version });
+  const backup = await insertBackupRow({ instanceId, userId, label, kind, version: instance.tabbycat_version });
   const dir = backupDir(instanceId);
   mkdirSync(dir, { recursive: true });
   const staging = path.join(dir, `${backup.id}.staging`);
@@ -197,20 +204,25 @@ export async function createBackup(
     // would fill a host that loses its disk on restart anyway.
     const remote = published.driver !== "local";
     if (remote) rmSync(finalPath, { force: true });
-    getDb()
-      .query(
-        `UPDATE backups SET status='available', path=?, storage_key=?, storage_driver=?, size_bytes=?,
-          sha256=?, verified=1, verification_report=? WHERE id=?`,
-      )
-      .run(remote ? null : finalPath, published.key, published.driver, size, published.sha256, json(verification), backup.id);
+    await getDb().run(
+      `UPDATE backups SET status='available', path=?, storage_key=?, storage_driver=?, size_bytes=?,
+        sha256=?, verified=1, verification_report=? WHERE id=?`,
+      remote ? null : finalPath,
+      published.key,
+      published.driver,
+      size,
+      published.sha256,
+      json(verification),
+      backup.id,
+    );
     emit(
       `Backup verified and stored (${(size / (1024 * 1024)).toFixed(2)} MB, sha256 ${sha.slice(0, 12)}…) in ${published.driver}`,
       { step: "verify" },
     );
-    return getBackup(backup.id)!;
+    return (await getBackup(backup.id))!;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    getDb().query("UPDATE backups SET status='failed' WHERE id=?").run(backup.id);
+    await getDb().run("UPDATE backups SET status='failed' WHERE id=?", backup.id);
     emit(`Backup failed: ${message}`, { level: "error", step: "backup" });
     throw err;
   }
@@ -232,12 +244,12 @@ export async function restoreBackup(
   confirmationPhrase: string,
   emit: Emit,
 ): Promise<RestoreResult> {
-  const backup = getBackup(backupId);
+  const backup = await getBackup(backupId);
   if (!backup) throw notFound("Backup not found");
   if (backup.status !== "available" || (!backup.storage_key && (!backup.path || !existsSync(backup.path)))) {
     throw new Error("Backup archive is not available");
   }
-  const instance = getInstance(backup.instance_id);
+  const instance = await getInstance(backup.instance_id);
   if (!instance) throw new Error("Instance record not found");
   if (confirmationPhrase !== instance.slug) {
     throw new Error(`Confirmation phrase did not match; type the instance identifier "${instance.slug}" to confirm`);
@@ -301,7 +313,7 @@ export async function restoreBackup(
     if (!probe.ok) {
       throw new Error(`Instance unhealthy after restore: ${probe.message}`);
     }
-    updateInstance(instance.id, {
+    await updateInstance(instance.id, {
       status: "running",
       pid,
       health_status: "healthy",
@@ -331,7 +343,7 @@ export async function restoreBackup(
       }
       const pid = await startInstanceProcess({ ...instance, pid: null });
       const probe = await waitForHealthy({ ...instance, pid }, 45_000);
-      updateInstance(instance.id, {
+      await updateInstance(instance.id, {
         status: probe.ok ? "running" : "error",
         pid,
         health_status: probe.ok ? "healthy" : "unhealthy",
@@ -363,16 +375,16 @@ function backupVerificationMediaFiles(backup: BackupRow): number {
 }
 
 export async function deleteBackupFile(backupId: string): Promise<void> {
-  const backup = getBackup(backupId);
+  const backup = await getBackup(backupId);
   if (!backup) return;
   await deleteBackupObject(backup);
   if (backup.path && existsSync(backup.path)) rmSync(backup.path, { force: true });
-  getDb().query("UPDATE backups SET status='deleted', deleted_at=? WHERE id=?").run(now(), backupId);
+  await getDb().run("UPDATE backups SET status='deleted', deleted_at=? WHERE id=?", now(), backupId);
 }
 
 /** Delete oldest backups beyond the retention limit. Returns removed ids. */
 export async function pruneBackups(instanceId: string, keep: number): Promise<string[]> {
-  const rows = listBackups(instanceId).filter((b) => b.status === "available");
+  const rows = (await listBackups(instanceId)).filter((b) => b.status === "available");
   if (rows.length <= keep) return [];
   const removed: string[] = [];
   for (const backup of rows.slice(keep)) {

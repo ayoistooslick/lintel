@@ -3,7 +3,12 @@ import path from "node:path";
 import { config } from "./config";
 import { createLogger } from "./lib/logger";
 import { getDb } from "./db";
-import { listAllInstances, reassignPortIfConflictingWithPanel, updateInstance, type InstanceRow } from "./instances/service";
+import {
+  listAllInstances,
+  reassignPortIfConflictingWithPanel,
+  updateInstance,
+  type InstanceRow,
+} from "./instances/service";
 import { isProcessAlive } from "./tabbycat/exec";
 import { probeInstance, writeInstanceSettings } from "./tabbycat/runtime";
 import { clearAllStaleMaintenanceTasks } from "./maintenance/tasks";
@@ -13,11 +18,11 @@ const log = createLogger("boot");
 
 /**
  * Reconcile persisted instance state with actual infrastructure after a
- * (re)start. Deployed instances are never lost: records live in SQLite, and a
- * running instance whose process died is restarted (or marked stopped).
+ * (re)start. Deployed instances are never lost: records live in PostgreSQL, and
+ * a running instance whose process died is restarted (or marked stopped).
  */
 export async function reconcileInstances(): Promise<void> {
-  const instances = listAllInstances(500);
+  const instances = await listAllInstances(500);
   for (const instance of instances) {
     try {
       await reconcileOne(instance);
@@ -30,18 +35,18 @@ export async function reconcileInstances(): Promise<void> {
   }
   // Maintenance work that lost its job is closed out, so the UI never shows a
   // task as running when nothing is doing the work.
-  const cleared = clearAllStaleMaintenanceTasks();
+  const cleared = await clearAllStaleMaintenanceTasks();
   if (cleared.length > 0) log.info("closed out interrupted maintenance tasks", { count: cleared.length });
 
   // Older versions stored an encrypted copy of each tournament's administrator
   // password. Lintel signs owners in with a server-side session instead and
   // never reads that column again, so the leftover ciphertext is removed rather
   // than kept at rest.
-  const legacySecrets = getDb()
-    .query("UPDATE instances SET admin_password_enc = NULL WHERE admin_password_enc IS NOT NULL")
-    .run();
-  if (legacySecrets.changes > 0) {
-    log.info("removed stored instance administrator passwords", { count: legacySecrets.changes });
+  const removed = await getDb().run(
+    "UPDATE instances SET admin_password_enc = NULL WHERE admin_password_enc IS NOT NULL",
+  );
+  if (removed > 0) {
+    log.info("removed stored instance administrator passwords", { count: removed });
   }
 }
 
@@ -49,7 +54,7 @@ async function reconcileOne(instance: InstanceRow): Promise<void> {
   // A panel restart claims its own port before instances are brought back, so a
   // tournament that was handed that port must be moved to a free one first —
   // otherwise it can never bind again.
-  const reassigned = reassignPortIfConflictingWithPanel(instance);
+  const reassigned = await reassignPortIfConflictingWithPanel(instance);
   instance = reassigned.instance;
 
   const codeExists = existsSync(path.join(instance.dir, "code", "tabbycat", "manage.py"));
@@ -70,43 +75,80 @@ async function reconcileOne(instance: InstanceRow): Promise<void> {
     }
   }
 
-  if (instance.status === "deploying") {
-    const job = instance.deploy_job_id ? getJob(instance.deploy_job_id) : null;
+  if (instance.status === "deploying" || instance.status === "recovering") {
+    const job = instance.deploy_job_id ? await getJob(instance.deploy_job_id) : null;
     if (job && (job.status === "running" || job.status === "queued")) {
       log.info("deployment job still active after restart", { instance: instance.slug, jobId: job.id });
       return;
     }
-    updateInstance(instance.id, {
+    await updateInstance(instance.id, {
       status: "failed",
       last_error: "Deployment was interrupted by a server restart. Redeploy the instance.",
       pid: null,
+      health_status: "unhealthy",
+      health_message: "Deployment was interrupted",
     });
     return;
   }
 
   if (instance.status === "deleting") {
-    const job = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND type = 'instance.delete' AND status IN ('queued','running')")
-      .get(instance.id);
+    const job = await getDb().get(
+      "SELECT id FROM jobs WHERE instance_id = ? AND type = 'instance.delete' AND status IN ('queued','running')",
+      instance.id,
+    );
     if (!job) {
-      enqueueJob({ type: "instance.delete", instanceId: instance.id, ownerId: instance.user_id, payload: { instanceId: instance.id }, priority: 10 });
+      await enqueueJob({
+        type: "instance.delete",
+        instanceId: instance.id,
+        ownerId: instance.user_id,
+        payload: { instanceId: instance.id },
+        priority: 10,
+        idempotencyKey: `delete:${instance.id}`,
+      });
     }
     return;
   }
 
   // A host that loses its disk (Render's free plan, a panel container
-  // recreation) leaves the record intact but the Tabbycat checkout gone. Say
-  // that plainly instead of restarting a process that cannot exist.
+  // recreation) leaves the record intact but the Tabbycat checkout gone. The
+  // runtime is reconstructible: the record, its database and its backups stay,
+  // and a deploy job rebuilds the files from the pinned release and restores
+  // media from object storage. Until that health check passes the tournament is
+  // reported as recovering, never as healthy.
   if (!codeExists && (instance.status === "running" || instance.status === "error" || instance.status === "stopped")) {
-    updateInstance(instance.id, {
-      status: "error",
-      pid: null,
-      health_status: "unhealthy",
-      health_message: "Deployment files are missing",
-      last_error:
-        "This tournament's deployment files are not on this machine. That happens after a restart on a host without a persistent disk. Redeploy the tournament from the Hosting page; its database and backups were not touched.",
-    });
-    log.warn("instance files are missing after restart", { instance: instance.slug });
+    const pending = await getDb().get(
+      "SELECT id FROM jobs WHERE instance_id = ? AND type = 'instance.redeploy' AND status IN ('queued','running')",
+      instance.id,
+    );
+    if (config.autoRestartInstances && !pending) {
+      await updateInstance(instance.id, {
+        status: "recovering",
+        pid: null,
+        health_status: "unknown",
+        health_message: "Rebuilding the tournament runtime after a restart",
+        last_error: null,
+      });
+      const job = await enqueueJob({
+        type: "instance.redeploy",
+        instanceId: instance.id,
+        ownerId: instance.user_id,
+        payload: { instanceId: instance.id, recovery: true },
+        priority: 20,
+        maxAttempts: 2,
+        idempotencyKey: `redeploy:${instance.id}`,
+      });
+      await updateInstance(instance.id, { deploy_job_id: job.id });
+      log.info("rebuilding a tournament whose runtime files are gone", { instance: instance.slug });
+    } else {
+      await updateInstance(instance.id, {
+        status: "stopped",
+        pid: null,
+        health_status: "unknown",
+        health_message: "Deployment files are missing; redeploy to rebuild them",
+        last_error:
+          "This tournament's runtime files are not on this machine. Its database and backups were not touched. Redeploy it from the Hosting page to rebuild the files.",
+      });
+    }
     return;
   }
 
@@ -117,17 +159,19 @@ async function reconcileOne(instance: InstanceRow): Promise<void> {
       if (probe.ok) {
         log.info("instance survived restart", { instance: instance.slug, pid: instance.pid });
         if (settingsChanged) {
-          const pendingRestart = getDb()
-            .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running')")
-            .get(instance.id);
+          const pendingRestart = await getDb().get(
+            "SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running')",
+            instance.id,
+          );
           if (!pendingRestart) {
             log.info("restarting instance to pick up updated settings", { instance: instance.slug });
-            enqueueJob({
+            await enqueueJob({
               type: "instance.restart",
               instanceId: instance.id,
               ownerId: instance.user_id,
               payload: { instanceId: instance.id },
               priority: 30,
+              idempotencyKey: `restart-settings:${instance.id}:${instance.updated_at}`,
             });
           }
         }
@@ -136,35 +180,45 @@ async function reconcileOne(instance: InstanceRow): Promise<void> {
     }
     if (config.autoRestartInstances && codeExists) {
       log.warn("instance process lost; restarting", { instance: instance.slug, pid: instance.pid });
-      const pending = getDb()
-        .query("SELECT id FROM jobs WHERE instance_id = ? AND type = 'instance.start' AND status IN ('queued','running')")
-        .get(instance.id);
+      const pending = await getDb().get(
+        "SELECT id FROM jobs WHERE instance_id = ? AND type = 'instance.start' AND status IN ('queued','running')",
+        instance.id,
+      );
       if (!pending) {
-        enqueueJob({
+        await updateInstance(instance.id, { status: "recovering", health_message: "Restarting the tournament process" });
+        await enqueueJob({
           type: "instance.start",
           instanceId: instance.id,
           ownerId: instance.user_id,
           payload: { instanceId: instance.id },
           priority: 20,
+          idempotencyKey: `start:${instance.id}`,
         });
       }
     } else {
-      updateInstance(instance.id, { status: "stopped", pid: null, health_status: "unknown", health_message: "Stopped by host restart" });
+      await updateInstance(instance.id, {
+        status: "stopped",
+        pid: null,
+        health_status: "unknown",
+        health_message: "Stopped by host restart",
+      });
     }
     return;
   }
 
   if (instance.status === "error" && config.autoRestartInstances && codeExists) {
-    const pending = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND type = 'instance.start' AND status IN ('queued','running')")
-      .get(instance.id);
+    const pending = await getDb().get(
+      "SELECT id FROM jobs WHERE instance_id = ? AND type = 'instance.start' AND status IN ('queued','running')",
+      instance.id,
+    );
     if (!pending) {
-      enqueueJob({
+      await enqueueJob({
         type: "instance.start",
         instanceId: instance.id,
         ownerId: instance.user_id,
         payload: { instanceId: instance.id },
         priority: 30,
+        idempotencyKey: `start:${instance.id}`,
       });
     }
   }

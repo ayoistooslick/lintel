@@ -3,9 +3,10 @@
 # Nothing here contains a secret: every value marked `sync: false` is entered in
 # the Render dashboard (Environment), never committed.
 #
-# This free-tier testing deployment intentionally has no persistent disk. All
-# metadata, tournament files, uploads and backups are ephemeral and can be lost
-# when Render restarts or replaces the instance.
+# This free-tier deployment has no persistent disk. Nothing that must survive
+# a restart is kept on it: accounts, sessions, tournaments, jobs and file
+# metadata live in Neon PostgreSQL, and uploads/backups live in S3-compatible
+# object storage. Render is disposable.
 services:
   - type: web
     name: lintel-api
@@ -57,10 +58,31 @@ services:
         sync: false
       - key: LINTEL_PG_ADMIN_DB
         value: postgres
-      # Local storage keeps this free-tier test deployment bootable even when
-      # object-storage credentials are unavailable. It is also ephemeral.
+      # Lintel metadata (accounts, sessions, tournaments, jobs, AI history).
+      # Use the pooled endpoint for queries and the direct endpoint for
+      # migrations and provisioning. Both are Neon connection strings.
+      - key: LINTEL_APP_DATABASE_URL
+        sync: false
+      - key: LINTEL_APP_DATABASE_URL_DIRECT
+        sync: false
+      - key: LINTEL_APP_DATABASE_POOL
+        value: "5"
+      # Uploads and backup archives. The application refuses to start in
+      # production with the local driver unless LINTEL_ALLOW_LOCAL_STORAGE=1.
       - key: LINTEL_STORAGE_DRIVER
-        value: local
+        value: s3
+      - key: LINTEL_S3_ENDPOINT
+        sync: false
+      - key: LINTEL_S3_REGION
+        sync: false
+      - key: LINTEL_S3_BUCKET
+        sync: false
+      - key: LINTEL_S3_ACCESS_KEY_ID
+        sync: false
+      - key: LINTEL_S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: LINTEL_STORAGE_PREFIX
+        value: production
       # Optional features.
       - key: LINTEL_AI_BASE_URL
         value: https://coarena.ai/api/v1

@@ -1,4 +1,4 @@
-import { getDb, now } from "../db";
+import { getDb, now, transaction, type DbClient } from "../db";
 import { config } from "../config";
 import { isValidSlug, newId } from "../lib/ids";
 import { conflict, validationFailed } from "../lib/errors";
@@ -55,6 +55,30 @@ export const RESERVED_SLUGS = new Set([
   "logout",
 ]);
 
+const INSTANCE_COLUMNS = new Set<keyof InstanceRow>([
+  "name",
+  "slug",
+  "tabbycat_version",
+  "rounds",
+  "port",
+  "status",
+  "pid",
+  "admin_username",
+  "admin_password_enc",
+  "is_public",
+  "dir",
+  "health_status",
+  "health_message",
+  "health_checked_at",
+  "last_error",
+  "deploy_job_id",
+  "deploy_stage",
+  "deploy_stage_at",
+  "deploy_stage_history",
+  "access_token",
+  "deleted_at",
+]);
+
 export function assertValidSlug(slug: string): void {
   if (!isValidSlug(slug)) {
     throw validationFailed(
@@ -67,18 +91,22 @@ export function assertValidSlug(slug: string): void {
 }
 
 /**
- * Reserve a port for a new instance.
+ * Reserve a port inside a transaction.
  *
- * The `port` column is UNIQUE across every row, including soft-deleted ones,
- * so this has to consider deleted rows too: reusing their port would make the
- * INSERT fail. Deletions release their port (see `releaseInstancePort`), which
- * keeps the range from slowly filling up with tombstones.
+ * A transaction-scoped advisory lock serializes allocation, so two simultaneous
+ * creates cannot pick the same port. The `port` column is UNIQUE across every
+ * row, including soft-deleted ones; deletions release their port instead of
+ * leaving it taken.
  */
-export function allocatePort(): number {
-  const db = getDb();
+export async function allocatePort(): Promise<number> {
+  return transaction((tx) => allocatePortInTx(tx));
+}
+
+async function allocatePortInTx(tx: DbClient): Promise<number> {
+  await tx.run("SELECT pg_advisory_xact_lock(hashtext('lintel-port-allocation'))");
   const used = new Set(
-    (db.query("SELECT port FROM instances WHERE port > 0").all() as { port: number }[]).map(
-      (r) => r.port,
+    (await tx.all<{ port: number }>("SELECT port FROM instances WHERE port > 0")).map((r) =>
+      Number(r.port),
     ),
   );
   for (let port = config.portRangeStart; port <= config.portRangeEnd; port++) {
@@ -98,13 +126,16 @@ export function allocatePort(): number {
  * The row is kept for history, so the port is moved to a negative, unused value
  * rather than freed as NULL (the column is NOT NULL UNIQUE).
  */
-export function releaseInstancePort(instanceId: string): void {
-  const db = getDb();
-  const lowest = (db.query("SELECT MIN(port) AS m FROM instances WHERE port < 0").get() as {
-    m: number | null;
-  }).m;
-  const next = lowest === null ? -1 : lowest - 1;
-  db.query("UPDATE instances SET port = ? WHERE id = ? AND port > 0").run(next, instanceId);
+export async function releaseInstancePort(instanceId: string): Promise<void> {
+  await transaction(async (tx) => {
+    await tx.run("SELECT pg_advisory_xact_lock(hashtext('lintel-port-allocation'))");
+    const row = await tx.get<{ m: number | null }>(
+      "SELECT MIN(port) AS m FROM instances WHERE port < 0",
+    );
+    const lowest = row?.m === null || row?.m === undefined ? null : Number(row.m);
+    const next = lowest === null ? -1 : lowest - 1;
+    await tx.run("UPDATE instances SET port = ? WHERE id = ? AND port > 0", next, instanceId);
+  });
 }
 
 /**
@@ -114,94 +145,120 @@ export function releaseInstancePort(instanceId: string): void {
  * tournament that was allocated that port cannot come back on it: gunicorn
  * would fail to bind forever. Reassign such an instance a fresh port at boot.
  */
-export function reassignPortIfConflictingWithPanel(instance: InstanceRow): { instance: InstanceRow; moved: boolean } {
+export async function reassignPortIfConflictingWithPanel(
+  instance: InstanceRow,
+): Promise<{ instance: InstanceRow; moved: boolean }> {
   if (instance.port !== config.port) return { instance, moved: false };
-  const port = allocatePort();
-  getDb().query("UPDATE instances SET port = ? WHERE id = ?").run(port, instance.id);
-  const updated = getInstance(instance.id)!;
+  const port = await transaction(async (tx) => {
+    const free = await allocatePortInTx(tx);
+    await tx.run("UPDATE instances SET port = ?, updated_at = ? WHERE id = ?", free, now(), instance.id);
+    return free;
+  });
+  const updated = await getInstance(instance.id);
   log.info("reassigned an instance port that collided with the panel", {
     instance: instance.slug,
     from: instance.port,
     to: port,
   });
-  return { instance: updated, moved: true };
+  return { instance: updated!, moved: true };
 }
 
-export function createInstanceRow(input: {
+export async function createInstanceRow(input: {
   userId: string;
   name: string;
   slug: string;
   version: string;
   rounds: number;
   dir: string;
-}): InstanceRow {
-  const db = getDb();
+}): Promise<InstanceRow> {
   assertValidSlug(input.slug);
-  const existing = db.query("SELECT id FROM instances WHERE slug = ?").get(input.slug);
-  if (existing) throw conflict(`An instance with the identifier "${input.slug}" already exists`);
-  const activeCount = (
-    db.query("SELECT COUNT(*) AS c FROM instances WHERE user_id = ? AND deleted_at IS NULL").get(input.userId) as {
-      c: number;
-    }
-  ).c;
-  if (activeCount >= config.maxInstances) {
-    throw conflict(`You already have the maximum of ${config.maxInstances} instances. Delete one to create another.`);
-  }
   const id = newId("ins");
-  const port = allocatePort();
-  const ts = now();
-  db.query(
-    `INSERT INTO instances (id, user_id, name, slug, tabbycat_version, rounds, port, status,
-       pid, admin_username, admin_password_enc, is_public, dir, health_status, health_message,
-       health_checked_at, last_error, deploy_job_id, created_at, updated_at, deleted_at, access_token)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', NULL, 0, ?, 'unknown', '', NULL, NULL, NULL, ?, ?, NULL, ?)`,
-  ).run(id, input.userId, input.name, input.slug, input.version, input.rounds, port, input.dir, ts, ts, newId("atk"));
-  return getInstance(id)!;
+  try {
+    await transaction(async (tx) => {
+      const existing = await tx.get("SELECT id FROM instances WHERE slug = ? AND deleted_at IS NULL", input.slug);
+      if (existing) throw conflict(`An instance with the identifier "${input.slug}" already exists`);
+      const active = await tx.get<{ c: number }>(
+        "SELECT COUNT(*) AS c FROM instances WHERE user_id = ? AND deleted_at IS NULL",
+        input.userId,
+      );
+      if (Number(active?.c ?? 0) >= config.maxInstances) {
+        throw conflict(
+          `You already have the maximum of ${config.maxInstances} instances. Delete one to create another.`,
+        );
+      }
+      const port = await allocatePortInTx(tx);
+      const ts = now();
+      await tx.run(
+        `INSERT INTO instances (id, user_id, name, slug, tabbycat_version, rounds, port, status,
+           pid, admin_username, admin_password_enc, is_public, dir, health_status, health_message,
+           health_checked_at, last_error, deploy_job_id, created_at, updated_at, deleted_at, access_token)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', NULL, 0, ?, 'unknown', '', NULL, NULL, NULL, ?, ?, NULL, ?)`,
+        id,
+        input.userId,
+        input.name,
+        input.slug,
+        input.version,
+        input.rounds,
+        port,
+        input.dir,
+        ts,
+        ts,
+        newId("atk"),
+      );
+    });
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === "23505") {
+      throw conflict(`An instance with the identifier "${input.slug}" already exists`);
+    }
+    throw err;
+  }
+  return (await getInstance(id))!;
 }
 
-export function getInstance(id: string): InstanceRow | null {
-  return (
-    (getDb()
-      .query("SELECT * FROM instances WHERE id = ? AND deleted_at IS NULL")
-      .get(id) as InstanceRow | undefined) ?? null
+export async function getInstance(id: string): Promise<InstanceRow | null> {
+  return getDb().get<InstanceRow>("SELECT * FROM instances WHERE id = ? AND deleted_at IS NULL", id);
+}
+
+export async function getInstanceBySlug(slug: string): Promise<InstanceRow | null> {
+  return getDb().get<InstanceRow>(
+    "SELECT * FROM instances WHERE slug = ? AND deleted_at IS NULL",
+    slug,
   );
 }
 
-export function getInstanceBySlug(slug: string): InstanceRow | null {
-  return (
-    (getDb().query("SELECT * FROM instances WHERE slug = ? AND deleted_at IS NULL").get(slug) as
-      | InstanceRow
-      | undefined) ?? null
+export async function listInstancesForUser(userId: string): Promise<InstanceRow[]> {
+  return getDb().all<InstanceRow>(
+    "SELECT * FROM instances WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at DESC",
+    userId,
   );
 }
 
-export function listInstancesForUser(userId: string): InstanceRow[] {
-  return getDb()
-    .query("SELECT * FROM instances WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at DESC")
-    .all(userId) as InstanceRow[];
+export async function listAllInstances(limit = 200): Promise<InstanceRow[]> {
+  return getDb().all<InstanceRow>(
+    "SELECT * FROM instances WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT ?",
+    limit,
+  );
 }
 
-export function listAllInstances(limit = 200): InstanceRow[] {
-  return getDb()
-    .query("SELECT * FROM instances WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT ?")
-    .all(limit) as InstanceRow[];
-}
-
-export function updateInstance(id: string, patch: Partial<Record<keyof InstanceRow, unknown>>): void {
-  const keys = Object.keys(patch);
+export async function updateInstance(
+  id: string,
+  patch: Partial<Record<keyof InstanceRow, unknown>>,
+): Promise<void> {
+  const keys = Object.keys(patch).filter((k): k is keyof InstanceRow => INSTANCE_COLUMNS.has(k as keyof InstanceRow));
   if (keys.length === 0) return;
   const sets = keys.map((k) => `${k} = ?`).join(", ");
-  const values = keys.map((k) => patch[k as keyof InstanceRow]);
-  getDb()
-    .query(`UPDATE instances SET ${sets}, updated_at = ? WHERE id = ?`)
-    .run(...(values as never[]), now(), id);
+  const values = keys.map((k) => patch[k]);
+  await getDb().run(`UPDATE instances SET ${sets}, updated_at = ? WHERE id = ?`, ...values, now(), id);
 }
 
-export function setInstanceStatus(id: string, status: InstanceStatus, lastError?: string | null): void {
-  // Only touch last_error when a value is given: binding `undefined` into the
-  // UPDATE would fail, and silently clearing the message would hide the cause
-  // of a failure from the user.
-  updateInstance(id, lastError === undefined ? { status } : { status, last_error: lastError });
+export async function setInstanceStatus(
+  id: string,
+  status: InstanceStatus,
+  lastError?: string | null,
+): Promise<void> {
+  // Only touch last_error when a value is given: silently clearing the message
+  // would hide the cause of a failure from the user.
+  await updateInstance(id, lastError === undefined ? { status } : { status, last_error: lastError });
 }
 
 export function toInstanceDto(row: InstanceRow): InstanceDto {

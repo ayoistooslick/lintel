@@ -8,8 +8,8 @@ const realFetch = globalThis.fetch;
 let feedbackBodies: string[] = [];
 let feedbackStatus = 200;
 
-beforeEach(() => {
-  freshDb();
+beforeEach(async () => {
+  await freshDb();
   feedbackBodies = [];
   feedbackStatus = 200;
   config.aiBaseUrl = "https://coarena.test/v1";
@@ -33,7 +33,7 @@ describe("AI reply feedback", () => {
     const app = makeApp();
     const owner = await createUser(app, { email: "feedback-owner@example.test" });
     const other = await createUser(app, { email: "feedback-other@example.test" });
-    recordAiReply(owner.id, "resp_owned", config.aiModel);
+    await recordAiReply(owner.id, "resp_owned", config.aiModel);
 
     const denied = await api(app, "POST", "/api/ai/feedback", {
       user: other,
@@ -58,7 +58,7 @@ describe("AI reply feedback", () => {
     expect(JSON.stringify(sent)).not.toContain("instance");
     expect(Object.keys(sent).sort()).toEqual(["note", "rating", "request_id", "tags"]);
 
-    const stored = getDb().query("SELECT rating FROM ai_replies WHERE request_id = ?").get("resp_owned") as {
+    const stored = await getDb().query("SELECT rating FROM ai_replies WHERE request_id = ?").get("resp_owned") as {
       rating: string;
     };
     expect(stored.rating).toBe("down");
@@ -67,7 +67,7 @@ describe("AI reply feedback", () => {
   test("a provider failure does not break the assistant or lose the local rating", async () => {
     const app = makeApp();
     const user = await createUser(app);
-    recordAiReply(user.id, "resp_saved", config.aiModel);
+    await recordAiReply(user.id, "resp_saved", config.aiModel);
     feedbackStatus = 500;
     const res = await api(app, "POST", "/api/ai/feedback", {
       user,
@@ -78,7 +78,7 @@ describe("AI reply feedback", () => {
     expect(body.saved).toBe(true);
     expect(body.forwarded).toBe(false);
     expect(body.message).toContain("saved in Lintel");
-    const stored = getDb().query("SELECT rating FROM ai_replies WHERE request_id = ?").get("resp_saved") as {
+    const stored = await getDb().query("SELECT rating FROM ai_replies WHERE request_id = ?").get("resp_saved") as {
       rating: string;
     };
     expect(stored.rating).toBe("up");

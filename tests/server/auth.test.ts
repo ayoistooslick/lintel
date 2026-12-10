@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { api, createUser, freshDb, makeApp } from "./helpers";
 
 describe("authentication", () => {
-  beforeEach(() => freshDb());
+  beforeEach(async () => await freshDb());
 
   test("register creates an account, signs the user in, and returns the session user", async () => {
     const app = makeApp();

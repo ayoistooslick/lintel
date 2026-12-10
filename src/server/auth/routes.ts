@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Hono } from "hono";
-import { getDb, now } from "../db";
+import { getDb, now, transaction } from "../db";
 import { hashPassword, verifyPassword } from "../lib/crypto";
 import { newId } from "../lib/ids";
 import { AppError, conflict, unauthorized } from "../lib/errors";
@@ -43,39 +43,58 @@ const loginSchema = z.object({
   password: z.string().min(1, "Password is required").max(200),
 });
 
+function isUniqueViolation(err: unknown): boolean {
+  return (err as { code?: string } | null)?.code === "23505";
+}
+
 export function registerAuthRoutes(app: Hono<AppEnv>) {
   app.post("/api/auth/register", async (c) => {
     const ip = clientIp(c);
     const rl = rateLimit(`register:${ip}`, 10, 10 * 60_000);
     if (!rl.ok) {
-      throw new AppError("rate_limited", "Too many attempts, try again later", { retryAfterSeconds: rl.retryAfterSeconds });
+      throw new AppError("rate_limited", "Too many attempts, try again later", {
+        retryAfterSeconds: rl.retryAfterSeconds,
+      });
     }
     const body = parseBody(registerSchema, await c.req.json().catch(() => ({})));
 
-    const existing = getDb().query("SELECT id FROM users WHERE email = ?").get(body.email);
-    if (existing) throw conflict("An account with this email already exists");
-
     const id = newId("usr");
     const ts = now();
-    getDb()
-      .query(
-        `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'user', 0, ?, ?)`,
-      )
-      .run(id, body.email, body.name, hashPassword(body.password), ts, ts);
-
-    // First account becomes the platform administrator. There is no default
-    // admin password: the role is granted only through this bootstrap or an
-    // explicit action by an existing administrator.
-    const userCount = (getDb().query("SELECT COUNT(*) AS c FROM users").get() as { c: number }).c;
-    let role: "user" | "admin" = "user";
-    if (userCount === 1) {
-      getDb().query("UPDATE users SET role = 'admin' WHERE id = ?").run(id);
-      role = "admin";
+    const assigned: { role: "user" | "admin" } = { role: "user" };
+    try {
+      // The unique index on users.email is the real duplicate guard: two
+      // concurrent registrations for the same address cannot both insert, and
+      // the loser gets a conflict instead of a second account.
+      await transaction(async (tx) => {
+        await tx.run(
+          `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'user', 0, ?, ?)`,
+          id,
+          body.email,
+          body.name,
+          hashPassword(body.password),
+          ts,
+          ts,
+        );
+        // First account becomes the platform administrator. There is no default
+        // admin password: the role is granted only through this bootstrap or an
+        // explicit action by an existing administrator.
+        const row = await tx.get<{ c: number }>("SELECT COUNT(*) AS c FROM users");
+        if (Number(row?.c ?? 0) === 1) {
+          await tx.run("UPDATE users SET role = 'admin' WHERE id = ?", id);
+          assigned.role = "admin";
+        }
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) throw conflict("An account with this email already exists");
+      throw err;
+    }
+    const role = assigned.role;
+    if (role === "admin") {
       log.info("first account bootstrapped as administrator", { userId: id, email: body.email });
     }
 
-    const { token } = createSession(id, c.req.header("user-agent") ?? "");
+    const { token } = await createSession(id, c.req.header("user-agent") ?? "");
     recordAudit({
       actorId: id,
       actorEmail: body.email,
@@ -86,20 +105,24 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
       meta: { bootstrapAdmin: role === "admin" },
     });
 
-    const user = getDb().query("SELECT * FROM users WHERE id = ?").get(id) as UserRow;
+    const user = await getDb().get<UserRow>("SELECT * FROM users WHERE id = ?", id);
     c.header("Set-Cookie", sessionCookie(token, Math.floor(config.sessionTtlMs / 1000)));
-    return c.json({ user: toUserDto(user) }, 201);
+    return c.json({ user: toUserDto(user!) }, 201);
   });
 
   app.post("/api/auth/login", async (c) => {
     const ip = clientIp(c);
     const rl = rateLimit(`login:${ip}`, 20, 10 * 60_000);
     if (!rl.ok) {
-      throw new AppError("rate_limited", "Too many login attempts, try again later", { retryAfterSeconds: rl.retryAfterSeconds });
+      throw new AppError("rate_limited", "Too many login attempts, try again later", {
+        retryAfterSeconds: rl.retryAfterSeconds,
+      });
     }
     const body = parseBody(loginSchema, await c.req.json().catch(() => ({})));
 
-    const user = getDb().query("SELECT * FROM users WHERE email = ?").get(body.email) as UserRow | undefined;
+    // A database outage throws here and becomes a 500 service error. It never
+    // looks like a wrong password or a deleted account.
+    const user = await getDb().get<UserRow>("SELECT * FROM users WHERE email = ?", body.email);
     if (!user || !verifyPassword(body.password, user.password_hash)) {
       recordAudit({
         actorId: user?.id ?? null,
@@ -111,8 +134,15 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
     }
     if (user.disabled) throw unauthorized("This account has been disabled");
 
-    const { token } = createSession(user.id, c.req.header("user-agent") ?? "");
-    recordAudit({ actorId: user.id, actorEmail: user.email, action: "auth.login", targetType: "user", targetId: user.id, ip });
+    const { token } = await createSession(user.id, c.req.header("user-agent") ?? "");
+    recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: "auth.login",
+      targetType: "user",
+      targetId: user.id,
+      ip,
+    });
     c.header("Set-Cookie", sessionCookie(token, Math.floor(config.sessionTtlMs / 1000)));
     return c.json({ user: toUserDto(user) });
   });
@@ -121,7 +151,7 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
     const cookies = parseCookiesSafe(c.req.header("cookie"));
     const token = cookies[SESSION_COOKIE];
     if (token) {
-      revokeSession(token);
+      await revokeSession(token);
       recordAudit({
         actorId: c.get("user")?.id ?? null,
         action: "auth.logout",

@@ -27,29 +27,29 @@ export function startWorker(): void {
   if (pollTimer) return;
   // Nothing of ours is running yet: every "running" job belongs to a previous
   // process and is recovered immediately.
-  runRecovery(0);
+  void runRecovery(0);
   pollTimer = setInterval(() => {
     void tick();
   }, config.jobPollIntervalMs);
   pollTimer.unref?.();
-  // Jobs orphaned by a restart stay "running" with a stale heartbeat. Recover
+  // Jobs orphaned by a restart stay "running" with an expired lease. Recover
   // them periodically rather than waiting for the next boot, but never touch
   // jobs this process is still executing.
-  recoveryTimer = setInterval(() => runRecovery(), 30_000);
+  recoveryTimer = setInterval(() => void runRecovery(), 30_000);
   recoveryTimer.unref?.();
   if (config.schedulerEnabled) {
     schedulerTimer = setInterval(() => {
-      runScheduler();
+      void runScheduler();
     }, 15_000);
     schedulerTimer.unref?.();
-    runScheduler();
+    void runScheduler();
   }
   log.info("job worker started", { workerId, concurrency: config.jobConcurrency });
 }
 
-function runRecovery(staleMs?: number): void {
+async function runRecovery(staleMs?: number): Promise<void> {
   try {
-    const recovered = recoverInterruptedJobs({ excludeIds: new Set(inFlight), staleMs });
+    const recovered = await recoverInterruptedJobs({ excludeIds: new Set(inFlight), staleMs });
     if (recovered.requeued || recovered.failed) {
       log.info("recovered interrupted jobs", recovered);
     }
@@ -83,21 +83,24 @@ export async function stopWorkerAndDrain(timeoutMs = 8000): Promise<{ waited: nu
   while (inFlight.size > 0 && Date.now() - start < timeoutMs) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  const requeued = requeueInFlightJobs();
+  const requeued = await requeueInFlightJobs();
   log.info("job worker stopped", { waitedMs: Date.now() - start, requeued });
   return { waited: Date.now() - start, requeued };
 }
 
 /** Put this process's unfinished jobs back for the next process. */
-export function requeueInFlightJobs(): number {
+export async function requeueInFlightJobs(): Promise<number> {
   let requeued = 0;
   for (const id of inFlight) {
-    const res = getDb()
-      .query(
-        "UPDATE jobs SET status = 'queued', run_at = ?, locked_by = NULL, updated_at = ?, error = ? WHERE id = ? AND status = 'running'",
-      )
-      .run(now(), now(), "Interrupted by a server restart; queued again", id);
-    requeued += res.changes;
+    const changed = await getDb().run(
+      `UPDATE jobs SET status = 'queued', run_at = ?, locked_by = NULL, lease_expires_at = NULL,
+         updated_at = ?, error = ? WHERE id = ? AND status = 'running'`,
+      now(),
+      now(),
+      "Interrupted by a server restart; queued again",
+      id,
+    );
+    requeued += changed;
     inFlight.delete(id);
   }
   return requeued;
@@ -106,7 +109,7 @@ export function requeueInFlightJobs(): number {
 async function tick(): Promise<void> {
   try {
     while (inFlight.size < config.jobConcurrency) {
-      const job = claimNextJob(workerId, config.jobConcurrency);
+      const job = await claimNextJob(workerId, config.jobConcurrency);
       if (!job) return;
       inFlight.add(job.id);
       void runJob(job).finally(() => inFlight.delete(job.id));
@@ -119,30 +122,36 @@ async function tick(): Promise<void> {
 async function runJob(job: JobRow): Promise<void> {
   const handler = handlers[job.type];
   if (!handler) {
-    failJob(job.id, `No handler registered for job type ${job.type}`);
+    await failJob(job.id, `No handler registered for job type ${job.type}`);
     return;
   }
-  log.info("job started", { jobId: job.id, type: job.type, instanceId: job.instance_id, attempt: job.attempts });
-  appendEvent(job.id, `Job ${job.type} started`, { step: "job" });
-  const hb = setInterval(() => heartbeatJob(job.id), 10_000);
+  log.info("job started", {
+    jobId: job.id,
+    type: job.type,
+    instanceId: job.instance_id,
+    attempt: job.attempts,
+  });
+  await appendEvent(job.id, `Job ${job.type} started`, { step: "job" });
+  const hb = setInterval(() => void heartbeatJob(job.id).catch(() => undefined), 10_000);
   hb.unref?.();
   try {
     const result = await handler({
       job,
       payload: payloadOf(job),
-      emit: (message, opts) => appendEvent(job.id, message, opts),
-      heartbeat: () => heartbeatJob(job.id),
+      emit: (message, opts) => void appendEvent(job.id, message, opts),
+      heartbeat: () => void heartbeatJob(job.id).catch(() => undefined),
     });
-    completeJob(job.id, result ?? {});
-    appendEvent(job.id, "Job completed successfully", { step: "job" });
+    await completeJob(job.id, result ?? {});
+    await appendEvent(job.id, "Job completed successfully", { step: "job" });
     log.info("job succeeded", { jobId: job.id, type: job.type });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    const outcome = failJob(job.id, message);
-    appendEvent(job.id, outcome === "queued" ? `Attempt failed, will retry: ${message}` : `Job failed: ${message}`, {
-      level: "error",
-      step: "job",
-    });
+    const outcome = await failJob(job.id, message);
+    await appendEvent(
+      job.id,
+      outcome === "queued" ? `Attempt failed, will retry: ${message}` : `Job failed: ${message}`,
+      { level: "error", step: "job" },
+    );
     log.error("job failed", { jobId: job.id, type: job.type, message, outcome });
   } finally {
     clearInterval(hb);
@@ -150,38 +159,33 @@ async function runJob(job: JobRow): Promise<void> {
 }
 
 /** Enqueue scheduled work that is due. */
-export function runScheduler(): void {
+export async function runScheduler(): Promise<void> {
   try {
-    const due = getDb()
-      .query(
-        `SELECT s.*, i.user_id AS owner_user_id FROM schedules s
-         LEFT JOIN instances i ON i.id = s.instance_id
-         WHERE s.enabled = 1 AND s.next_run_at <= ?
-           AND (s.instance_id IS NULL OR (i.deleted_at IS NULL AND i.status IN ('running','error')))
-         ORDER BY s.next_run_at ASC LIMIT 25`,
-      )
-      .all(now()) as {
+    const due = await getDb().all<{
       id: string;
       instance_id: string | null;
       kind: "health_check" | "backup";
       interval_minutes: number;
       owner_user_id: string | null;
-    }[];
+    }>(
+      `SELECT s.*, i.user_id AS owner_user_id FROM schedules s
+       LEFT JOIN instances i ON i.id = s.instance_id
+       WHERE s.enabled = 1 AND s.next_run_at <= ?
+         AND (s.instance_id IS NULL OR (i.deleted_at IS NULL AND i.status IN ('running','error')))
+       ORDER BY s.next_run_at ASC LIMIT 25`,
+      now(),
+    );
 
     for (const schedule of due) {
       const type = schedule.kind === "health_check" ? "maintenance.health_check" : "maintenance.backup";
-      // Global schedules (instance_id NULL) must dedupe on NULL too:
-      // `instance_id = NULL` never matches in SQLite.
-      const pending =
-        schedule.instance_id === null
-          ? getDb()
-              .query("SELECT id FROM jobs WHERE instance_id IS NULL AND type = ? AND status IN ('queued','running')")
-              .get(type)
-          : getDb()
-              .query("SELECT id FROM jobs WHERE instance_id = ? AND type = ? AND status IN ('queued','running')")
-              .get(schedule.instance_id, type);
+      const pending = await getDb().get(
+        `SELECT id FROM jobs WHERE instance_id IS NOT DISTINCT FROM ? AND type = ?
+         AND status IN ('queued','running')`,
+        schedule.instance_id,
+        type,
+      );
       if (!pending) {
-        enqueueJob({
+        await enqueueJob({
           type,
           instanceId: schedule.instance_id,
           ownerId: schedule.owner_user_id ?? null,
@@ -190,9 +194,12 @@ export function runScheduler(): void {
           maxAttempts: 2,
         });
       }
-      getDb()
-        .query("UPDATE schedules SET last_run_at = ?, next_run_at = ? WHERE id = ?")
-        .run(now(), now() + schedule.interval_minutes * 60_000, schedule.id);
+      await getDb().run(
+        "UPDATE schedules SET last_run_at = ?, next_run_at = ? WHERE id = ?",
+        now(),
+        now() + schedule.interval_minutes * 60_000,
+        schedule.id,
+      );
     }
   } catch (err) {
     log.error("scheduler failed", { message: err instanceof Error ? err.message : String(err) });

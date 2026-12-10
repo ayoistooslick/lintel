@@ -35,10 +35,9 @@ const emit = (message: string) => {
   if (process.env.LINTEL_TEST_VERBOSE) console.log(`  · ${message}`);
 };
 
-function insertUserDirect(email: string): string {
+async function insertUserDirect(email: string): Promise<string> {
   const id = newId("usr");
-  getDb()
-    .query(
+  await getDb().query(
       `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
        VALUES (?, ?, 'Integration', ?, 'user', 0, ?, ?)`,
     )
@@ -50,20 +49,20 @@ const slug = process.env.LINTEL_IT_SLUG ?? "it-main";
 let userId: string;
 let instanceId: string;
 
-function ensureInstanceRow(): void {
-  runMigrations();
+async function ensureInstanceRow(): Promise<void> {
+  await runMigrations();
   const db = getDb();
-  const existingUser = db.query("SELECT id FROM users WHERE email LIKE 'it-%@example.test'").get() as
+  const existingUser = await db.query("SELECT id FROM users WHERE email LIKE 'it-%@example.test'").get() as
     | { id: string }
     | undefined;
-  userId = existingUser?.id ?? insertUserDirect(`it-${Date.now().toString(36)}@example.test`);
+  userId = existingUser?.id ?? await insertUserDirect(`it-${Date.now().toString(36)}@example.test`);
 
-  const existing = db.query("SELECT id FROM instances WHERE slug = ?").get(slug) as { id: string } | undefined;
+  const existing = await db.query("SELECT id FROM instances WHERE slug = ?").get(slug) as { id: string } | undefined;
   if (existing) {
     instanceId = existing.id;
     return;
   }
-  const instance = createInstanceRow({
+  const instance = await createInstanceRow({
     userId,
     name: "Integration Tournament",
     slug,
@@ -75,19 +74,19 @@ function ensureInstanceRow(): void {
 }
 
 describe("real Tabbycat deployment lifecycle", () => {
-  beforeAll(() => {
-    ensureInstanceRow();
+  beforeAll(async () => {
+    await ensureInstanceRow();
   });
 
   test("deploys a real Tabbycat instance and reports it healthy", async () => {
-    const current = getInstance(instanceId)!;
+    const current = (await getInstance(instanceId))!;
     if (current.status !== "running") {
       const result = await deployInstance(instanceId, emit);
       expect(result.url).toBe(`/t/${slug}/`);
       expect(result.pid).toBeGreaterThan(0);
     }
 
-    const running = getInstance(instanceId)!;
+    const running = (await getInstance(instanceId))!;
     expect(running.status).toBe("running");
     expect(running.health_status).toBe("healthy");
     // The administrator account exists inside the tournament, but Lintel keeps
@@ -113,10 +112,10 @@ describe("real Tabbycat deployment lifecycle", () => {
   }, 600_000);
 
   test("serves the tournament at /t/<slug>/ and hands off a scoped session", async () => {
-    const running = getInstance(instanceId)!;
+    const running = (await getInstance(instanceId))!;
     expect(running.status).toBe("running");
-    updateInstance(instanceId, { is_public: 1 });
-    const publicRow = getInstance(instanceId)!;
+    await updateInstance(instanceId, { is_public: 1 });
+    const publicRow = (await getInstance(instanceId))!;
 
     // 1. The public tournament address returns Tabbycat, not the Lintel app.
     const rootUrl = new URL(`https://lintel.example/t/${slug}/`);
@@ -163,30 +162,30 @@ describe("real Tabbycat deployment lifecycle", () => {
     expect((await signedIn!.text()).toLowerCase()).toContain("<html");
 
     // 6. Health describes what was actually checked.
-    const report = await runInstanceDiagnostics(getInstance(instanceId)!);
+    const report = await runInstanceDiagnostics((await getInstance(instanceId))!);
     const route = report.checks.find((c) => c.id === "route")!;
     const signin = report.checks.find((c) => c.id === "signin")!;
     expect(route.status).toBe("ok");
     expect(route.detail).toContain("Tabbycat");
     expect(signin.status).toBe("ok");
 
-    updateInstance(instanceId, { is_public: 0 });
+    await updateInstance(instanceId, { is_public: 0 });
   }, 600_000);
 
   test("deploys a second tournament and reuses the prepared release", async () => {
     // The first deployment must already have run, so the release is prepared.
-    const first = getInstance(instanceId)!;
+    const first = (await getInstance(instanceId))!;
     expect(first.status).toBe("running");
     const prepared = checkoutDir(first.tabbycat_version);
     const builtAt = statSync(path.join(prepared, "tabbycat", "static", "vue", "js", "app.js")).mtimeMs;
 
     const secondSlug = process.env.LINTEL_IT_SLUG_2 ?? "it-second";
-    const existing = getDb().query("SELECT id FROM instances WHERE slug = ?").get(secondSlug) as
+    const existing = await getDb().query("SELECT id FROM instances WHERE slug = ?").get(secondSlug) as
       | { id: string }
       | undefined;
     const second = existing
-      ? getInstance(existing.id)!
-      : createInstanceRow({
+      ? (await getInstance(existing.id))!
+      : await createInstanceRow({
           userId,
           name: "Second Integration Tournament",
           slug: secondSlug,
@@ -198,11 +197,11 @@ describe("real Tabbycat deployment lifecycle", () => {
     // Serialized per instance, but this is a separate tournament: deploying it
     // must not touch the first one's files or database.
     await deployInstance(second.id, emit);
-    const running = getInstance(second.id)!;
+    const running = (await getInstance(second.id))!;
     expect(running.status).toBe("running");
     expect(running.health_status).toBe("healthy");
-    expect(instanceDbName(running)).not.toBe(instanceDbName(getInstance(instanceId)!));
-    expect(running.dir).not.toBe(getInstance(instanceId)!.dir);
+    expect(instanceDbName(running)).not.toBe(instanceDbName((await getInstance(instanceId))!));
+    expect(running.dir).not.toBe((await getInstance(instanceId))!.dir);
 
     const res = await fetch(`http://127.0.0.1:${running.port}/${secondSlug}/`);
     expect(res.status).toBe(200);
@@ -212,7 +211,7 @@ describe("real Tabbycat deployment lifecycle", () => {
     // shows the assets came from the image bundle.
     expect(statSync(path.join(prepared, "tabbycat", "static", "vue", "js", "app.js")).mtimeMs).toBe(builtAt);
     expect(existsSync(path.join(instancePaths(running).code, "node_modules"))).toBe(false);
-    expect(existsSync(path.join(instancePaths(getInstance(instanceId)!).code, "node_modules"))).toBe(false);
+    expect(existsSync(path.join(instancePaths((await getInstance(instanceId))!).code, "node_modules"))).toBe(false);
     const stages = readDeployStage(running).history.map((entry) => entry.stage);
     expect(stages).toContain("frontend");
     expect(stages.at(-1)).toBe("health");
@@ -221,14 +220,14 @@ describe("real Tabbycat deployment lifecycle", () => {
     const bundle = readFileSync(path.join(instancePaths(running).code, "tabbycat", "static", "vue", "js", "app.js"), "utf8");
     expect(bundle).toContain(`/t/${secondSlug}/static/vue/`);
     const firstBundle = readFileSync(
-      path.join(instancePaths(getInstance(instanceId)!).code, "tabbycat", "static", "vue", "js", "app.js"),
+      path.join(instancePaths((await getInstance(instanceId))!).code, "tabbycat", "static", "vue", "js", "app.js"),
       "utf8",
     );
     expect(firstBundle).toContain(`/t/${slug}/static/vue/`);
   }, 600_000);
 
   test("rebuilds a failed tournament without dropping its data", async () => {
-    const running = getInstance(instanceId)!;
+    const running = (await getInstance(instanceId))!;
     expect(running.status).toBe("running");
     const dbName = instanceDbName(running);
 
@@ -237,10 +236,10 @@ describe("real Tabbycat deployment lifecycle", () => {
     expect(await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament")).toBe("REBUILD-KEEP");
 
     // Fail the record the way a late deployment failure would, then rebuild.
-    updateInstance(instanceId, { status: "failed", pid: null, last_error: "forced failure for the rebuild test" });
+    await updateInstance(instanceId, { status: "failed", pid: null, last_error: "forced failure for the rebuild test" });
     await deployInstance(instanceId, emit);
 
-    const after = getInstance(instanceId)!;
+    const after = (await getInstance(instanceId))!;
     expect(after.status).toBe("running");
     expect(instanceDbName(after)).toBe(dbName);
     expect(await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament")).toBe("REBUILD-KEEP");
@@ -251,7 +250,7 @@ describe("real Tabbycat deployment lifecycle", () => {
   }, 600_000);
 
   test("backs up, verifies, and restores the tournament data", async () => {
-    const running = getInstance(instanceId)!;
+    const running = (await getInstance(instanceId))!;
     expect(running.status).toBe("running");
 
     const backup = await createBackup(instanceId, userId, "manual", emit, "integration");
@@ -262,15 +261,15 @@ describe("real Tabbycat deployment lifecycle", () => {
     expect(backup.path && existsSync(backup.path)).toBe(true);
     const report = JSON.parse(backup.verification_report ?? "{}") as { integrityCheck: string };
     expect(report.integrityCheck).toBe("ok");
-    expect(listBackups(instanceId).some((b) => b.id === backup.id)).toBe(true);
+    expect((await listBackups(instanceId)).some((b) => b.id === backup.id)).toBe(true);
 
     // Mutate data, then restore it away.
-    const dbName = instanceDbName(getInstance(instanceId)!);
+    const dbName = instanceDbName((await getInstance(instanceId))!);
     const nameAtBackup = await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament");
     await runInstanceSql(dbName, "UPDATE tournaments_tournament SET name = 'WRECKED-BY-TEST'");
     expect(await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament")).toBe("WRECKED-BY-TEST");
 
-    updateInstance(instanceId, { status: "stopped", pid: null });
+    await updateInstance(instanceId, { status: "stopped", pid: null });
     const restored = await restoreBackup(backup.id, slug, emit);
     expect(restored.restoredTables.tournaments_tournament).toBeGreaterThanOrEqual(1);
 
@@ -284,10 +283,10 @@ describe("real Tabbycat deployment lifecycle", () => {
   }, 600_000);
 
   test("destroys the instance and removes its files and database", async () => {
-    const dir = getInstance(instanceId)!.dir;
+    const dir = (await getInstance(instanceId))!.dir;
     await destroyInstance(instanceId, emit);
     expect(existsSync(dir)).toBe(false);
-    updateInstance(instanceId, { status: "deleted" });
-    expect(getBackup(listBackups(instanceId)[0]!.id)).not.toBeNull();
+    await updateInstance(instanceId, { status: "deleted" });
+    expect(await getBackup((await listBackups(instanceId))[0]!.id)).not.toBeNull();
   }, 300_000);
 });

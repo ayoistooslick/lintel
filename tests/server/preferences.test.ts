@@ -50,7 +50,7 @@ const choice = (key: string, value: string, choices: string[]) =>
   });
 
 describe("preference value coercion", () => {
-  test("booleans accept the forms a person actually types", () => {
+  test("booleans accept the forms a person actually types", async () => {
     const m = bool("scoring__score_min", true);
     expect(coercePreferenceValue(m, true)).toEqual({ ok: true, value: true });
     for (const yes of ["true", "1", "yes", "on", " Yes "]) {
@@ -65,7 +65,7 @@ describe("preference value coercion", () => {
     expect(bad.ok === false && bad.message).toContain("Yes or No");
   });
 
-  test("integers reject decimal points and pointless text", () => {
+  test("integers reject decimal points and pointless text", async () => {
     const m = int("debate_rules__teams_in_debate", 4);
     expect(coercePreferenceValue(m, "4")).toEqual({ ok: true, value: 4 });
     expect(coercePreferenceValue(m, -2)).toEqual({ ok: true, value: -2 });
@@ -75,7 +75,7 @@ describe("preference value coercion", () => {
     expect(words.ok).toBe(false);
   });
 
-  test("decimals keep the exact text so precision is not lost", () => {
+  test("decimals keep the exact text so precision is not lost", async () => {
     const m = dec("scoring__score_step", "0.5");
     expect(coercePreferenceValue(m, "4.10")).toEqual({ ok: true, value: "4.10" });
     expect(coercePreferenceValue(m, "0.25")).toEqual({ ok: true, value: "0.25" });
@@ -83,7 +83,7 @@ describe("preference value coercion", () => {
     expect(coercePreferenceValue(m, "").ok).toBe(false);
   });
 
-  test("choices must be one of the options this Tabbycat version defines", () => {
+  test("choices must be one of the options this Tabbycat version defines", async () => {
     const m = choice("draw_rules__draw_odd_bracket", "intermediate1", [
       "intermediate1",
       "intermediate2",
@@ -95,7 +95,7 @@ describe("preference value coercion", () => {
     expect(bad.ok === false && bad.message).toContain("intermediate1");
   });
 
-  test("list settings drop duplicates, enforce the limit and reject unknown entries", () => {
+  test("list settings drop duplicates, enforce the limit and reject unknown entries", async () => {
     const m = meta({
       key: "scoring__speaker_ranks",
       type: "multiple_choice",
@@ -117,14 +117,14 @@ describe("preference value coercion", () => {
     expect(unknown.ok === false && unknown.message).toContain("not allowed");
   });
 
-  test("settings Lintel cannot write are refused rather than guessed at", () => {
+  test("settings Lintel cannot write are refused rather than guessed at", async () => {
     const m = meta({ key: "ui_options__custom", type: "unsupported", editable: false });
     const result = coercePreferenceValue(m, "anything");
     expect(result.ok).toBe(false);
     expect(result.ok === false && result.message).toContain("cannot be changed");
   });
 
-  test("formatPreferenceValue round-trips what the form shows", () => {
+  test("formatPreferenceValue round-trips what the form shows", async () => {
     expect(formatPreferenceValue(bool("b", true), true)).toBe("true");
     expect(formatPreferenceValue(bool("b", false), false)).toBe("false");
     expect(
@@ -142,7 +142,7 @@ describe("change sets", () => {
     choice("draw_rules__draw_side_allocations", "preallocated", ["preallocated", "random"]),
   ];
 
-  test("an unknown setting name is reported instead of being silently dropped", () => {
+  test("an unknown setting name is reported instead of being silently dropped", async () => {
     const result = validatePreferenceChanges(metas, [
       { key: "tournament__nonexistent", value: "x" },
       { key: "scoring__score_max", value: "80" },
@@ -155,7 +155,7 @@ describe("change sets", () => {
     expect(result.normalized).toEqual([{ key: "scoring__score_max", value: 80 }]);
   });
 
-  test("a repeated setting uses the last value typed and is written once", () => {
+  test("a repeated setting uses the last value typed and is written once", async () => {
     const result = validatePreferenceChanges(metas, [
       { key: "scoring__score_max", value: "60" },
       { key: "scoring__score_max", value: "90" },
@@ -164,13 +164,13 @@ describe("change sets", () => {
     expect(result.normalized).toEqual([{ key: "scoring__score_max", value: 90 }]);
   });
 
-  test("an empty setting name is rejected", () => {
+  test("an empty setting name is rejected", async () => {
     const result = validatePreferenceChanges(metas, [{ key: "   ", value: "x" }]);
     expect(result.ok).toBe(false);
     expect(result.issues[0]!.message).toContain("setting name");
   });
 
-  test("issues are ordered so the form can show them next to their field", () => {
+  test("issues are ordered so the form can show them next to their field", async () => {
     const result = validatePreferenceChanges(metas, [
       { key: "draw_rules__draw_side_allocations", value: "nonsense" },
       { key: "scoring__score_max", value: "abc" },
@@ -196,7 +196,7 @@ describe("relationships between settings", () => {
     "feedback__adj_score_step": 5,
   };
 
-  test("a range that would be inverted is caught before saving", () => {
+  test("a range that would be inverted is caught before saving", async () => {
     const issues = validatePreferenceRelationships(
       [{ key: "scoring__score_min", value: 95 }],
       current,
@@ -206,7 +206,7 @@ describe("relationships between settings", () => {
     expect(issues[0]!.message).toContain("must not be higher");
   });
 
-  test("both sides of a conflicted range are flagged when both change", () => {
+  test("both sides of a conflicted range are flagged when both change", async () => {
     const issues = validatePreferenceRelationships(
       [
         { key: "scoring__score_min", value: 90 },
@@ -220,7 +220,7 @@ describe("relationships between settings", () => {
     ]);
   });
 
-  test("changing an unrelated setting does not raise a range complaint", () => {
+  test("changing an unrelated setting does not raise a range complaint", async () => {
     const issues = validatePreferenceRelationships(
       [{ key: "feedback__adj_score_step", value: 5 }],
       current,
@@ -228,7 +228,7 @@ describe("relationships between settings", () => {
     expect(issues).toEqual([]);
   });
 
-  test("draw-method combinations Tabbycat refuses are explained in plain words", () => {
+  test("draw-method combinations Tabbycat refuses are explained in plain words", async () => {
     const issues = validatePreferenceRelationships(
       [{ key: "draw_rules__draw_side_allocations", value: "random" }],
       current,
@@ -237,7 +237,7 @@ describe("relationships between settings", () => {
     expect(issues[0]!.message).toContain("Pre-allocated");
   });
 
-  test("a score step that is zero or larger than the maximum is rejected", () => {
+  test("a score step that is zero or larger than the maximum is rejected", async () => {
     expect(
       validatePreferenceRelationships([{ key: "feedback__adj_score_step", value: 0 }], current)
         .length,
@@ -248,7 +248,7 @@ describe("relationships between settings", () => {
     ).toBe(1);
   });
 
-  test("rules are only judged when every setting involved is known", () => {
+  test("rules are only judged when every setting involved is known", async () => {
     // A tournament on an older version may not have the score range at all.
     const issues = validatePreferenceRelationships([{ key: "scoring__score_min", value: 95 }], {
       "scoring__score_min": 70,
@@ -258,7 +258,7 @@ describe("relationships between settings", () => {
 });
 
 describe("tournament names", () => {
-  test("names are trimmed and length limits match the model", () => {
+  test("names are trimmed and length limits match the model", async () => {
     expect(validateTournamentName("  Northern Open  ", "name")).toEqual({
       ok: true,
       value: "Northern Open",
@@ -273,7 +273,7 @@ describe("tournament names", () => {
 });
 
 describe("preferenceValueMap", () => {
-  test("flattens the loaded configuration into current values", () => {
+  test("flattens the loaded configuration into current values", async () => {
     const config = {
       tournament: { slug: "t", name: "T", shortName: "", active: true },
       sections: [],
@@ -289,7 +289,7 @@ describe("preferenceValueMap", () => {
 });
 
 describe("safeReturnPath", () => {
-  test("keeps same-site paths and refuses anything that could leave the site", () => {
+  test("keeps same-site paths and refuses anything that could leave the site", async () => {
     expect(safeReturnPath("/hosting?instance=abc")).toBe("/hosting?instance=abc");
     expect(safeReturnPath("/")).toBe("/");
     for (const hostile of [

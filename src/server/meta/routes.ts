@@ -1,21 +1,14 @@
 import type { Hono } from "hono";
 import { config } from "../config";
-import { getDb } from "../db";
+import { checkDatabase } from "../db";
 import { currentUser } from "../lib/guards";
 import type { AppEnv } from "../http/app";
 import { getObjectStore } from "../storage";
 
 export function registerMetaRoutes(app: Hono<AppEnv>) {
-  app.get("/api/health", (c) => {
-    const dbOk = (() => {
-      try {
-        getDb().query("SELECT 1").get();
-        return true;
-      } catch {
-        return false;
-      }
-    })();
-    return c.json({ ok: dbOk, service: "lintel", time: new Date().toISOString() });
+  app.get("/api/health", async (c) => {
+    const database = await checkDatabase();
+    return c.json({ ok: database.ok, service: "lintel", time: new Date().toISOString() });
   });
 
   /**
@@ -28,13 +21,7 @@ export function registerMetaRoutes(app: Hono<AppEnv>) {
    * `/api/instances/:id/diagnostics`.
    */
   app.get("/api/health/ready", async (c) => {
-    let metadataDatabase = false;
-    try {
-      getDb().query("SELECT 1").get();
-      metadataDatabase = true;
-    } catch {
-      metadataDatabase = false;
-    }
+    const metadataDatabase = (await checkDatabase()).ok;
     let storage: { ok: boolean; message: string } = { ok: false, message: "not configured" };
     let storageDriver = "unconfigured";
     try {
@@ -87,7 +74,12 @@ export function registerMetaRoutes(app: Hono<AppEnv>) {
   app.get("/api/hosting/status", async (c) => {
     currentUser(c);
     const available = await import("../tabbycat/postgres").then((m) => m.isPostgresAvailableForHosting());
-    return c.json({ hostingAvailable: available, note: available ? undefined : "PostgreSQL is not reachable; hosting new tournaments requires a running PostgreSQL cluster Lintel can talk to." });
+    return c.json({
+      hostingAvailable: available,
+      note: available
+        ? undefined
+        : "PostgreSQL is not reachable; hosting new tournaments requires a running PostgreSQL cluster Lintel can talk to.",
+    });
   });
 
   app.get("/api/versions", (c) => {
@@ -103,9 +95,7 @@ export function registerMetaRoutes(app: Hono<AppEnv>) {
     return c.json({
       baseUrl: config.baseUrl,
       maxInstances: config.maxInstances,
-      user: user
-        ? { id: user.id, email: user.email, name: user.name, role: user.role }
-        : null,
+      user: user ? { id: user.id, email: user.email, name: user.name, role: user.role } : null,
     });
   });
 }

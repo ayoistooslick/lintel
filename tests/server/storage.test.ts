@@ -21,7 +21,7 @@ import { freshDb } from "./helpers";
 const root = mkdtempSync(path.join(tmpdir(), "lintel-objects-"));
 
 describe("object keys", () => {
-  test("keys are built from server ids and reject traversal", () => {
+  test("keys are built from server ids and reject traversal", async () => {
     const key = uploadObjectKey({ instanceId: "ins_abc", uploadId: "upl_123", filename: "../../etc/passwd" });
     expect(key.startsWith("uploads/ins_abc/")).toBe(true);
     // Only the last path segment survives, and it loses its leading dots.
@@ -36,7 +36,7 @@ describe("object keys", () => {
     expect(() => backupObjectKey({ instanceId: "ins_1", backupId: "../x" })).toThrow();
   });
 
-  test("display filenames cannot escape into a path", () => {
+  test("display filenames cannot escape into a path", async () => {
     expect(safeFilename("../../etc/passwd")).toBe("passwd");
     expect(safeFilename("teams (round 1).csv")).toBe("teams _round 1_.csv");
     expect(safeFilename("", "fallback.csv")).toBe("fallback.csv");
@@ -113,7 +113,7 @@ describe("S3-compatible store (Neon Object Storage shape)", () => {
     return key === signature;
   }
 
-  beforeAll(() => {
+  beforeAll(async () => {
     server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -201,11 +201,11 @@ describe("S3-compatible store (Neon Object Storage shape)", () => {
 });
 
 describe("upload records", () => {
-  beforeEach(() => freshDb());
+  beforeEach(async () => await freshDb());
 
   test("store ownership, metadata and contents together", async () => {
-    const user = getTestUser();
-    const instance = createInstanceRow({
+    const user = await getTestUser();
+    const instance = await createInstanceRow({
       userId: user,
       name: "Storage One",
       slug: "storage-one",
@@ -230,12 +230,12 @@ describe("upload records", () => {
     expect(row.path).toBeTruthy();
     expect(existsSync(row.path)).toBe(true);
     expect(await readUploadText(row)).toContain("Alpha,Beta");
-    expect(getUpload(row.id)?.storage_key).toBe(row.storage_key);
+    expect((await getUpload(row.id))?.storage_key).toBe(row.storage_key);
   });
 
   test("a row created before the storage layer still reads from its path", async () => {
-    const userId = getTestUser();
-    const instance = createInstanceRow({
+    const userId = await getTestUser();
+    const instance = await createInstanceRow({
       userId,
       name: "Storage Legacy",
       slug: "storage-legacy",
@@ -245,13 +245,12 @@ describe("upload records", () => {
     });
     const legacy = path.join(root, "legacy-upload.csv");
     writeFileSync(legacy, "reference,institution\nOld,School\n");
-    getDb()
-      .query(
+    await getDb().query(
         `INSERT INTO uploads (id, user_id, instance_id, filename, path, kind, size_bytes, created_at)
          VALUES ('upl_legacy', ?, ?, 'teams.csv', ?, 'teams', 30, ?)`,
       )
       .run(userId, instance.id, legacy, Date.now());
-    const row = getUpload("upl_legacy")!;
+    const row = (await getUpload("upl_legacy"))!;
     expect(row.storage_key).toBeNull();
     expect(await readUploadText(row)).toContain("Old,School");
     expect(new TextDecoder().decode(await readUploadBytes(row))).toContain("Old,School");
@@ -259,7 +258,7 @@ describe("upload records", () => {
 });
 
 describe("backup archives in object storage", () => {
-  beforeEach(() => freshDb());
+  beforeEach(async () => await freshDb());
 
   test("an archive is published, fetched for verify and restore, and deleted", async () => {
     const archivePath = path.join(root, "built-backup.tar.gz");
@@ -312,11 +311,10 @@ describe("backup archives in object storage", () => {
   });
 });
 
-function getTestUser(): string {
+async function getTestUser(): Promise<string> {
   const id = "usr_storage_test";
-  getDb()
-    .query(
-      `INSERT OR REPLACE INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
+  await getDb().query(
+      `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
        VALUES (?, ?, 'Storage', 'x', 'user', 0, ?, ?)`,
     )
     .run(id, `${id}-${Date.now()}@example.test`, Date.now(), Date.now());

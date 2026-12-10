@@ -52,6 +52,41 @@ const master = resolveMasterSecret();
 
 const port = intEnv("PORT", intEnv("SERVER_PORT", intEnv("LINTEL_PORT", 3000)));
 
+const isProduction = process.env.NODE_ENV === "production";
+
+/**
+ * The application database (Neon PostgreSQL) is the source of truth for every
+ * account, session, tournament, job and file record. `DATABASE_URL` is accepted
+ * as a fallback because that is the name `neon env pull` writes.
+ */
+const appDatabaseUrl = (
+  process.env.LINTEL_APP_DATABASE_URL ??
+  process.env.DATABASE_URL ??
+  ""
+).trim();
+
+/**
+ * Migrations, the SQLite importer and provisioning need a direct connection,
+ * not a transaction-mode pooler. When only the pooled URL is configured and it
+ * is a Neon pooler hostname, the direct host is the same name without
+ * `-pooler`; otherwise the pooled URL is reused.
+ */
+function resolveDirectDatabaseUrl(pooled: string): string {
+  const explicit = (process.env.LINTEL_APP_DATABASE_URL_DIRECT ?? "").trim();
+  if (explicit) return explicit;
+  if (!pooled) return "";
+  try {
+    const url = new URL(pooled);
+    if (url.hostname.includes("-pooler")) {
+      url.hostname = url.hostname.replace("-pooler", "");
+      return url.toString();
+    }
+  } catch {
+    // An unparseable URL is reported by the database layer, not repaired here.
+  }
+  return pooled;
+}
+
 /**
  * The public base URL is typically injected as a preview URL like
  * `https://8104-<workspace>.e2b.app`, with the port embedded in the first
@@ -94,8 +129,16 @@ export const config = {
   baseUrl: resolveBaseUrl(),
   secretKey: master.secret,
   secretKeyGenerated: master.generated,
+  isProduction,
   dataDir,
-  dbPath: process.env.LINTEL_DB && process.env.LINTEL_DB.length > 0 ? path.resolve(process.env.LINTEL_DB) : path.join(dataDir, "lintel.sqlite3"),
+  /** Only the SQLite importer reads this; the runtime never opens SQLite. */
+  legacyDbPath: process.env.LINTEL_DB && process.env.LINTEL_DB.length > 0 ? path.resolve(process.env.LINTEL_DB) : path.join(dataDir, "lintel.sqlite3"),
+  appDatabaseUrl,
+  appDatabaseUrlDirect: resolveDirectDatabaseUrl(appDatabaseUrl),
+  databasePoolSize: intEnv("LINTEL_APP_DATABASE_POOL", 5),
+  databaseQueryAttempts: intEnv("LINTEL_APP_DATABASE_ATTEMPTS", 3),
+  /** "", "require" or "disable"; empty lets the connection string decide. */
+  databaseSsl: (process.env.LINTEL_APP_DATABASE_SSL ?? "").trim().toLowerCase(),
   instancesDir: path.join(dataDir, "instances"),
   cacheDir: path.join(dataDir, "cache"),
   backupsDir: path.join(dataDir, "backups"),
@@ -142,6 +185,8 @@ export const config = {
    * built in src/server/storage so credentials never reach config logging.
    */
   storageDriver: (process.env.LINTEL_STORAGE_DRIVER ?? "").trim().toLowerCase(),
+  /** An explicit opt-in for a self-hosted server that has its own volume. */
+  allowLocalStorage: boolEnv("LINTEL_ALLOW_LOCAL_STORAGE", false),
   isTest: process.env.NODE_ENV === "test" || process.env.LINTEL_TEST === "1",
   /**
    * PostgreSQL is now optional for the app process itself. When the operator

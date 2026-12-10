@@ -19,16 +19,20 @@ import { isVersionReady } from "../tabbycat/prepare";
 import { toJobDto } from "../jobs/queue";
 import type { ScheduleDto } from "../../shared/types";
 
-function ownedInstance(c: { req: { param: (k: string) => string } }, userId: string, isAdmin: boolean): InstanceRow {
+async function ownedInstance(
+  c: { req: { param: (k: string) => string } },
+  userId: string,
+  isAdmin: boolean,
+): Promise<InstanceRow> {
   const id = c.req.param("id");
-  const instance = getInstance(id);
+  const instance = await getInstance(id);
   if (!instance) throw notFound("Instance not found");
   if (instance.user_id !== userId && !isAdmin) throw forbidden("You do not have access to this instance");
   return instance;
 }
 
-function ownedBackup(c: { req: { param: (k: string) => string } }, userId: string, isAdmin: boolean) {
-  const backup = getBackup(c.req.param("id"));
+async function ownedBackup(c: { req: { param: (k: string) => string } }, userId: string, isAdmin: boolean) {
+  const backup = await getBackup(c.req.param("id"));
   if (!backup) throw notFound("Backup not found");
   if (backup.user_id !== userId && !isAdmin) throw forbidden("You do not have access to this backup");
   return backup;
@@ -44,20 +48,21 @@ const updateSchema = z.object({
 });
 
 export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
-  app.get("/api/instances/:id/backups", (c) => {
+  app.get("/api/instances/:id/backups", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
-    return c.json({ backups: listBackups(instance.id).map(toBackupDto) });
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    return c.json({ backups: (await listBackups(instance.id)).map(toBackupDto) });
   });
 
   app.post("/api/instances/:id/backups", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
-    const pending = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND type = 'maintenance.backup' AND status IN ('queued','running')")
-      .get(instance.id);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    const pending = await getDb().get(
+      "SELECT id FROM jobs WHERE instance_id = ? AND type = 'maintenance.backup' AND status IN ('queued','running')",
+      instance.id,
+    );
     if (pending) throw conflict("A backup is already queued or running for this instance");
-    const job = enqueueJob({
+    const job = await enqueueJob({
       type: "maintenance.backup",
       ownerId: user.id,
       instanceId: instance.id,
@@ -77,7 +82,7 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
 
   app.get("/api/backups/:id/download", async (c) => {
     const user = currentUser(c);
-    const backup = ownedBackup(c, user.id, user.role === "admin");
+    const backup = await ownedBackup(c, user.id, user.role === "admin");
     if (backup.status !== "available") throw notFound("Backup archive is not available");
     recordAudit({
       actorId: user.id,
@@ -108,7 +113,7 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/backups/:id/verify", async (c) => {
     const user = currentUser(c);
-    const backup = ownedBackup(c, user.id, user.role === "admin");
+    const backup = await ownedBackup(c, user.id, user.role === "admin");
     if (backup.status !== "available") throw notFound("Backup archive is not available");
     // Fetch the archive if it lives in the object store, extract the database
     // dump in a temp dir, and verify it by restoring it into a scratch database.
@@ -125,7 +130,7 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
     try {
       const result = await verifyDumpFile(`${dir}/tabbycat.dump`);
       if (result.integrity !== "ok") throw badRequest(`Integrity check failed: ${result.integrity}`);
-      getDb().query("UPDATE backups SET verified = 1 WHERE id = ?").run(backup.id);
+      await getDb().run("UPDATE backups SET verified = 1 WHERE id = ?", backup.id);
       return c.json({ ok: true, integrity: result.integrity, tables: result.tables, checkedAt: now() });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -135,9 +140,9 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/backups/:id/restore", async (c) => {
     const user = currentUser(c);
-    const backup = ownedBackup(c, user.id, user.role === "admin");
+    const backup = await ownedBackup(c, user.id, user.role === "admin");
     const body = parseBody(restoreSchema, await c.req.json().catch(() => ({})));
-    const instance = getInstance(backup.instance_id);
+    const instance = await getInstance(backup.instance_id);
     if (!instance) {
       throw notFound(
         "The tournament this backup belongs to no longer exists, so it cannot be restored here. You can still download the archive.",
@@ -146,11 +151,12 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
     if (body.confirm !== instance.slug) {
       throw badRequest(`Type the instance identifier "${instance.slug}" to confirm the restore`);
     }
-    const pending = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running')")
-      .get(instance.id);
+    const pending = await getDb().get(
+      "SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running')",
+      instance.id,
+    );
     if (pending) throw conflict("Another operation is in progress for this instance");
-    const job = enqueueJob({
+    const job = await enqueueJob({
       type: "maintenance.restore",
       ownerId: user.id,
       instanceId: instance.id,
@@ -171,10 +177,11 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
 
   app.delete("/api/backups/:id", async (c) => {
     const user = currentUser(c);
-    const backup = ownedBackup(c, user.id, user.role === "admin");
-    const running = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND type = 'maintenance.restore' AND status IN ('queued','running')")
-      .get(backup.instance_id);
+    const backup = await ownedBackup(c, user.id, user.role === "admin");
+    const running = await getDb().get(
+      "SELECT id FROM jobs WHERE instance_id = ? AND type = 'maintenance.restore' AND status IN ('queued','running')",
+      backup.instance_id,
+    );
     if (running) throw conflict("A restore is in progress; the backup cannot be deleted now");
     await deleteBackupFile(backup.id);
     recordAudit({
@@ -187,23 +194,22 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
     return c.json({ ok: true });
   });
 
-  app.get("/api/instances/:id/tasks", (c) => {
+  app.get("/api/instances/:id/tasks", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
-    return c.json({ tasks: listMaintenanceTasks(instance.id, 100).map(toMaintenanceTaskDto) });
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    return c.json({ tasks: (await listMaintenanceTasks(instance.id, 100)).map(toMaintenanceTaskDto) });
   });
 
   app.post("/api/instances/:id/health-check", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     // Without this guard, repeated clicks queue a health check each time.
-    const pending = getDb()
-      .query(
-        "SELECT id FROM jobs WHERE instance_id = ? AND type = 'maintenance.health_check' AND status IN ('queued','running')",
-      )
-      .get(instance.id);
+    const pending = await getDb().get(
+      "SELECT id FROM jobs WHERE instance_id = ? AND type = 'maintenance.health_check' AND status IN ('queued','running')",
+      instance.id,
+    );
     if (pending) throw conflict("A health check is already running for this tournament.");
-    const job = enqueueJob({
+    const job = await enqueueJob({
       type: "maintenance.health_check",
       ownerId: user.id,
       instanceId: instance.id,
@@ -219,14 +225,14 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
    */
   app.get("/api/instances/:id/diagnostics", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     return c.json({ report: await runInstanceDiagnostics(instance) });
   });
 
   /** Run the same read-only diagnostics and record the result on the tournament. */
   app.post("/api/instances/:id/diagnostics", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     const report = await runInstanceDiagnostics(instance);
     const healthStatus =
       report.status === "ok"
@@ -236,15 +242,20 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
           : report.status === "failing"
             ? "unhealthy"
             : "unknown";
-    getDb()
-      .query("UPDATE instances SET health_status = ?, health_message = ?, health_checked_at = ?, updated_at = ? WHERE id = ?")
-      .run(healthStatus, report.summary, now(), now(), instance.id);
+    await getDb().run(
+      "UPDATE instances SET health_status = ?, health_message = ?, health_checked_at = ?, updated_at = ? WHERE id = ?",
+      healthStatus,
+      report.summary,
+      now(),
+      now(),
+      instance.id,
+    );
     return c.json({ report });
   });
 
   app.get("/api/instances/:id/updates", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     return c.json({
       currentVersion: instance.tabbycat_version,
       versions: await Promise.all(
@@ -255,7 +266,7 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/update", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(updateSchema, await c.req.json().catch(() => ({})));
     if (body.confirm !== instance.slug) {
       throw badRequest(`Type the instance identifier "${instance.slug}" to confirm the update`);
@@ -267,11 +278,12 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
       throw badRequest("The instance already runs this version");
     }
     if (instance.status !== "running") throw conflict("The instance must be running to update");
-    const pending = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running')")
-      .get(instance.id);
+    const pending = await getDb().get(
+      "SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running')",
+      instance.id,
+    );
     if (pending) throw conflict("Another operation is in progress for this instance");
-    const job = enqueueJob({
+    const job = await enqueueJob({
       type: "maintenance.update",
       ownerId: user.id,
       instanceId: instance.id,
@@ -290,12 +302,10 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
     return c.json({ job: toJobDto(job) }, 201);
   });
 
-  app.get("/api/instances/:id/schedules", (c) => {
+  app.get("/api/instances/:id/schedules", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
-    const rows = getDb()
-      .query("SELECT * FROM schedules WHERE instance_id = ? ORDER BY kind")
-      .all(instance.id) as {
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    const rows = await getDb().all<{
       id: string;
       instance_id: string | null;
       kind: "health_check" | "backup";
@@ -303,7 +313,7 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
       interval_minutes: number;
       next_run_at: number;
       last_run_at: number | null;
-    }[];
+    }>("SELECT * FROM schedules WHERE instance_id = ? ORDER BY kind", instance.id);
     const schedules: ScheduleDto[] = rows.map((r) => ({
       id: r.id,
       instanceId: r.instance_id,
@@ -319,16 +329,20 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
   app.patch("/api/schedules/:id", async (c) => {
     const user = currentUser(c);
     const id = c.req.param("id");
-    const row = getDb().query("SELECT * FROM schedules WHERE id = ?").get(id) as
-      | { id: string; instance_id: string | null }
-      | undefined;
+    const row = await getDb().get<{ id: string; instance_id: string | null }>(
+      "SELECT * FROM schedules WHERE id = ?",
+      id,
+    );
     if (!row || !row.instance_id) throw notFound("Schedule not found");
-    const instance = getInstance(row.instance_id);
+    const instance = await getInstance(row.instance_id);
     if (!instance || (instance.user_id !== user.id && user.role !== "admin")) throw forbidden();
     const body = parseBody(z.object({ enabled: z.boolean() }), await c.req.json().catch(() => ({})));
-    getDb()
-      .query("UPDATE schedules SET enabled = ?, next_run_at = ? WHERE id = ?")
-      .run(body.enabled ? 1 : 0, now() + 60_000, id);
+    await getDb().run(
+      "UPDATE schedules SET enabled = ?, next_run_at = ? WHERE id = ?",
+      body.enabled ? 1 : 0,
+      now() + 60_000,
+      id,
+    );
     return c.json({ ok: true });
   });
 }

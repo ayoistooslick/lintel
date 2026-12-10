@@ -30,6 +30,7 @@ import {
 } from "./operations";
 import {
   AI_FEEDBACK_TAGS,
+  type AiUsage,
   findAiReply,
   getAiUsage,
   refundAiMessage,
@@ -75,15 +76,15 @@ const feedbackSchema = z.object({
  * only ever run against tournaments the signed-in person owns, so the assistant
  * cannot be pointed at someone else's tournament by a crafted id.
  */
-function assertInstanceAccess(instanceId: string | undefined, userId: string): InstanceRow | null {
+async function assertInstanceAccess(instanceId: string | undefined, userId: string): Promise<InstanceRow | null> {
   if (!instanceId) return null;
-  const instance = getInstance(instanceId);
+  const instance = await getInstance(instanceId);
   if (!instance || instance.deleted_at) throw badRequest("That tournament does not exist.");
   if (instance.user_id !== userId) throw forbidden("That tournament belongs to another account.");
   return instance;
 }
 
-function usageNote(usage: ReturnType<typeof getAiUsage>): string {
+function usageNote(usage: AiUsage): string {
   if (usage.remaining === 0) {
     return `You have used all ${usage.limit} AI messages for today. They reset at midnight (${usage.resetLabel}).`;
   }
@@ -91,10 +92,10 @@ function usageNote(usage: ReturnType<typeof getAiUsage>): string {
 }
 
 export function registerAiRoutes(app: Hono<AppEnv>) {
-  app.get("/api/ai/status", (c) => {
+  app.get("/api/ai/status", async (c) => {
     currentUser(c);
     const available = aiConfigured();
-    const usage = getAiUsage(currentUser(c).id);
+    const usage = await getAiUsage(currentUser(c).id);
     return c.json({
       available,
       model: config.aiModel,
@@ -110,9 +111,10 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
     });
   });
 
-  app.get("/api/ai/usage", (c) => {
+  app.get("/api/ai/usage", async (c) => {
     const user = currentUser(c);
-    return c.json({ usage: getAiUsage(user.id), messages: usageNote(getAiUsage(user.id)) });
+    const usage = await getAiUsage(user.id);
+    return c.json({ usage, messages: usageNote(usage) });
   });
 
   app.post("/api/ai/chat", async (c) => {
@@ -160,7 +162,7 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
     if (messages[messages.length - 1]!.role !== "user") {
       throw badRequest("The last message must be from you.");
     }
-    const instance = assertInstanceAccess(instanceId, user.id);
+    const instance = await assertInstanceAccess(instanceId, user.id);
     if (attachments.length > 0 && !instance) {
       throw badRequest("Choose a tournament before attaching tournament data.");
     }
@@ -194,13 +196,17 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
 
     // Idempotency: the same message key returns the operation that already
     // exists. This is the server-side guard, not a frontend convention.
-    const existing = findOperationByKey(user.id, requestKey);
+    const existing = await findOperationByKey(user.id, requestKey);
     if (existing) {
-      return c.json({ operation: toOperationDto(existing), deduplicated: true, usage: getAiUsage(user.id) });
+      return c.json({
+        operation: toOperationDto(existing),
+        deduplicated: true,
+        usage: await getAiUsage(user.id),
+      });
     }
 
     // Last gate before spending provider credit: the durable daily budget.
-    const reservation = reserveAiMessage(user.id);
+    const reservation = await reserveAiMessage(user.id);
     if (!reservation.allowed) {
       throw new AppError(
         "rate_limited",
@@ -209,7 +215,7 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
       );
     }
 
-    const { operation, created } = beginOperation({
+    const { operation, created } = await beginOperation({
       userId: user.id,
       requestKey,
       conversationId: conversationId ?? "default",
@@ -218,8 +224,12 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
       attachments: notes,
     });
     if (!created) {
-      refundAiMessage(user.id);
-      return c.json({ operation: toOperationDto(operation), deduplicated: true, usage: getAiUsage(user.id) });
+      await refundAiMessage(user.id);
+      return c.json({
+        operation: toOperationDto(operation),
+        deduplicated: true,
+        usage: await getAiUsage(user.id),
+      });
     }
 
     // The turn runs in the background: closing the app, locking the phone or a
@@ -238,10 +248,10 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
       meta: { operationId: operation.id, attachments: attachments.length },
     });
 
-    const usage = getAiUsage(user.id);
+    const usage = await getAiUsage(user.id);
     return c.json(
       {
-        operation: toOperationDto(getOperation(user.id, operation.id)!),
+        operation: toOperationDto((await getOperation(user.id, operation.id))!),
         usage,
         usageNote: usageNote(usage),
       },
@@ -253,21 +263,21 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
    * Current state of one operation. Polled by the page, including after a
    * reload, so an answer produced while the app was closed is still delivered.
    */
-  app.get("/api/ai/operations/:id", (c) => {
+  app.get("/api/ai/operations/:id", async (c) => {
     const user = currentUser(c);
-    const operation = getOperation(user.id, c.req.param("id"));
+    const operation = await getOperation(user.id, c.req.param("id"));
     if (!operation) throw badRequest("That assistant operation does not exist for this account.");
-    return c.json({ operation: toOperationDto(operation), usage: getAiUsage(user.id) });
+    return c.json({ operation: toOperationDto(operation), usage: await getAiUsage(user.id) });
   });
 
   /** Operation history for one conversation, used to recover missed results. */
-  app.get("/api/ai/operations", (c) => {
+  app.get("/api/ai/operations", async (c) => {
     const user = currentUser(c);
     const conversationId = (c.req.query("conversationId") ?? "default").slice(0, 200);
     const limit = Math.min(50, Math.max(1, Number.parseInt(c.req.query("limit") ?? "20", 10) || 20));
     return c.json({
-      operations: listOperations(user.id, conversationId, limit).map(toOperationDto),
-      usage: getAiUsage(user.id),
+      operations: (await listOperations(user.id, conversationId, limit)).map(toOperationDto),
+      usage: await getAiUsage(user.id),
     });
   });
 
@@ -282,11 +292,11 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
       );
     }
     const { requestId, rating, note, tags } = parsed.data;
-    const reply = findAiReply(user.id, requestId);
+    const reply = await findAiReply(user.id, requestId);
     if (!reply) {
       throw forbidden("That reply is not one of yours, so it cannot be rated.");
     }
-    saveFeedback({ requestId, rating, note, tags });
+    await saveFeedback({ requestId, rating, note, tags });
 
     let forwarded = false;
     let forwardMessage: string | undefined;

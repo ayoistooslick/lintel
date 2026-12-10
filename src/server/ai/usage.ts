@@ -4,11 +4,11 @@ import { getDb, now } from "../db";
 /**
  * Durable, per-account daily message budget for the assistant.
  *
- * The counter lives in Lintel's SQLite metadata database, keyed by the local
- * calendar day in the account's own timezone. SQLite is the source of truth, so
- * signing out, using another browser, or restarting the server does not reset
- * the budget. Reservation is a single atomic UPSERT, so two requests arriving
- * at the same time cannot both take the last message.
+ * The counter lives in Lintel's PostgreSQL database, keyed by the local
+ * calendar day in the account's own timezone. The database is the source of
+ * truth, so signing out, using another browser, or restarting the server does
+ * not reset the budget. Reservation is a single atomic UPSERT, so two requests
+ * arriving at the same time cannot both take the last message.
  */
 
 export interface AiUsage {
@@ -111,31 +111,29 @@ function formatReset(timezone: string, at: number): string {
   }
 }
 
-export function userTimezone(userId: string): string {
-  const row = getDb().query("SELECT timezone FROM users WHERE id = ?").get(userId) as
-    | { timezone: string }
-    | undefined;
+export async function userTimezone(userId: string): Promise<string> {
+  const row = await getDb().get<{ timezone: string }>("SELECT timezone FROM users WHERE id = ?", userId);
   const stored = row?.timezone ?? "";
   return isValidTimezone(stored) ? stored : DEFAULT_TIMEZONE;
 }
 
-export function setUserTimezone(userId: string, timezone: string): void {
-  getDb()
-    .query("UPDATE users SET timezone = ?, updated_at = ? WHERE id = ?")
-    .run(timezone, now(), userId);
+export async function setUserTimezone(userId: string, timezone: string): Promise<void> {
+  await getDb().run("UPDATE users SET timezone = ?, updated_at = ? WHERE id = ?", timezone, now(), userId);
 }
 
-function usedToday(userId: string, day: string): number {
-  const row = getDb()
-    .query("SELECT used FROM ai_usage WHERE user_id = ? AND local_day = ?")
-    .get(userId, day) as { used: number } | undefined;
-  return row?.used ?? 0;
+async function usedToday(userId: string, day: string): Promise<number> {
+  const row = await getDb().get<{ used: number }>(
+    "SELECT used FROM ai_usage WHERE user_id = ? AND local_day = ?",
+    userId,
+    day,
+  );
+  return row ? Number(row.used) : 0;
 }
 
-export function getAiUsage(userId: string, at: number = Date.now()): AiUsage {
-  const timezone = userTimezone(userId);
+export async function getAiUsage(userId: string, at: number = Date.now()): Promise<AiUsage> {
+  const timezone = await userTimezone(userId);
   const day = localDayKey(timezone, at);
-  const used = usedToday(userId, day);
+  const used = await usedToday(userId, day);
   const limit = Math.max(1, config.aiDailyMessages);
   const resetAt = nextResetAt(timezone, at);
   return {
@@ -159,67 +157,81 @@ export interface Reservation {
  * UPSERT means only as many concurrent requests succeed as there are messages
  * left.
  */
-export function reserveAiMessage(userId: string, at: number = Date.now()): Reservation {
-  const timezone = userTimezone(userId);
+export async function reserveAiMessage(userId: string, at: number = Date.now()): Promise<Reservation> {
+  const timezone = await userTimezone(userId);
   const day = localDayKey(timezone, at);
   const limit = Math.max(1, config.aiDailyMessages);
-  const result = getDb()
-    .query(
-      `INSERT INTO ai_usage (user_id, local_day, used, updated_at)
-       VALUES (?, ?, 1, ?)
-       ON CONFLICT(user_id, local_day) DO UPDATE SET
-         used = ai_usage.used + 1,
-         updated_at = excluded.updated_at
-       WHERE ai_usage.used < ?`,
-    )
-    .run(userId, day, now(), limit);
-  const allowed = result.changes === 1;
-  return { allowed, usage: getAiUsage(userId, at) };
+  const changed = await getDb().run(
+    `INSERT INTO ai_usage (user_id, local_day, used, updated_at)
+     VALUES (?, ?, 1, ?)
+     ON CONFLICT(user_id, local_day) DO UPDATE SET
+       used = ai_usage.used + 1,
+       updated_at = excluded.updated_at
+     WHERE ai_usage.used < ?`,
+    userId,
+    day,
+    now(),
+    limit,
+  );
+  const allowed = changed === 1;
+  return { allowed, usage: await getAiUsage(userId, at) };
 }
 
 /** Give a message back when the request failed before reaching the model. */
-export function refundAiMessage(userId: string, at: number = Date.now()): void {
-  const timezone = userTimezone(userId);
+export async function refundAiMessage(userId: string, at: number = Date.now()): Promise<void> {
+  const timezone = await userTimezone(userId);
   const day = localDayKey(timezone, at);
-  getDb()
-    .query(
-      `UPDATE ai_usage SET used = MAX(0, used - 1), updated_at = ?
-       WHERE user_id = ? AND local_day = ?`,
-    )
-    .run(now(), userId, day);
+  await getDb().run(
+    `UPDATE ai_usage SET used = GREATEST(0, used - 1), updated_at = ?
+     WHERE user_id = ? AND local_day = ?`,
+    now(),
+    userId,
+    day,
+  );
 }
 
 /** Record a model reply so feedback can only be sent for this account's replies. */
-export function recordAiReply(userId: string, requestId: string, model: string): void {
+export async function recordAiReply(userId: string, requestId: string, model: string): Promise<void> {
   if (!requestId) return;
-  getDb()
-    .query(
-      `INSERT INTO ai_replies (request_id, user_id, model, rating, note, tags, created_at, updated_at)
-       VALUES (?, ?, ?, NULL, '', '[]', ?, ?)
-       ON CONFLICT(request_id) DO UPDATE SET model = excluded.model, updated_at = excluded.updated_at`,
-    )
-    .run(requestId, userId, model, now(), now());
+  await getDb().run(
+    `INSERT INTO ai_replies (request_id, user_id, model, rating, note, tags, created_at, updated_at)
+     VALUES (?, ?, ?, NULL, '', '[]', ?, ?)
+     ON CONFLICT(request_id) DO UPDATE SET model = excluded.model, updated_at = excluded.updated_at`,
+    requestId,
+    userId,
+    model,
+    now(),
+    now(),
+  );
 }
 
-export function findAiReply(userId: string, requestId: string): { requestId: string; model: string } | null {
-  const row = getDb()
-    .query("SELECT request_id, model FROM ai_replies WHERE request_id = ? AND user_id = ?")
-    .get(requestId, userId) as { request_id: string; model: string } | undefined;
+export async function findAiReply(
+  userId: string,
+  requestId: string,
+): Promise<{ requestId: string; model: string } | null> {
+  const row = await getDb().get<{ request_id: string; model: string }>(
+    "SELECT request_id, model FROM ai_replies WHERE request_id = ? AND user_id = ?",
+    requestId,
+    userId,
+  );
   return row ? { requestId: row.request_id, model: row.model } : null;
 }
 
-export function saveFeedback(input: {
+export async function saveFeedback(input: {
   requestId: string;
   rating: "up" | "down" | null;
   note: string;
   tags: string[];
-}): void {
-  getDb()
-    .query(
-      `UPDATE ai_replies SET rating = ?, note = ?, tags = ?, updated_at = ?
-       WHERE request_id = ?`,
-    )
-    .run(input.rating, input.note, JSON.stringify(input.tags), now(), input.requestId);
+}): Promise<void> {
+  await getDb().run(
+    `UPDATE ai_replies SET rating = ?, note = ?, tags = ?, updated_at = ?
+     WHERE request_id = ?`,
+    input.rating,
+    input.note,
+    JSON.stringify(input.tags),
+    now(),
+    input.requestId,
+  );
 }
 
 export const AI_FEEDBACK_TAGS = [

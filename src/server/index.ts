@@ -11,6 +11,8 @@ import { purgeExpiredSessions } from "./auth/sessions";
 import { startRateLimitJanitor } from "./lib/ratelimit";
 import { checkPrerequisites } from "./tabbycat/prereqs";
 import { recoverInterruptedOperations } from "./ai/operations";
+import { validateStorageConfiguration } from "./storage";
+import { checkDatabase } from "./db";
 
 const log = createLogger("server");
 
@@ -53,20 +55,29 @@ async function main() {
     publicHostname: config.publicHostname || undefined,
     allocationIp: config.allocationIp || undefined,
   });
-  const migrations = runMigrations();
+  const database = await checkDatabase();
+  if (!database.ok) {
+    throw new Error(`The application database is not reachable: ${database.message}`);
+  }
+  const migrations = await runMigrations();
   if (migrations.applied.length > 0) log.info("applied migrations", { versions: migrations.applied });
   if (config.secretKeyGenerated) {
     log.info("generated a master key for this data directory (set LINTEL_SECRET_KEY to pin it)");
   }
 
+  // Fail fast when files would silently live on a disposable disk.
+  validateStorageConfiguration();
   const app = createApp();
   startWorker();
   startRateLimitJanitor();
 
   // Expire old sessions occasionally.
   const sessionSweeper = setInterval(() => {
-    const removed = purgeExpiredSessions();
-    if (removed > 0) log.debug("purged expired sessions", { removed });
+    void purgeExpiredSessions()
+      .then((removed) => {
+        if (removed > 0) log.debug("purged expired sessions", { removed });
+      })
+      .catch(() => undefined);
   }, 60 * 60_000);
   sessionSweeper.unref?.();
 
@@ -114,7 +125,7 @@ async function main() {
   // before serving so no operation stays "running" forever; the tournament
   // work those tools started continues in the durable job queue.
   try {
-    const recoveredOperations = recoverInterruptedOperations();
+    const recoveredOperations = await recoverInterruptedOperations();
     if (recoveredOperations.recovered > 0) {
       log.info("closed out interrupted assistant operations", recoveredOperations);
     }

@@ -15,36 +15,45 @@ export interface MaintenanceTaskRow {
   finished_at: number | null;
 }
 
-export function startMaintenanceTask(input: {
+export async function startMaintenanceTask(input: {
   instanceId: string;
   userId: string | null;
   kind: string;
   jobId?: string | null;
   summary: string;
-}): MaintenanceTaskRow {
+}): Promise<MaintenanceTaskRow> {
   const id = newId("mnt");
-  getDb()
-    .query(
-      `INSERT INTO maintenance_tasks (id, instance_id, user_id, kind, status, job_id, summary, detail, created_at, finished_at)
-       VALUES (?, ?, ?, ?, 'running', ?, ?, '{}', ?, NULL)`,
-    )
-    .run(id, input.instanceId, input.userId, input.kind, input.jobId ?? null, input.summary, now());
-  return getDb().query("SELECT * FROM maintenance_tasks WHERE id = ?").get(id) as MaintenanceTaskRow;
+  const row = await getDb().get<MaintenanceTaskRow>(
+    `INSERT INTO maintenance_tasks (id, instance_id, user_id, kind, status, job_id, summary, detail, created_at, finished_at)
+     VALUES (?, ?, ?, ?, 'running', ?, ?, '{}', ?, NULL)
+     RETURNING *`,
+    id,
+    input.instanceId,
+    input.userId,
+    input.kind,
+    input.jobId ?? null,
+    input.summary,
+    now(),
+  );
+  return row!;
 }
 
-export function finishMaintenanceTask(
+export async function finishMaintenanceTask(
   id: string,
   status: "succeeded" | "failed",
   summary?: string,
   detail?: Record<string, unknown>,
-): void {
+): Promise<void> {
   // Only a task that is still open is updated, so a late failure cannot
   // overwrite a result that already succeeded.
-  getDb()
-    .query(
-      "UPDATE maintenance_tasks SET status = ?, summary = COALESCE(?, summary), detail = ?, finished_at = ? WHERE id = ? AND status = 'running'",
-    )
-    .run(status, summary ?? null, json(detail ?? {}), now(), id);
+  await getDb().run(
+    "UPDATE maintenance_tasks SET status = ?, summary = COALESCE(?, summary), detail = ?, finished_at = ? WHERE id = ? AND status = 'running'",
+    status,
+    summary ?? null,
+    json(detail ?? {}),
+    now(),
+    id,
+  );
 }
 
 /**
@@ -53,23 +62,24 @@ export function finishMaintenanceTask(
  * stays "running" forever and the Maintenance page shows work that is not
  * happening.
  */
-export function clearStaleMaintenanceTasks(instanceId: string, limit = 50): string[] {
-  const stale = getDb()
-    .query(
-      "SELECT id, job_id FROM maintenance_tasks WHERE instance_id = ? AND status = 'running' ORDER BY created_at ASC LIMIT ?",
-    )
-    .all(instanceId, limit) as { id: string; job_id: string | null }[];
+export async function clearStaleMaintenanceTasks(instanceId: string, limit = 50): Promise<string[]> {
+  const stale = await getDb().all<{ id: string; job_id: string | null }>(
+    "SELECT id, job_id FROM maintenance_tasks WHERE instance_id = ? AND status = 'running' ORDER BY created_at ASC LIMIT ?",
+    instanceId,
+    limit,
+  );
   const cleared: string[] = [];
   for (const row of stale) {
     // Compare against the job the task recorded; a missing job_id means the
     // task has no backer at all.
     const stillRunning = row.job_id
-      ? (getDb()
-          .query("SELECT id FROM jobs WHERE id = ? AND status IN ('queued','running')")
-          .get(row.job_id) as { id: string } | undefined)
-      : undefined;
+      ? await getDb().get<{ id: string }>(
+          "SELECT id FROM jobs WHERE id = ? AND status IN ('queued','running')",
+          row.job_id,
+        )
+      : null;
     if (!stillRunning) {
-      finishMaintenanceTask(row.id, "failed", "This operation was interrupted and did not finish", {
+      await finishMaintenanceTask(row.id, "failed", "This operation was interrupted and did not finish", {
         note: "Its background job no longer exists",
       });
       cleared.push(row.id);
@@ -79,17 +89,21 @@ export function clearStaleMaintenanceTasks(instanceId: string, limit = 50): stri
 }
 
 /** Same as above for every instance; used once at startup. */
-export function clearAllStaleMaintenanceTasks(): string[] {
-  const ids = getDb()
-    .query("SELECT DISTINCT instance_id FROM maintenance_tasks WHERE status = 'running'")
-    .all() as { instance_id: string }[];
-  return ids.flatMap((row) => clearStaleMaintenanceTasks(row.instance_id));
+export async function clearAllStaleMaintenanceTasks(): Promise<string[]> {
+  const ids = await getDb().all<{ instance_id: string }>(
+    "SELECT DISTINCT instance_id FROM maintenance_tasks WHERE status = 'running'",
+  );
+  const cleared: string[] = [];
+  for (const row of ids) cleared.push(...(await clearStaleMaintenanceTasks(row.instance_id)));
+  return cleared;
 }
 
-export function listMaintenanceTasks(instanceId: string, limit = 100): MaintenanceTaskRow[] {
-  return getDb()
-    .query("SELECT * FROM maintenance_tasks WHERE instance_id = ? ORDER BY created_at DESC LIMIT ?")
-    .all(instanceId, limit) as MaintenanceTaskRow[];
+export async function listMaintenanceTasks(instanceId: string, limit = 100): Promise<MaintenanceTaskRow[]> {
+  return getDb().all<MaintenanceTaskRow>(
+    "SELECT * FROM maintenance_tasks WHERE instance_id = ? ORDER BY created_at DESC LIMIT ?",
+    instanceId,
+    limit,
+  );
 }
 
 export function toMaintenanceTaskDto(row: MaintenanceTaskRow): MaintenanceTaskDto {

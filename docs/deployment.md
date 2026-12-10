@@ -6,7 +6,7 @@ The intended stack:
 | --- | --- | --- |
 | Frontend | Vercel | The React/Vite bundle in `dist` |
 | Backend | Render (Docker) | `bun src/server/index.ts` plus the Tabbycat child processes it starts |
-| Metadata database | SQLite on the Render disk | Accounts, tournaments, jobs, backups, uploads |
+| Metadata database | Neon PostgreSQL | Accounts, sessions, tournaments, jobs, backups, uploads |
 | Tournament databases | PostgreSQL (`LINTEL_PG_*`) | One database per tournament |
 | Files | Neon Object Storage (S3) or the Render disk | CSV uploads, chat attachments, backup archives |
 
@@ -15,12 +15,12 @@ the Vercel, Render or Neon dashboards.
 
 ## 1. Before you deploy: the two hard requirements
 
-1. **A persistent disk on Render.** A Render service without a disk starts each
-   deploy with an empty filesystem. That loses Lintel's SQLite metadata and
-   every tournament's files. `render.yaml` declares a 10 GB disk at
-   `/var/lib/lintel`; disks are not available on Render's Free plan. Files
-   (uploads and backups) can live in object storage, but the metadata database
-   and tournament code still need the disk.
+1. **A Neon PostgreSQL database for Lintel's metadata.** Accounts, sessions,
+   tournaments, jobs, AI history and file metadata are stored there, so a
+   Render restart loses nothing. Set the pooled URL as
+   `LINTEL_APP_DATABASE_URL` and the direct URL as
+   `LINTEL_APP_DATABASE_URL_DIRECT` (migrations use the direct one). No
+   persistent disk is required; `render.yaml` declares none.
 2. **A PostgreSQL server for tournaments.** Tabbycat is PostgreSQL-only (array
    and JSONB fields, PostgreSQL-only migrations). The backend has no embedded
    PostgreSQL server. Point `LINTEL_PG_*` at a cluster it can reach, and give it
@@ -28,6 +28,9 @@ the Vercel, Render or Neon dashboards.
    can create databases over a **direct** connection; see
    [Managed PostgreSQL](#managed-postgresql-neon-supabase) for the exact
    requirements and the unverified parts.
+3. **S3-compatible object storage** for uploads and backup archives
+   (`LINTEL_STORAGE_DRIVER=s3`). Production refuses the local driver, because a
+   restarted Render instance has no disk.
 
 Without those, Lintel still boots, sign-in and the dashboard work, and every
 hosting action reports clearly that PostgreSQL is unavailable.
@@ -87,7 +90,7 @@ Use the blueprint (`render.yaml`) or create a Web Service manually:
 
 - **Runtime:** Docker, `Dockerfile` at the repository root.
 - **Health check path:** `/api/health`
-- **Disk:** mounted at `/var/lib/lintel` (volume name is up to you)
+- **Disk:** none. Metadata is in Neon and files are in object storage.
 - **Start command:** the image's `CMD`, `bun src/server/index.ts`
 - **Port:** Render sets `PORT`; the image also defaults to 3000.
 
@@ -188,8 +191,9 @@ the Render disk instead.
 | `PORT` | HTTP port. Render supplies it. | Set by host | Render |
 | `LINTEL_BASE_URL` | Public URL in the browser's bar, used for links and CSRF. | Yes | Render |
 | `LINTEL_SECRET_KEY` | ≥16 chars. Signs sessions and derives the local PostgreSQL role password. | Yes in production | Render |
-| `LINTEL_DATA_DIR` | Metadata, tournament files, logs, staging. Must be on the disk. | Yes | Render |
-| `LINTEL_DB` | Override the SQLite file location. | No | Render |
+| `LINTEL_DATA_DIR` | Rebuildable tournament files, logs, staging. | No | Render |
+| `LINTEL_APP_DATABASE_URL` | Pooled PostgreSQL URL for all Lintel metadata. | Yes | Render |
+| `LINTEL_APP_DATABASE_URL_DIRECT` | Direct PostgreSQL URL for migrations/provisioning. | Yes | Render |
 | `LINTEL_PG_HOST` / `_PORT` / `_USER` / `_PASSWORD` | Tournament PostgreSQL, direct connection. | For hosting | Render |
 | `LINTEL_PG_CREATE_ROLE` | `false` on a managed cluster with an existing role. | No | Render |
 | `LINTEL_PG_ADMIN_USER` / `_HOST` / `_PORT` / `_PASSWORD` / `_DB` | Provisioning connection (role/database creation, `pg_dump` verification). | For hosting | Render |

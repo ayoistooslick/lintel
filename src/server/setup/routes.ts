@@ -17,31 +17,39 @@ import type { ValidationReport } from "../../shared/types";
 
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 
-function ownedInstance(c: { req: { param: (k: string) => string } }, userId: string, isAdmin: boolean): InstanceRow {
+async function ownedInstance(
+  c: { req: { param: (k: string) => string } },
+  userId: string,
+  isAdmin: boolean,
+): Promise<InstanceRow> {
   const id = c.req.param("id");
-  const instance = getInstance(id);
+  const instance = await getInstance(id);
   if (!instance) throw notFound("Instance not found");
   if (instance.user_id !== userId && !isAdmin) throw forbidden("You do not have access to this instance");
   return instance;
 }
 
-function ownedRequest(c: { req: { param: (k: string) => string } }, userId: string, isAdmin: boolean) {
+interface SetupRequestRow {
+  id: string;
+  user_id: string;
+  instance_id: string;
+  kind: "configure" | "import";
+  status: string;
+  payload: string;
+  validation_report: string | null;
+  job_id: string | null;
+  error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+async function ownedRequest(
+  c: { req: { param: (k: string) => string } },
+  userId: string,
+  isAdmin: boolean,
+): Promise<SetupRequestRow> {
   const id = c.req.param("id");
-  const request = getDb().query("SELECT * FROM setup_requests WHERE id = ?").get(id) as
-    | {
-        id: string;
-        user_id: string;
-        instance_id: string;
-        kind: "configure" | "import";
-        status: string;
-        payload: string;
-        validation_report: string | null;
-        job_id: string | null;
-        error: string | null;
-        created_at: number;
-        updated_at: number;
-      }
-    | undefined;
+  const request = await getDb().get<SetupRequestRow>("SELECT * FROM setup_requests WHERE id = ?", id);
   if (!request) throw notFound("Setup request not found");
   if (request.user_id !== userId && !isAdmin) throw forbidden("You do not have access to this setup request");
   return request;
@@ -87,19 +95,7 @@ const importSchema = z.object({
   uploadIds: z.array(z.string().trim().min(1)).min(1, "Upload at least one CSV file").max(20),
 });
 
-function toSetupDto(row: {
-  id: string;
-  user_id: string;
-  instance_id: string;
-  kind: string;
-  status: string;
-  payload: string;
-  validation_report: string | null;
-  job_id: string | null;
-  error: string | null;
-  created_at: number;
-  updated_at: number;
-}) {
+function toSetupDto(row: SetupRequestRow) {
   return {
     id: row.id,
     userId: row.user_id,
@@ -128,7 +124,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
    */
   app.get("/api/instances/:id/tournament-settings", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (!["running", "stopped", "error"].includes(instance.status)) {
       throw conflict("Deploy this tournament before reading its settings.");
     }
@@ -143,18 +139,19 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
     }
   });
 
-  app.get("/api/instances/:id/setup/requests", (c) => {
+  app.get("/api/instances/:id/setup/requests", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
-    const rows = getDb()
-      .query("SELECT * FROM setup_requests WHERE instance_id = ? ORDER BY created_at DESC LIMIT 100")
-      .all(instance.id) as Parameters<typeof toSetupDto>[0][];
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    const rows = await getDb().all<SetupRequestRow>(
+      "SELECT * FROM setup_requests WHERE instance_id = ? ORDER BY created_at DESC LIMIT 100",
+      instance.id,
+    );
     return c.json({ requests: rows.map(toSetupDto) });
   });
 
   app.post("/api/instances/:id/setup/requests", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (!["running", "stopped", "error"].includes(instance.status)) {
       throw conflict("The instance must finish deploying before setup operations can run");
     }
@@ -169,21 +166,29 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
     } else {
       const body = parseBody(importSchema, raw);
       for (const uploadId of body.uploadIds) {
-        const upload = getDb()
-          .query("SELECT id, instance_id FROM uploads WHERE id = ?")
-          .get(uploadId) as { id: string; instance_id: string } | undefined;
-        if (!upload || upload.instance_id !== instance.id) throw badRequest(`Upload ${uploadId} not found for this instance`);
+        const upload = await getDb().get<{ id: string; instance_id: string }>(
+          "SELECT id, instance_id FROM uploads WHERE id = ?",
+          uploadId,
+        );
+        if (!upload || upload.instance_id !== instance.id) {
+          throw badRequest(`Upload ${uploadId} not found for this instance`);
+        }
       }
       payload = { uploads: body.uploadIds };
     }
 
     const id = newId("srq");
-    getDb()
-      .query(
-        `INSERT INTO setup_requests (id, user_id, instance_id, kind, status, payload, validation_report, job_id, error, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'draft', ?, NULL, NULL, NULL, ?, ?)`,
-      )
-      .run(id, user.id, instance.id, kind, json(payload), now(), now());
+    await getDb().run(
+      `INSERT INTO setup_requests (id, user_id, instance_id, kind, status, payload, validation_report, job_id, error, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'draft', ?, NULL, NULL, NULL, ?, ?)`,
+      id,
+      user.id,
+      instance.id,
+      kind,
+      json(payload),
+      now(),
+      now(),
+    );
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
@@ -193,30 +198,36 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
       ip: clientIp(c),
       meta: { kind, instance: instance.slug },
     });
-    const row = getDb().query("SELECT * FROM setup_requests WHERE id = ?").get(id) as Parameters<typeof toSetupDto>[0];
-    return c.json({ request: toSetupDto(row) }, 201);
+    const row = await getDb().get<SetupRequestRow>("SELECT * FROM setup_requests WHERE id = ?", id);
+    return c.json({ request: toSetupDto(row!) }, 201);
   });
 
   app.post("/api/setup/requests/:id/validate", async (c) => {
     const user = currentUser(c);
-    const request = ownedRequest(c, user.id, user.role === "admin");
+    const request = await ownedRequest(c, user.id, user.role === "admin");
     if (!["draft", "invalid", "validated"].includes(request.status)) {
       throw conflict(`Cannot validate a request in status ${request.status}`);
     }
-    const job = enqueueJob({
+    const job = await enqueueJob({
       type: "setup.validate",
       ownerId: user.id,
       instanceId: request.instance_id,
       payload: { requestId: request.id },
       priority: 40,
+      idempotencyKey: `setup.validate:${request.id}`,
     });
-    getDb().query("UPDATE setup_requests SET status = 'draft', job_id = ?, updated_at = ? WHERE id = ?").run(job.id, now(), request.id);
+    await getDb().run(
+      "UPDATE setup_requests SET status = 'draft', job_id = ?, updated_at = ? WHERE id = ?",
+      job.id,
+      now(),
+      request.id,
+    );
     return c.json({ job: toJobDto(job) }, 201);
   });
 
   app.post("/api/setup/requests/:id/apply", async (c) => {
     const user = currentUser(c);
-    const request = ownedRequest(c, user.id, user.role === "admin");
+    const request = await ownedRequest(c, user.id, user.role === "admin");
     if (request.status !== "validated") {
       throw conflict("Validate the request first; only validated requests can be applied");
     }
@@ -224,19 +235,26 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
     if (!report?.ok) throw conflict("Validation did not pass; fix the reported errors first");
 
     const type = request.kind === "configure" ? "setup.configure" : "setup.import";
-    const pending = getDb()
-      .query("SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running') AND type LIKE 'setup.%'")
-      .get(request.instance_id);
+    const pending = await getDb().get(
+      "SELECT id FROM jobs WHERE instance_id = ? AND status IN ('queued','running') AND type LIKE 'setup.%'",
+      request.instance_id,
+    );
     if (pending) throw conflict("Another setup job is already running for this instance");
 
-    const job = enqueueJob({
+    const job = await enqueueJob({
       type,
       ownerId: user.id,
       instanceId: request.instance_id,
       payload: { requestId: request.id },
       priority: 45,
+      idempotencyKey: `setup.apply:${request.id}`,
     });
-    getDb().query("UPDATE setup_requests SET status = 'queued', job_id = ?, updated_at = ? WHERE id = ?").run(job.id, now(), request.id);
+    await getDb().run(
+      "UPDATE setup_requests SET status = 'queued', job_id = ?, updated_at = ? WHERE id = ?",
+      job.id,
+      now(),
+      request.id,
+    );
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
@@ -250,18 +268,18 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
 
   app.delete("/api/setup/requests/:id", async (c) => {
     const user = currentUser(c);
-    const request = ownedRequest(c, user.id, user.role === "admin");
+    const request = await ownedRequest(c, user.id, user.role === "admin");
     if (["queued", "running"].includes(request.status)) {
       throw conflict("The request is executing and cannot be removed right now");
     }
-    getDb().query("DELETE FROM setup_requests WHERE id = ?").run(request.id);
+    await getDb().run("DELETE FROM setup_requests WHERE id = ?", request.id);
     return c.json({ ok: true });
   });
 
-  app.get("/api/setup/requests/:id", (c) => {
+  app.get("/api/setup/requests/:id", async (c) => {
     const user = currentUser(c);
-    const request = ownedRequest(c, user.id, user.role === "admin");
-    const job = request.job_id ? getJob(request.job_id) : null;
+    const request = await ownedRequest(c, user.id, user.role === "admin");
+    const job = request.job_id ? await getJob(request.job_id) : null;
     return c.json({ request: toSetupDto(request), job: job ? toJobDto(job) : null });
   });
 
@@ -269,7 +287,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/uploads", async (c) => {
     const user = currentUser(c);
-    const instance = ownedInstance(c, user.id, user.role === "admin");
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = await c.req.parseBody().catch(() => null);
     if (!body) throw badRequest("Expected multipart form data");
     const file = body.file;
@@ -279,7 +297,9 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
 
     const original = (file.name ?? "upload.csv").replace(/[^A-Za-z0-9._-]/g, "_");
     if (!original.toLowerCase().endsWith(".csv")) {
-      throw badRequest("Only .csv files can be imported here. In a spreadsheet, use File → Save as → CSV first.");
+      throw badRequest(
+        "Only .csv files can be imported here. In a spreadsheet, use File → Save as → CSV first.",
+      );
     }
     const bytes = await file.arrayBuffer();
     const text = Buffer.from(bytes).toString("utf8");
@@ -310,17 +330,20 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
       targetId: instance.id,
       meta: { kind, size: file.size },
     });
-    return c.json({ upload: { id: upload.id, filename: upload.filename, kind, sizeBytes: upload.size_bytes } }, 201);
+    return c.json(
+      { upload: { id: upload.id, filename: upload.filename, kind, sizeBytes: upload.size_bytes } },
+      201,
+    );
   });
 
   app.delete("/api/uploads/:id", async (c) => {
     const user = currentUser(c);
     const id = c.req.param("id");
-    const row = getUpload(id);
+    const row = await getUpload(id);
     if (!row) throw notFound("Upload not found");
     if (row.user_id !== user.id && user.role !== "admin") throw forbidden();
     await deleteUploadObject(row);
-    getDb().query("DELETE FROM uploads WHERE id = ?").run(id);
+    await getDb().run("DELETE FROM uploads WHERE id = ?", id);
     return c.json({ ok: true });
   });
 }

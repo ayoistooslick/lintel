@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { getDb, now, parseJson, json } from "../db";
+import { getDb, now, parseJson, json, transaction } from "../db";
 import type { InstanceRow } from "./service";
 
 /**
@@ -43,39 +43,63 @@ export interface DeployStageEntry {
   ok: boolean;
 }
 
-export function resetDeployStages(instanceId: string): void {
-  getDb()
-    .query("UPDATE instances SET deploy_stage = '', deploy_stage_at = ?, deploy_stage_history = '[]' WHERE id = ?")
-    .run(now(), instanceId);
+export async function resetDeployStages(instanceId: string): Promise<void> {
+  await getDb().run(
+    "UPDATE instances SET deploy_stage = '', deploy_stage_at = ?, deploy_stage_history = '[]' WHERE id = ?",
+    now(),
+    instanceId,
+  );
 }
 
-/** Record that a stage started. The history keeps every step, not just the last. */
-export function recordDeployStage(instanceId: string, stage: DeployStage): void {
-  const row = getDb().query("SELECT deploy_stage_history FROM instances WHERE id = ?").get(instanceId) as
-    | { deploy_stage_history: string }
-    | undefined;
-  const history = parseJson<DeployStageEntry[]>(row?.deploy_stage_history ?? "[]", []);
-  const entry: DeployStageEntry = { stage, label: DEPLOY_STAGE_LABELS[stage], at: now(), ok: true };
-  history.push(entry);
-  getDb()
-    .query("UPDATE instances SET deploy_stage = ?, deploy_stage_at = ?, deploy_stage_history = ? WHERE id = ?")
-    .run(stage, entry.at, json(history.slice(-30)), instanceId);
+/**
+ * Record that a stage started. The history keeps every step, not just the last.
+ * The row is locked for the read-modify-write so two concurrent updates cannot
+ * drop an entry.
+ */
+export async function recordDeployStage(instanceId: string, stage: DeployStage): Promise<void> {
+  await transaction(async (tx) => {
+    const row = await tx.get<{ deploy_stage_history: string }>(
+      "SELECT deploy_stage_history FROM instances WHERE id = ? FOR UPDATE",
+      instanceId,
+    );
+    const history = parseJson<DeployStageEntry[]>(row?.deploy_stage_history ?? "[]", []);
+    const entry: DeployStageEntry = { stage, label: DEPLOY_STAGE_LABELS[stage], at: now(), ok: true };
+    history.push(entry);
+    await tx.run(
+      "UPDATE instances SET deploy_stage = ?, deploy_stage_at = ?, deploy_stage_history = ? WHERE id = ?",
+      stage,
+      entry.at,
+      json(history.slice(-30)),
+      instanceId,
+    );
+  });
 }
 
 /** Mark the recorded stages as failed up to the one that broke. */
-export function failDeployStage(instanceId: string, stage: DeployStage | null, message: string): void {
-  const row = getDb().query("SELECT deploy_stage_history FROM instances WHERE id = ?").get(instanceId) as
-    | { deploy_stage_history: string }
-    | undefined;
-  const history = parseJson<DeployStageEntry[]>(row?.deploy_stage_history ?? "[]", []);
-  if (stage) {
-    const last = history[history.length - 1];
-    if (last && last.stage === stage) last.ok = false;
-    else history.push({ stage, label: DEPLOY_STAGE_LABELS[stage], at: now(), ok: false });
-  }
-  getDb()
-    .query("UPDATE instances SET deploy_stage_history = ?, deploy_stage_at = ?, last_error = ? WHERE id = ?")
-    .run(json(history.slice(-30)), now(), message.slice(0, 4000), instanceId);
+export async function failDeployStage(
+  instanceId: string,
+  stage: DeployStage | null,
+  message: string,
+): Promise<void> {
+  await transaction(async (tx) => {
+    const row = await tx.get<{ deploy_stage_history: string }>(
+      "SELECT deploy_stage_history FROM instances WHERE id = ? FOR UPDATE",
+      instanceId,
+    );
+    const history = parseJson<DeployStageEntry[]>(row?.deploy_stage_history ?? "[]", []);
+    if (stage) {
+      const last = history[history.length - 1];
+      if (last && last.stage === stage) last.ok = false;
+      else history.push({ stage, label: DEPLOY_STAGE_LABELS[stage], at: now(), ok: false });
+    }
+    await tx.run(
+      "UPDATE instances SET deploy_stage_history = ?, deploy_stage_at = ?, last_error = ? WHERE id = ?",
+      json(history.slice(-30)),
+      now(),
+      message.slice(0, 4000),
+      instanceId,
+    );
+  });
 }
 
 export function readDeployStage(instance: InstanceRow): {

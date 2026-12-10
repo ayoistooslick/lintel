@@ -55,7 +55,7 @@ export async function handleTournamentRequest(
     return proxyErrorPage(404, `No tournament is hosted at /t/${escapeHtml(slug)}/`);
   }
 
-  const instance = opts.instance ?? getInstanceBySlug(slug);
+  const instance = opts.instance ?? (await getInstanceBySlug(slug));
   if (!instance) {
     return proxyErrorPage(404, `No tournament is hosted at /t/${slug}/`);
   }
@@ -63,7 +63,7 @@ export async function handleTournamentRequest(
   if (!opts.internal && !instance.is_public) {
     const cookies = parseCookies(req.headers.get("cookie") ?? undefined);
     const token = cookies[SESSION_COOKIE];
-    const user = token ? getUserByToken(token) : null;
+    const user = token ? await getUserByToken(token) : null;
     if (!user) {
       return new Response(
         `<!doctype html><html><body style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h1 style="font-size:20px">Sign in to view this tournament</h1><p><a style="color:#f2a950" href="/auth?returnTo=/t/${slug}/">Sign in to Lintel</a></p></div></body></html>`,

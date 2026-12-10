@@ -4,8 +4,8 @@ import { freshDb, makeApp } from "./helpers";
 
 const originalSupportUrl = config.supportUrl;
 
-beforeEach(() => {
-  freshDb();
+beforeEach(async () => {
+  await freshDb();
   config.supportUrl = "";
 });
 
@@ -38,14 +38,22 @@ describe("health endpoints", () => {
   });
 
   test("a broken metadata database makes readiness fail", async () => {
-    const { closeDb, getDb } = await import("../../src/server/db");
-    getDb().close();
-    const res = await makeApp().request("/api/health/ready");
-    const body = (await res.json()) as { ok: boolean; checks: { metadataDatabase: boolean } };
-    expect(body.checks.metadataDatabase).toBe(false);
-    expect(body.ok).toBe(false);
-    expect(res.status).toBe(503);
-    closeDb();
+    const { closeDb } = await import("../../src/server/db");
+    // Drop the live pool, then point the app at a port nothing listens on so
+    // the next query really fails. The URL is restored so later tests reconnect.
+    await closeDb();
+    const originalUrl = config.appDatabaseUrl;
+    config.appDatabaseUrl = "postgres://lintel@127.0.0.1:1/lintel_missing";
+    try {
+      const res = await makeApp().request("/api/health/ready");
+      const body = (await res.json()) as { ok: boolean; checks: { metadataDatabase: boolean } };
+      expect(body.checks.metadataDatabase).toBe(false);
+      expect(body.ok).toBe(false);
+      expect(res.status).toBe(503);
+    } finally {
+      config.appDatabaseUrl = originalUrl;
+      await closeDb();
+    }
   });
 });
 
@@ -65,7 +73,7 @@ describe("support link", () => {
     });
   });
 
-  test("a non-http support link is refused at startup rather than shipped to browsers", () => {
+  test("a non-http support link is refused at startup rather than shipped to browsers", async () => {
     // config.ts validates LINTEL_SUPPORT_URL when the module loads; simulate
     // the same rule here so a javascript: link can never reach the page.
     const value = "javascript:alert(1)";

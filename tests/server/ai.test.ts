@@ -16,8 +16,8 @@ import { newId } from "../../src/server/lib/ids";
 import type { Hono } from "hono";
 import type { AppEnv } from "../../src/server/http/app";
 
-function runningInstance(userId: string, slug: string) {
-  const instance = createInstanceRow({
+async function runningInstance(userId: string, slug: string) {
+  const instance = await createInstanceRow({
     userId,
     name: "Chat Tourn",
     slug,
@@ -25,10 +25,9 @@ function runningInstance(userId: string, slug: string) {
     rounds: 4,
     dir: `/tmp/ai-${slug}`,
   });
-  getDb()
-    .query("UPDATE instances SET status = 'running', pid = 4242, health_status = 'healthy' WHERE id = ?")
+  await getDb().query("UPDATE instances SET status = 'running', pid = 4242, health_status = 'healthy' WHERE id = ?")
     .run(instance.id);
-  return getInstance(instance.id)!;
+  return (await getInstance(instance.id))!;
 }
 
 /**
@@ -80,8 +79,8 @@ function installProviderStub(): void {
 
 const InitialAiConfig = { key: config.aiApiKey, base: config.aiBaseUrl };
 
-beforeEach(() => {
-  freshDb();
+beforeEach(async () => {
+  await freshDb();
   providerQueue = [];
   providerCalls = 0;
   capturedBodies = [];
@@ -170,7 +169,7 @@ describe("ai assistant", () => {
   test("tools run against the user's real tournaments and report steps", async () => {
     const app = makeApp();
     const user = await createUser(app, { email: `ai-${newId("a").slice(2)}@example.test` });
-    runningInstance(user.id, "ai-visible-tourn");
+    await runningInstance(user.id, "ai-visible-tourn");
 
     providerQueue.push(
       { content: "", toolCalls: [{ name: "find_tournaments", args: {} }] },
@@ -206,7 +205,7 @@ describe("ai assistant", () => {
     const app = makeApp();
     const attacker = await createUser(app, { email: "ai-attacker@example.test" });
     const owner = await createUser(app, { email: "ai-owner@example.test" });
-    const instance = runningInstance(owner.id, "ai-private-tourn");
+    const instance = await runningInstance(owner.id, "ai-private-tourn");
 
     providerQueue.push(
       { content: "", toolCalls: [{ name: "get_tournament_status", args: { instanceId: instance.id } }] },
@@ -251,7 +250,7 @@ describe("ai assistant", () => {
   test("invalid CSV data is refused by the pipeline, never imported", async () => {
     const app = makeApp();
     const user = await createUser(app, { email: `ai-csv-${newId("a").slice(2)}@example.test` });
-    const instance = runningInstance(user.id, "ai-csv-tourn");
+    const instance = await runningInstance(user.id, "ai-csv-tourn");
 
     providerQueue.push(
       {
@@ -274,9 +273,9 @@ describe("ai assistant", () => {
     expect(res.steps[0]!.ok).toBe(false);
 
     // Nothing was written: no uploads, no import request, no job.
-    const jobs = getDb().query("SELECT COUNT(*) AS c FROM jobs WHERE type = 'setup.import'").get() as { c: number };
+    const jobs = await getDb().query("SELECT COUNT(*) AS c FROM jobs WHERE type = 'setup.import'").get() as { c: number };
     expect(jobs.c).toBe(0);
-    const uploads = getDb().query("SELECT COUNT(*) AS c FROM uploads").get() as { c: number };
+    const uploads = await getDb().query("SELECT COUNT(*) AS c FROM uploads").get() as { c: number };
     expect(uploads.c).toBe(0);
   });
 

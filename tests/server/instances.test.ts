@@ -15,9 +15,9 @@ import {
 import { freshDb, insertUserDirect } from "./helpers";
 
 describe("instances service", () => {
-  beforeEach(() => freshDb());
+  beforeEach(async () => await freshDb());
 
-  test("slug validation accepts reasonable slugs and rejects reserved or malformed ones", () => {
+  test("slug validation accepts reasonable slugs and rejects reserved or malformed ones", async () => {
     expect(() => assertValidSlug("open-2026")).not.toThrow();
     expect(() => assertValidSlug("a")).toThrow();
     expect(() => assertValidSlug("-bad")).toThrow();
@@ -26,9 +26,9 @@ describe("instances service", () => {
     expect(() => assertValidSlug("admin")).toThrow();
   });
 
-  test("createInstanceRow allocates unique ports from the configured range", () => {
-    const userId = insertUserDirect("ports@example.test");
-    const first = createInstanceRow({
+  test("createInstanceRow allocates unique ports from the configured range", async () => {
+    const userId = await insertUserDirect("ports@example.test");
+    const first = await createInstanceRow({
       userId,
       name: "First",
       slug: "first-tourn",
@@ -37,7 +37,7 @@ describe("instances service", () => {
       dir: path.join(config.instancesDir, "first-tourn"),
     });
     expect(first.port).toBe(config.portRangeStart);
-    const second = createInstanceRow({
+    const second = await createInstanceRow({
       userId,
       name: "Second",
       slug: "second-tourn",
@@ -46,12 +46,12 @@ describe("instances service", () => {
       dir: path.join(config.instancesDir, "second-tourn"),
     });
     expect(second.port).toBe(config.portRangeStart + 1);
-    expect(allocatePort()).toBeGreaterThan(second.port);
+    expect(await allocatePort()).toBeGreaterThan(second.port);
   });
 
-  test("duplicate slugs are rejected", () => {
-    const userId = insertUserDirect("dup@example.test");
-    createInstanceRow({
+  test("duplicate slugs are rejected", async () => {
+    const userId = await insertUserDirect("dup@example.test");
+    await createInstanceRow({
       userId,
       name: "One",
       slug: "dupe",
@@ -59,8 +59,7 @@ describe("instances service", () => {
       rounds: 5,
       dir: "/tmp/x",
     });
-    expect(() =>
-      createInstanceRow({
+    await expect(createInstanceRow({
         userId,
         name: "Two",
         slug: "dupe",
@@ -68,13 +67,13 @@ describe("instances service", () => {
         rounds: 5,
         dir: "/tmp/y",
       }),
-    ).toThrow();
+    ).rejects.toThrow();
   });
 
-  test("per-user instance cap is enforced", () => {
-    const userId = insertUserDirect("capped@example.test");
+  test("per-user instance cap is enforced", async () => {
+    const userId = await insertUserDirect("capped@example.test");
     for (let i = 0; i < config.maxInstances; i++) {
-      createInstanceRow({
+      await createInstanceRow({
         userId,
         name: `T${i}`,
         slug: `cap-${i}`,
@@ -83,8 +82,7 @@ describe("instances service", () => {
         dir: `/tmp/cap-${i}`,
       });
     }
-    expect(() =>
-      createInstanceRow({
+    await expect(createInstanceRow({
         userId,
         name: "One Too Many",
         slug: "cap-over",
@@ -92,12 +90,12 @@ describe("instances service", () => {
         rounds: 5,
         dir: "/tmp/over",
       }),
-    ).toThrow();
+    ).rejects.toThrow();
   });
 
-  test("DTO never exposes secrets and reflects state", () => {
-    const userId = insertUserDirect("dto@example.test");
-    const instance = createInstanceRow({
+  test("DTO never exposes secrets and reflects state", async () => {
+    const userId = await insertUserDirect("dto@example.test");
+    const instance = await createInstanceRow({
       userId,
       name: "DTO Tourney",
       slug: "dto-tourn",
@@ -107,10 +105,9 @@ describe("instances service", () => {
     });
     // Even with a legacy encrypted password in the row, the DTO never carries
     // it: Lintel signs owners in to Tabbycat instead of handing out secrets.
-    getDb()
-      .query("UPDATE instances SET admin_password_enc = 'ciphertext', admin_username = 'admin' WHERE id = ?")
+    await getDb().query("UPDATE instances SET admin_password_enc = 'ciphertext', admin_username = 'admin' WHERE id = ?")
       .run(instance.id);
-    const dto = toInstanceDto(getInstance(instance.id)!);
+    const dto = toInstanceDto((await getInstance(instance.id))!);
     expect(dto.slug).toBe("dto-tourn");
     expect(dto.urlPath).toBe("/t/dto-tourn/");
     expect(dto.rounds).toBe(7);
@@ -120,9 +117,9 @@ describe("instances service", () => {
     expect(JSON.stringify(dto)).not.toContain("password");
   });
 
-  test("deleting an instance releases its port for reuse", () => {
-    const userId = insertUserDirect("ports-reuse@example.test");
-    const first = createInstanceRow({
+  test("deleting an instance releases its port for reuse", async () => {
+    const userId = await insertUserDirect("ports-reuse@example.test");
+    const first = await createInstanceRow({
       userId,
       name: "Reusable",
       slug: "reusable-tourn",
@@ -131,9 +128,9 @@ describe("instances service", () => {
       dir: path.join(config.instancesDir, "reusable-tourn"),
     });
     const takenPort = first.port;
-    getDb().query("UPDATE instances SET deleted_at = ? WHERE id = ?").run(Date.now(), first.id);
-    releaseInstancePort(first.id);
-    const after = createInstanceRow({
+    await getDb().query("UPDATE instances SET deleted_at = ? WHERE id = ?").run(Date.now(), first.id);
+    await releaseInstancePort(first.id);
+    const after = await createInstanceRow({
       userId,
       name: "Replacement",
       slug: "replacement-tourn",
@@ -143,25 +140,25 @@ describe("instances service", () => {
     });
     expect(after.port).toBe(takenPort);
     // The historical row is kept, with a port outside the live range.
-    const historical = getDb().query("SELECT port FROM instances WHERE id = ?").get(first.id) as {
+    const historical = await getDb().query("SELECT port FROM instances WHERE id = ?").get(first.id) as {
       port: number;
     };
     expect(historical.port).toBeLessThan(0);
   });
 
-  test("the panel's own port is never handed to a tournament", () => {
-    const userId = insertUserDirect("panel-port@example.test");
+  test("the panel's own port is never handed to a tournament", async () => {
+    const userId = await insertUserDirect("panel-port@example.test");
     const originalPort = config.port;
     config.port = config.portRangeStart + 2; // simulate the shared range
     try {
       // Allocation skips the panel's port even though it is technically free.
       // (allocatePort is stateless, so with no rows it returns the same port.)
-      const picked = allocatePort();
+      const picked = await allocatePort();
       expect(picked).not.toBe(config.port);
 
       // A row assigned to the panel port before this rule existed is moved off
       // it instead of being left unable to bind forever.
-      const stale = createInstanceRow({
+      const stale = await createInstanceRow({
         userId,
         name: "Stale",
         slug: "stale-tourn",
@@ -169,11 +166,11 @@ describe("instances service", () => {
         rounds: 4,
         dir: "/tmp/stale-tourn",
       });
-      getDb().query("UPDATE instances SET port = ? WHERE id = ?").run(config.port, stale.id);
-      const result = reassignPortIfConflictingWithPanel(getInstance(stale.id)!);
+      await getDb().query("UPDATE instances SET port = ? WHERE id = ?").run(config.port, stale.id);
+      const result = await reassignPortIfConflictingWithPanel((await getInstance(stale.id))!);
       expect(result.moved).toBe(true);
       expect(result.instance.port).not.toBe(config.port);
-      const untouched = createInstanceRow({
+      const untouched = await createInstanceRow({
         userId,
         name: "Fine",
         slug: "fine-tourn",
@@ -181,16 +178,16 @@ describe("instances service", () => {
         rounds: 4,
         dir: "/tmp/fine-tourn",
       });
-      expect(reassignPortIfConflictingWithPanel(getInstance(untouched.id)!).moved).toBe(false);
+      expect((await reassignPortIfConflictingWithPanel((await getInstance(untouched.id))!)).moved).toBe(false);
     } finally {
       config.port = originalPort;
     }
   });
 
-  test("listing is scoped to the owner and excludes deleted rows", () => {
-    const alice = insertUserDirect("alice2@example.test");
-    const bob = insertUserDirect("bob2@example.test");
-    const mine = createInstanceRow({
+  test("listing is scoped to the owner and excludes deleted rows", async () => {
+    const alice = await insertUserDirect("alice2@example.test");
+    const bob = await insertUserDirect("bob2@example.test");
+    const mine = await createInstanceRow({
       userId: alice,
       name: "Mine",
       slug: "mine-tourn",
@@ -198,7 +195,7 @@ describe("instances service", () => {
       rounds: 5,
       dir: "/tmp/mine",
     });
-    createInstanceRow({
+    await createInstanceRow({
       userId: bob,
       name: "Theirs",
       slug: "theirs-tourn",
@@ -206,8 +203,8 @@ describe("instances service", () => {
       rounds: 5,
       dir: "/tmp/theirs",
     });
-    getDb().query("UPDATE instances SET deleted_at = ? WHERE id = ?").run(Date.now(), mine.id);
-    expect(listInstancesForUser(alice).length).toBe(0);
-    expect(listInstancesForUser(bob).length).toBe(1);
+    await getDb().query("UPDATE instances SET deleted_at = ? WHERE id = ?").run(Date.now(), mine.id);
+    expect((await listInstancesForUser(alice)).length).toBe(0);
+    expect((await listInstancesForUser(bob)).length).toBe(1);
   });
 });

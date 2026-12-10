@@ -32,8 +32,8 @@ export interface UploadRow {
   content_type: string | null;
 }
 
-export function getUpload(id: string): UploadRow | null {
-  return (getDb().query("SELECT * FROM uploads WHERE id = ?").get(id) as UploadRow | undefined) ?? null;
+export async function getUpload(id: string): Promise<UploadRow | null> {
+  return getDb().get<UploadRow>("SELECT * FROM uploads WHERE id = ?", id);
 }
 
 export interface CreateUploadInput {
@@ -57,16 +57,13 @@ export async function createUpload(input: CreateUploadInput): Promise<UploadRow>
   // For the local driver the object is a real file; record its absolute path so
   // older code paths, and an operator looking at the data directory, still see
   // the same layout as before.
-  const localPath =
-    store.driver === "local" ? path.join(config.dataDir, key) : "";
+  const localPath = store.driver === "local" ? path.join(config.dataDir, key) : "";
 
-  getDb()
-    .query(
+  try {
+    await getDb().run(
       `INSERT INTO uploads (id, user_id, instance_id, filename, path, kind, size_bytes, created_at, sha256,
         storage_key, storage_driver, content_type)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
       id,
       input.userId,
       input.instanceId,
@@ -80,7 +77,13 @@ export async function createUpload(input: CreateUploadInput): Promise<UploadRow>
       store.driver,
       input.contentType,
     );
-  return getUpload(id)!;
+  } catch (err) {
+    // The object was uploaded but its row could not be written. Remove it so
+    // the bucket does not collect files nothing can find.
+    await store.delete(key).catch(() => undefined);
+    throw err;
+  }
+  return (await getUpload(id))!;
 }
 
 function assertSameDriver(row: UploadRow): void {

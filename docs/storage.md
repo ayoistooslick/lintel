@@ -14,7 +14,7 @@ and how the object store is configured.
 | CSV uploads (Setup page) | Object store: `uploads/<instanceId>/<uploadId>-<kind>.csv` | **Yes** | Row in `uploads`: owner, tournament, kind, size, SHA-256, object key, driver. |
 | Chat attachments | Same store, same table | **Yes** | Stored in full; the model only sees a summary plus the upload id. |
 | Tournament backup archives | Object store: `backups/<instanceId>/<backupId>.tar.gz` | **Yes** | Built locally (pg_dump + tar), verified, then published. Row in `backups` holds size, SHA-256 and object key. |
-| Lintel metadata (accounts, sessions, tournaments, jobs, audit, AI usage) | SQLite file `LINTEL_DB` inside `LINTEL_DATA_DIR` | **Yes** | Requires the directory to be on the host's persistent disk. See the limitation below. |
+| Lintel metadata (accounts, sessions, tournaments, jobs, audit, AI usage) | Neon PostgreSQL (`LINTEL_APP_DATABASE_URL`) | **Yes** | PostgreSQL is the source of truth. The file metadata rows point at the object keys below. |
 | Tabbycat code + Python venvs | `LINTEL_DATA_DIR/instances/<slug>/code`, `.../venv` | Only until the next redeploy | Rebuildable from the git mirror and pinned release tag. Losing it means the tournament must be redeployed, not restored from backup. |
 | Tabbycat media (logos, images, generated files) | `LINTEL_DATA_DIR/instances/<slug>/data/media` | **Yes, for the tournament's appearance** | Included in every backup archive. Restored with it. |
 | Tabbycat logs | `LINTEL_DATA_DIR/instances/<slug>/data/logs` | No | Diagnostic only; rotated by size. |
@@ -135,14 +135,19 @@ abstraction is the same either way.
 
 ## The metadata database
 
-Lintel's own metadata is still a single SQLite database file. It is durable
-because it lives on the persistent disk (`LINTEL_DATA_DIR`), and every job,
-schedule, setup request, backup row and upload row is a database row rather than
-in-memory state — which is what makes restart recovery work.
+Lintel's own metadata lives in **Neon PostgreSQL** (`LINTEL_APP_DATABASE_URL`,
+with `LINTEL_APP_DATABASE_URL_DIRECT` for migrations). Every account, session,
+tournament, job, schedule, setup request, backup row and upload row is a
+database row rather than in-memory state, which is what makes restart recovery
+work. A Render restart therefore loses nothing: the service has no persistent
+disk and does not need one.
 
-Moving that metadata to PostgreSQL was **not** part of this change. It requires
-replacing the synchronous `bun:sqlite` access used across the server with an
-asynchronous client, which is a data-layer rewrite rather than a configuration
-change. On the intended stack this is handled by giving the Render service a
-disk (see `render.yaml` and `docs/deployment.md`); a Render service **without** a
-disk loses accounts, tournaments and job history on every deploy.
+Tournament databases stay separate: one PostgreSQL database per tournament,
+using the `LINTEL_PG_*` settings. The application database and a tournament
+database are never the same database.
+
+Schema changes are native PostgreSQL migrations (`src/server/db/migrations.ts`),
+applied under an advisory lock at startup. Existing SQLite installations can be
+moved with `bun scripts/import-sqlite.ts --apply`: it preserves ids, password
+hashes, timestamps, ownership and object keys, inserts with
+`ON CONFLICT DO NOTHING`, and can be run again safely. It never deletes rows.

@@ -9,7 +9,7 @@ import { getJob, enqueueJob } from "../../src/server/jobs/queue";
 import { getDb, json } from "../../src/server/db";
 
 async function setupInstance(userId: string) {
-  const instance = createInstanceRow({
+  const instance = await createInstanceRow({
     userId,
     name: "Setup Tourney",
     slug: "setup-tourn",
@@ -17,12 +17,12 @@ async function setupInstance(userId: string) {
     rounds: 4,
     dir: path.join(config.instancesDir, "setup-tourn"),
   });
-  updateInstance(instance.id, { status: "running", pid: 99999 });
-  return getInstance(instance.id)!;
+  await updateInstance(instance.id, { status: "running", pid: 99999 });
+  return (await getInstance(instance.id))!;
 }
 
 describe("setup engine", () => {
-  beforeEach(() => freshDb());
+  beforeEach(async () => await freshDb());
 
   test("import requests require uploads that belong to the instance", async () => {
     const app = makeApp();
@@ -61,14 +61,14 @@ describe("setup engine", () => {
       body: { kind: "configure", changes: [{ key: "tournament__nonexistent", value: "x" }] },
     });
     const { request } = (await created.json()) as { request: { id: string } };
-    const job = enqueueJob({ type: "setup.validate", ownerId: user.id, instanceId: instance.id, payload: { requestId: request.id } });
+    const job = await enqueueJob({ type: "setup.validate", ownerId: user.id, instanceId: instance.id, payload: { requestId: request.id } });
     await handlers["setup.validate"]!({
-      job: getJob(job.id)!,
+      job: (await getJob(job.id))!,
       payload: { requestId: request.id },
       emit: () => {},
       heartbeat: () => {},
     });
-    const row = getDb().query("SELECT * FROM setup_requests WHERE id = ?").get(request.id) as {
+    const row = await getDb().query("SELECT * FROM setup_requests WHERE id = ?").get(request.id) as {
       status: string;
       validation_report: string;
     };
@@ -86,8 +86,7 @@ describe("setup engine", () => {
     mkdirSync(uploadDir, { recursive: true });
     const uploadPath = path.join(uploadDir, "upl_test-institutions.csv");
     writeFileSync(uploadPath, "code\nNARN\n\n"); // missing required 'name' column
-    getDb()
-      .query(
+    await getDb().query(
         `INSERT INTO uploads (id, user_id, instance_id, filename, path, kind, size_bytes, created_at)
          VALUES ('upl_test', ?, ?, 'institutions.csv', ?, 'institutions', 12, ?)`,
       )
@@ -98,14 +97,14 @@ describe("setup engine", () => {
       body: { kind: "import", uploadIds: ["upl_test"] },
     });
     const { request } = (await created.json()) as { request: { id: string } };
-    const job = enqueueJob({ type: "setup.validate", ownerId: user.id, instanceId: instance.id, payload: { requestId: request.id } });
+    const job = await enqueueJob({ type: "setup.validate", ownerId: user.id, instanceId: instance.id, payload: { requestId: request.id } });
     await handlers["setup.validate"]!({
-      job: getJob(job.id)!,
+      job: (await getJob(job.id))!,
       payload: { requestId: request.id },
       emit: () => {},
       heartbeat: () => {},
     });
-    const row = getDb().query("SELECT status, validation_report FROM setup_requests WHERE id = ?").get(request.id) as {
+    const row = await getDb().query("SELECT status, validation_report FROM setup_requests WHERE id = ?").get(request.id) as {
       status: string;
       validation_report: string;
     };
@@ -122,8 +121,7 @@ describe("setup engine", () => {
     mkdirSync(uploadDir, { recursive: true });
     const uploadPath = path.join(uploadDir, "upl_ok-institutions.csv");
     writeFileSync(uploadPath, "code,name\nNARN,University of Narnia\n\n");
-    getDb()
-      .query(
+    await getDb().query(
         `INSERT INTO uploads (id, user_id, instance_id, filename, path, kind, size_bytes, created_at)
          VALUES ('upl_ok', ?, ?, 'institutions.csv', ?, 'institutions', 12, ?)`,
       )
@@ -134,18 +132,17 @@ describe("setup engine", () => {
     });
     const { request } = (await created.json()) as { request: { id: string } };
     // Mark validated (as the validate job would).
-    getDb()
-      .query("UPDATE setup_requests SET status = 'validated', validation_report = ? WHERE id = ?")
+    await getDb().query("UPDATE setup_requests SET status = 'validated', validation_report = ? WHERE id = ?")
       .run(json({ ok: true, checkedAt: Date.now(), files: [], issues: [] }), request.id);
     const applied = await api(app, "POST", `/api/setup/requests/${request.id}/apply`, { user });
     expect(applied.status).toBe(201);
-    const job = enqueueJob({ type: "setup.import", ownerId: user.id, instanceId: instance.id, payload: { requestId: request.id } });
+    const job = await enqueueJob({ type: "setup.import", ownerId: user.id, instanceId: instance.id, payload: { requestId: request.id } });
     // The instance has no code tree: the import must fail cleanly and record
     // the error on the request instead of reporting success.
     let failed = false;
     try {
       await handlers["setup.import"]!({
-        job: getJob(job.id)!,
+        job: (await getJob(job.id))!,
         payload: { requestId: request.id },
         emit: () => {},
         heartbeat: () => {},
@@ -154,7 +151,7 @@ describe("setup engine", () => {
       failed = true;
     }
     expect(failed).toBe(true);
-    const row = getDb().query("SELECT status, error FROM setup_requests WHERE id = ?").get(request.id) as {
+    const row = await getDb().query("SELECT status, error FROM setup_requests WHERE id = ?").get(request.id) as {
       status: string;
       error: string;
     };
@@ -213,8 +210,7 @@ describe("setup engine", () => {
     expect(noUploads.status).toBe(422);
 
     // Nothing was recorded for any of the rejected attempts.
-    const rows = getDb()
-      .query("SELECT COUNT(*) AS c FROM setup_requests WHERE instance_id = ?")
+    const rows = await getDb().query("SELECT COUNT(*) AS c FROM setup_requests WHERE instance_id = ?")
       .get(instance.id) as { c: number };
     expect(rows.c).toBe(0);
   });

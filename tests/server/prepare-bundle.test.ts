@@ -35,7 +35,7 @@ const previousBundle = process.env.LINTEL_TABBYCAT_BUNDLE_DIR;
 const previousVersions = process.env.LINTEL_TABBYCAT_VERSIONS;
 const roots: string[] = [];
 
-beforeEach(() => {
+beforeEach(async () => {
   const root = mkdtempSync(path.join(tmpdir(), "lintel-bundle-"));
   roots.push(root);
   fakeBundle(root);
@@ -55,7 +55,7 @@ afterEach(() => {
 });
 
 describe("prebuilt Tabbycat release", () => {
-  test("a complete bundle is recognised and its Python environment is shared", () => {
+  test("a complete bundle is recognised and its Python environment is shared", async () => {
     const root = process.env.LINTEL_TABBYCAT_BUNDLE_DIR!;
     expect(isVersionBundled(version)).toBe(true);
     // The bundled venv is used directly: copying it would break the absolute

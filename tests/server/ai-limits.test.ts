@@ -37,8 +37,8 @@ function chat(
   return chatAndWait(app, user, body);
 }
 
-beforeEach(() => {
-  freshDb();
+beforeEach(async () => {
+  await freshDb();
   providerCalls = 0;
   config.aiBaseUrl = "https://provider.test/v1";
   config.aiApiKey = "test-key";
@@ -83,7 +83,7 @@ describe("daily AI message limit", () => {
       attachments: [{ filename: "x.csv", text: "a,b\n1,2\n" }],
     });
     expect(badAttachment.status).toBe(400); // no tournament chosen
-    expect(getAiUsage(user.id).used).toBe(0);
+    expect((await getAiUsage(user.id)).used).toBe(0);
     expect(providerCalls).toBe(0);
   });
 
@@ -96,38 +96,36 @@ describe("daily AI message limit", () => {
     expect((await chat(app, second)).status).toBe(200);
   });
 
-  test("concurrent requests cannot exceed the daily budget", () => {
+  test("concurrent requests cannot exceed the daily budget", async () => {
     const app = makeApp();
     void app;
     const user = { id: "usr_concurrent" };
-    getDb()
-      .query(
+    await getDb().query(
         "INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at, timezone) VALUES (?, 'c@example.test', 'C', 'x', 'user', 0, 1, 1, 'UTC')",
       )
       .run(user.id);
-    const attempts = Array.from({ length: 12 }, () => reserveAiMessage(user.id).allowed);
+    const attempts = await Promise.all(Array.from({ length: 12 }, async () => (await reserveAiMessage(user.id)).allowed));
     expect(attempts.filter(Boolean).length).toBe(5);
-    expect(getAiUsage(user.id).used).toBe(5);
+    expect((await getAiUsage(user.id)).used).toBe(5);
   });
 
-  test("usage is durable in the database across reads and restarts", () => {
+  test("usage is durable in the database across reads and restarts", async () => {
     const app = makeApp();
     void app;
     const user = { id: "usr_durable" };
-    getDb()
-      .query(
+    await getDb().query(
         "INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at, timezone) VALUES (?, 'd@example.test', 'D', 'x', 'user', 0, 1, 1, 'UTC')",
       )
       .run(user.id);
-    reserveAiMessage(user.id);
-    reserveAiMessage(user.id);
+    (await reserveAiMessage(user.id));
+    (await reserveAiMessage(user.id));
     // A fresh read (as after a restart) sees the stored counter.
-    expect(getAiUsage(user.id).used).toBe(2);
-    const row = getDb().query("SELECT used FROM ai_usage WHERE user_id = ?").get(user.id) as { used: number };
+    expect((await getAiUsage(user.id)).used).toBe(2);
+    const row = await getDb().query("SELECT used FROM ai_usage WHERE user_id = ?").get(user.id) as { used: number };
     expect(row.used).toBe(2);
   });
 
-  test("the reset happens at local midnight, not UTC midnight", () => {
+  test("the reset happens at local midnight, not UTC midnight", async () => {
     // Noon UTC: 21:00 in Tokyo, 04:00 in Los Angeles, both still 7 December.
     const at = Date.UTC(2026, 11, 7, 12, 0, 0);
     const tokyo = "Asia/Tokyo";
@@ -144,18 +142,17 @@ describe("daily AI message limit", () => {
     expect(new Date(laReset).toISOString()).toBe("2026-12-08T08:00:00.000Z");
   });
 
-  test("an account timezone change moves the reset and starts a fresh day key", () => {
+  test("an account timezone change moves the reset and starts a fresh day key", async () => {
     const app = makeApp();
     void app;
     const user = { id: "usr_tz" };
-    getDb()
-      .query(
+    await getDb().query(
         "INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at, timezone) VALUES (?, 'tz@example.test', 'T', 'x', 'user', 0, 1, 1, 'UTC')",
       )
       .run(user.id);
-    reserveAiMessage(user.id);
-    setUserTimezone(user.id, "Pacific/Kiritimati");
-    const usage = getAiUsage(user.id);
+    (await reserveAiMessage(user.id));
+    await setUserTimezone(user.id, "Pacific/Kiritimati");
+    const usage = (await getAiUsage(user.id));
     expect(usage.timezone).toBe("Pacific/Kiritimati");
     expect(usage.resetLabel.length).toBeGreaterThan(0);
   });

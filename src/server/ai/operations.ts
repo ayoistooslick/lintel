@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { getDb, json, now, parseJson } from "../db";
+import { getDb, json, now, parseJson, transaction } from "../db";
 import { newId } from "../lib/ids";
 import { AppError } from "../lib/errors";
 import { createLogger } from "../lib/logger";
@@ -60,73 +60,89 @@ export interface BeginOperationInput {
   attachments: AttachmentNote[];
 }
 
-function row(id: string): AiOperationRow | null {
-  return (getDb().query("SELECT * FROM ai_operations WHERE id = ?").get(id) as AiOperationRow | undefined) ?? null;
+async function row(id: string): Promise<AiOperationRow | null> {
+  return getDb().get<AiOperationRow>("SELECT * FROM ai_operations WHERE id = ?", id);
 }
 
-export function findOperationByKey(userId: string, requestKey: string): AiOperationRow | null {
-  return (
-    (getDb()
-      .query("SELECT * FROM ai_operations WHERE user_id = ? AND request_key = ?")
-      .get(userId, requestKey) as AiOperationRow | undefined) ?? null
+export async function findOperationByKey(userId: string, requestKey: string): Promise<AiOperationRow | null> {
+  return getDb().get<AiOperationRow>(
+    "SELECT * FROM ai_operations WHERE user_id = ? AND request_key = ?",
+    userId,
+    requestKey,
   );
 }
 
-export function getOperation(userId: string, id: string): AiOperationRow | null {
-  return (
-    (getDb()
-      .query("SELECT * FROM ai_operations WHERE id = ? AND user_id = ?")
-      .get(id, userId) as AiOperationRow | undefined) ?? null
-  );
+export async function getOperation(userId: string, id: string): Promise<AiOperationRow | null> {
+  return getDb().get<AiOperationRow>("SELECT * FROM ai_operations WHERE id = ? AND user_id = ?", id, userId);
 }
 
-export function listOperations(userId: string, conversationId: string, limit = 20): AiOperationRow[] {
-  return getDb()
-    .query(
-      "SELECT * FROM ai_operations WHERE user_id = ? AND conversation_id = ? ORDER BY created_at DESC LIMIT ?",
-    )
-    .all(userId, conversationId, limit) as AiOperationRow[];
+export async function listOperations(
+  userId: string,
+  conversationId: string,
+  limit = 20,
+): Promise<AiOperationRow[]> {
+  return getDb().all<AiOperationRow>(
+    "SELECT * FROM ai_operations WHERE user_id = ? AND conversation_id = ? ORDER BY created_at DESC LIMIT ?",
+    userId,
+    conversationId,
+    limit,
+  );
 }
 
 /**
  * Insert the operation. Returns `created: false` when the same person already
  * sent this exact message, so the caller can return the stored operation.
  */
-export function beginOperation(input: BeginOperationInput): { operation: AiOperationRow; created: boolean } {
+export async function beginOperation(
+  input: BeginOperationInput,
+): Promise<{ operation: AiOperationRow; created: boolean }> {
   const id = newId("aio");
   const ts = now();
   const request = json({
     messages: input.messages,
     attachments: input.attachments,
   } satisfies OperationRequest);
-  const inserted = getDb()
-    .query(
-      `INSERT INTO ai_operations
-        (id, user_id, request_key, conversation_id, instance_id, status, request, result, error, error_kind,
-         progress, steps, created_at, started_at, finished_at, heartbeat_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'queued', ?, NULL, NULL, NULL, '[]', '[]', ?, NULL, NULL, NULL, ?)
-       ON CONFLICT(user_id, request_key) DO NOTHING`,
-    )
-    .run(id, input.userId, input.requestKey, input.conversationId, input.instanceId, request, ts, ts);
-  if (inserted.changes === 0) {
-    const existing = findOperationByKey(input.userId, input.requestKey);
+  const inserted = await getDb().get<AiOperationRow>(
+    `INSERT INTO ai_operations
+      (id, user_id, request_key, conversation_id, instance_id, status, request, result, error, error_kind,
+       progress, steps, created_at, started_at, finished_at, heartbeat_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'queued', ?, NULL, NULL, NULL, '[]', '[]', ?, NULL, NULL, NULL, ?)
+     ON CONFLICT(user_id, request_key) DO NOTHING
+     RETURNING *`,
+    id,
+    input.userId,
+    input.requestKey,
+    input.conversationId,
+    input.instanceId,
+    request,
+    ts,
+    ts,
+  );
+  if (!inserted) {
+    const existing = await findOperationByKey(input.userId, input.requestKey);
     if (!existing) throw new AppError("internal", "The assistant operation could not be recorded.");
     return { operation: existing, created: false };
   }
-  return { operation: row(id)!, created: true };
+  return { operation: inserted, created: true };
 }
 
-export function addProgress(operationId: string, label: string): void {
-  const current = row(operationId);
-  if (!current) return;
-  const list = parseJson<{ label: string; at: number }[]>(current.progress, []);
-  list.push({ label, at: now() });
-  getDb()
-    .query("UPDATE ai_operations SET progress = ?, updated_at = ?, heartbeat_at = ? WHERE id = ?")
-    .run(json(list.slice(-50)), now(), now(), operationId);
+export function addProgress(operationId: string, label: string): Promise<void> {
+  return (async () => {
+    const current = await row(operationId);
+    if (!current) return;
+    const list = parseJson<{ label: string; at: number }[]>(current.progress, []);
+    list.push({ label, at: now() });
+    await getDb().run(
+      "UPDATE ai_operations SET progress = ?, updated_at = ?, heartbeat_at = ? WHERE id = ?",
+      json(list.slice(-50)),
+      now(),
+      now(),
+      operationId,
+    );
+  })().catch(() => undefined);
 }
 
-function finish(
+async function finish(
   operationId: string,
   patch: {
     status: "succeeded" | "failed";
@@ -135,22 +151,19 @@ function finish(
     errorKind?: AiErrorKind | null;
     steps?: AiOperationStep[];
   },
-): void {
-  getDb()
-    .query(
-      `UPDATE ai_operations SET status = ?, result = ?, error = ?, error_kind = ?, steps = ?, finished_at = ?, updated_at = ?
-       WHERE id = ?`,
-    )
-    .run(
-      patch.status,
-      patch.result === undefined ? null : json(patch.result),
-      patch.error ?? null,
-      patch.errorKind ?? null,
-      json(patch.steps ?? []),
-      now(),
-      now(),
-      operationId,
-    );
+): Promise<void> {
+  await getDb().run(
+    `UPDATE ai_operations SET status = ?, result = ?, error = ?, error_kind = ?, steps = ?, finished_at = ?, updated_at = ?
+     WHERE id = ?`,
+    patch.status,
+    patch.result === undefined ? null : json(patch.result),
+    patch.error ?? null,
+    patch.errorKind ?? null,
+    json(patch.steps ?? []),
+    now(),
+    now(),
+    operationId,
+  );
 }
 
 /** Classify a failure so the page can say what actually went wrong. */
@@ -183,8 +196,8 @@ export function classifyError(err: unknown): { kind: AiErrorKind; message: strin
  * The call is keyed by the operation and the exact arguments. If the model
  * repeats a call — because a turn was retried after a dropped connection, for
  * example — the stored output is returned and the action is not performed a
- * second time. That is what makes "create a tournament for Ottawa WSDC" safe
- * to send again.
+ * second time. An advisory lock covers the whole check-run-record sequence, so
+ * two processes cannot run the same call at once either.
  */
 export async function executeToolOnce(
   operationId: string,
@@ -193,30 +206,50 @@ export async function executeToolOnce(
   run: () => Promise<string>,
 ): Promise<string> {
   const callKey = createHash("sha256").update(`${tool}\n${rawArgs}`).digest("hex");
-  const prior = getDb()
-    .query("SELECT ok, output FROM ai_operation_calls WHERE operation_id = ? AND call_key = ?")
-    .get(operationId, callKey) as { ok: number; output: string } | undefined;
-  if (prior) {
-    if (prior.ok === 0) throw new Error(prior.output);
-    return prior.output;
-  }
-  try {
-    const output = await run();
-    getDb()
-      .query(
+  const lockKey = Number.parseInt(callKey.slice(0, 12), 16) | 0;
+  // A failed tool call must stay recorded so a retried turn replays the same
+  // failure instead of running the action again. Throwing inside the
+  // transaction would roll the record back, so the error is held and thrown
+  // after the transaction commits.
+  let toolFailure: Error | null = null;
+  const output = await transaction(async (tx) => {
+    await tx.run("SELECT pg_advisory_xact_lock(?, ?)", 0x1a17e1, lockKey);
+    const prior = await tx.get<{ ok: number; output: string }>(
+      "SELECT ok, output FROM ai_operation_calls WHERE operation_id = ? AND call_key = ?",
+      operationId,
+      callKey,
+    );
+    if (prior) {
+      if (Number(prior.ok) === 0) throw new Error(prior.output);
+      return prior.output;
+    }
+    try {
+      const output = await run();
+      await tx.run(
         "INSERT INTO ai_operation_calls (operation_id, call_key, tool, ok, output, created_at) VALUES (?, ?, ?, 1, ?, ?)",
-      )
-      .run(operationId, callKey, tool, output.slice(0, 60_000), now());
-    return output;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    getDb()
-      .query(
+        operationId,
+        callKey,
+        tool,
+        output.slice(0, 60_000),
+        now(),
+      );
+      return output;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await tx.run(
         "INSERT INTO ai_operation_calls (operation_id, call_key, tool, ok, output, created_at) VALUES (?, ?, ?, 0, ?, ?)",
-      )
-      .run(operationId, callKey, tool, message.slice(0, 4000), now());
-    throw err;
-  }
+        operationId,
+        callKey,
+        tool,
+        message.slice(0, 4000),
+        now(),
+      );
+      toolFailure = err instanceof Error ? err : new Error(message);
+      return "";
+    }
+  });
+  if (toolFailure) throw toolFailure;
+  return output;
 }
 
 /**
@@ -233,7 +266,11 @@ export function launchOperation(
       operationId: operation.id,
       message: err instanceof Error ? err.message : String(err),
     });
-    finish(operation.id, { status: "failed", error: "The assistant operation stopped unexpectedly.", errorKind: "backend_unavailable" });
+    void finish(operation.id, {
+      status: "failed",
+      error: "The assistant operation stopped unexpectedly.",
+      errorKind: "backend_unavailable",
+    });
   });
 }
 
@@ -242,11 +279,17 @@ async function runOperation(
   user: { id: string; email: string },
   execute: (tool: string, rawArgs: string) => Promise<string>,
 ): Promise<void> {
-  getDb()
-    .query("UPDATE ai_operations SET status = 'running', started_at = ?, heartbeat_at = ?, updated_at = ? WHERE id = ? AND status = 'queued'")
-    .run(now(), now(), now(), operation.id);
+  await getDb().run(
+    "UPDATE ai_operations SET status = 'running', started_at = ?, heartbeat_at = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
+    now(),
+    now(),
+    now(),
+    operation.id,
+  );
   const heartbeat = setInterval(() => {
-    getDb().query("UPDATE ai_operations SET heartbeat_at = ?, updated_at = ? WHERE id = ?").run(now(), now(), operation.id);
+    void getDb()
+      .run("UPDATE ai_operations SET heartbeat_at = ?, updated_at = ? WHERE id = ?", now(), now(), operation.id)
+      .catch(() => undefined);
   }, 10_000);
   heartbeat.unref?.();
 
@@ -292,11 +335,13 @@ async function runOperation(
       },
       onStep: (step) => {
         steps.push(step);
-        getDb().query("UPDATE ai_operations SET steps = ?, updated_at = ? WHERE id = ?").run(json(steps), now(), operation.id);
+        void getDb()
+          .run("UPDATE ai_operations SET steps = ?, updated_at = ? WHERE id = ?", json(steps), now(), operation.id)
+          .catch(() => undefined);
       },
     });
-    if (result.requestId) recordAiReply(user.id, result.requestId, result.model);
-    finish(operation.id, {
+    if (result.requestId) await recordAiReply(user.id, result.requestId, result.model);
+    await finish(operation.id, {
       status: "succeeded",
       result: {
         reply: result.reply,
@@ -317,7 +362,7 @@ async function runOperation(
     log.info("operation succeeded", { operationId: operation.id, tools: steps.length });
   } catch (err) {
     const classified = classifyError(err);
-    finish(operation.id, {
+    await finish(operation.id, {
       status: "failed",
       error: classified.message,
       errorKind: classified.kind,
@@ -325,9 +370,13 @@ async function runOperation(
     });
     // A provider outage produced no answer and no change, so give the message
     // back instead of spending the person's budget on nothing.
-    if (classified.kind === "provider" && steps.length === 0) refundAiMessage(user.id);
+    if (classified.kind === "provider" && steps.length === 0) await refundAiMessage(user.id);
     addProgress(operation.id, "Stopped");
-    log.warn("operation failed", { operationId: operation.id, kind: classified.kind, message: classified.message.slice(0, 300) });
+    log.warn("operation failed", {
+      operationId: operation.id,
+      kind: classified.kind,
+      message: classified.message.slice(0, 300),
+    });
   } finally {
     clearInterval(heartbeat);
   }
@@ -339,14 +388,17 @@ async function runOperation(
  * steps that already ran. A tournament creation started by a tool continues in
  * the job queue on its own, so the user is told to check the tournament page.
  */
-export function recoverInterruptedOperations(): { recovered: number } {
-  const stuck = getDb()
-    .query("SELECT * FROM ai_operations WHERE status IN ('queued','running')")
-    .all() as AiOperationRow[];
+export async function recoverInterruptedOperations(): Promise<{ recovered: number }> {
+  const stuck = await getDb().all<AiOperationRow>(
+    "SELECT * FROM ai_operations WHERE status IN ('queued','running')",
+  );
   for (const operation of stuck) {
     const steps = parseJson<AiOperationStep[]>(operation.steps, []);
-    const done = steps.filter((s) => s.ok).map((s) => s.summary).join(", ");
-    finish(operation.id, {
+    const done = steps
+      .filter((s) => s.ok)
+      .map((s) => s.summary)
+      .join(", ");
+    await finish(operation.id, {
       status: "failed",
       error: done
         ? `Lintel restarted while this was running. These steps had already finished: ${done}. Check the tournament page to see the current state; sending the same message again will not repeat them.`

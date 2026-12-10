@@ -7,7 +7,7 @@ import { enqueueJob } from "../../src/server/jobs/queue";
 import { getDb } from "../../src/server/db";
 
 async function createDeployedInstance(userId: string, slug: string) {
-  const instance = createInstanceRow({
+  const instance = await createInstanceRow({
     userId,
     name: "Test Tournament",
     slug,
@@ -15,12 +15,12 @@ async function createDeployedInstance(userId: string, slug: string) {
     rounds: 4,
     dir: path.join(config.instancesDir, slug),
   });
-  updateInstance(instance.id, { status: "running", pid: 12345, health_status: "healthy" });
-  return getInstance(instance.id)!;
+  await updateInstance(instance.id, { status: "running", pid: 12345, health_status: "healthy" });
+  return (await getInstance(instance.id))!;
 }
 
 describe("authorization", () => {
-  beforeEach(() => freshDb());
+  beforeEach(async () => await freshDb());
 
   test("users cannot see or act on another user's instance", async () => {
     const app = makeApp();
@@ -86,7 +86,7 @@ describe("authorization", () => {
       body: { role: "admin" },
     });
     expect(promote.status).toBe(200);
-    const row = getDb().query("SELECT role FROM users WHERE id = ?").get(user.id) as { role: string };
+    const row = await getDb().query("SELECT role FROM users WHERE id = ?").get(user.id) as { role: string };
     expect(row.role).toBe("admin");
   });
 
@@ -106,7 +106,7 @@ describe("authorization", () => {
     const user = await createUser(app, { email: "sneaky@example.test", role: "user" });
     const res = await api(app, "PATCH", "/api/account", { user, body: { name: "New Name", role: "admin" } });
     expect(res.status).toBe(200);
-    const row = getDb().query("SELECT role, name FROM users WHERE id = ?").get(user.id) as { role: string; name: string };
+    const row = await getDb().query("SELECT role, name FROM users WHERE id = ?").get(user.id) as { role: string; name: string };
     expect(row.role).toBe("user");
     expect(row.name).toBe("New Name");
   });
@@ -116,7 +116,7 @@ describe("authorization", () => {
     const alice = await createUser(app, { email: "j1@example.test" });
     const bob = await createUser(app, { email: "j2@example.test" });
     const instance = await createDeployedInstance(alice.id, "jobs-tourn");
-    const job = enqueueJob({ type: "instance.restart", ownerId: alice.id, instanceId: instance.id });
+    const job = await enqueueJob({ type: "instance.restart", ownerId: alice.id, instanceId: instance.id });
     const asOwner = await api(app, "GET", `/api/jobs/${job.id}`, { user: alice });
     expect(asOwner.status).toBe(200);
     const asOther = await api(app, "GET", `/api/jobs/${job.id}`, { user: bob });

@@ -106,10 +106,10 @@ failure as "Failed to fetch".
 
 ## 5. Limits that remain on Render Free
 
-- No persistent disk: SQLite metadata, the prepared-release cache and
-  tournament files live in `/tmp` and are lost on restart. Durable operations
-  survive a *connection* loss, not a *server replacement*. Metadata on
-  PostgreSQL would be needed for the latter.
+- No persistent disk: the prepared-release cache and tournament files live in
+  `/tmp` and are lost on restart. Metadata and durable operations are in
+  PostgreSQL, and a waking service rebuilds tournament files from the image
+  bundle and object storage.
 - 512 MB of memory: one gunicorn worker and one tournament at a time are
   realistic. The Tabbycat build is no longer part of the service's memory use.
 - Services sleep when idle; the first request after a sleep is slow.

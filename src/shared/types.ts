@@ -7,6 +7,7 @@ import type { NormalizedChange, TournamentConfig } from "./preferences";
 export type InstanceStatus =
   | "pending"
   | "deploying"
+  | "recovering"
   | "running"
   | "stopped"
   | "failed"

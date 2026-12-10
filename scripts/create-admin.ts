@@ -1,5 +1,5 @@
 import { runMigrations } from "../src/server/db/migrate";
-import { getDb, now } from "../src/server/db";
+import { closeDb, getDb, now } from "../src/server/db";
 import { hashPassword } from "../src/server/lib/crypto";
 import { newId } from "../src/server/lib/ids";
 
@@ -25,24 +25,36 @@ if (!password || password.length < 8) {
   process.exit(1);
 }
 
-runMigrations();
-const db = getDb();
-const existing = db.query("SELECT id, role FROM users WHERE email = ?").get(email) as
-  | { id: string; role: string }
-  | undefined;
-
-if (existing) {
-  db.query("UPDATE users SET role = 'admin', password_hash = ?, disabled = 0, updated_at = ? WHERE id = ?").run(
-    hashPassword(password),
-    now(),
-    existing.id,
+try {
+  await runMigrations();
+  const db = getDb();
+  const existing = await db.get<{ id: string; role: string }>(
+    "SELECT id, role FROM users WHERE email = ?",
+    email,
   );
-  console.log(`Updated ${email} to administrator with a new password.`);
-} else {
-  const id = newId("usr");
-  db.query(
-    `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'admin', 0, ?, ?)`,
-  ).run(id, email, name, hashPassword(password), now(), now());
-  console.log(`Created administrator ${email}.`);
+
+  if (existing) {
+    await db.run(
+      "UPDATE users SET role = 'admin', password_hash = ?, disabled = 0, updated_at = ? WHERE id = ?",
+      hashPassword(password),
+      now(),
+      existing.id,
+    );
+    console.log(`Updated ${email} to administrator with a new password.`);
+  } else {
+    const id = newId("usr");
+    await db.run(
+      `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'admin', 0, ?, ?)`,
+      id,
+      email,
+      name,
+      hashPassword(password),
+      now(),
+      now(),
+    );
+    console.log(`Created administrator ${email}.`);
+  }
+} finally {
+  await closeDb();
 }

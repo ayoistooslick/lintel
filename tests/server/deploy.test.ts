@@ -10,11 +10,11 @@ import { insertUserDirect } from "./helpers";
 import { createSession } from "../../src/server/auth/sessions";
 
 describe("deployment failure handling", () => {
-  beforeEach(() => freshDb());
+  beforeEach(async () => await freshDb());
 
   test("an invalid version fails the deployment with a meaningful error and marks the instance failed", async () => {
-    const userId = insertUserDirect("deployer@example.test");
-    const instance = createInstanceRow({
+    const userId = await insertUserDirect("deployer@example.test");
+    const instance = await createInstanceRow({
       userId,
       name: "Doomed",
       slug: "doomed-tourn",
@@ -31,7 +31,7 @@ describe("deployment failure handling", () => {
       expect(err instanceof Error).toBe(true);
     }
     expect(threw).toBe(true);
-    const after = getInstance(instance.id)!;
+    const after = (await getInstance(instance.id))!;
     expect(after.status).toBe("failed");
     expect(after.last_error).toBeTruthy();
     expect(events.some((e) => e.toLowerCase().includes("fail"))).toBe(true);
@@ -40,7 +40,7 @@ describe("deployment failure handling", () => {
 });
 
 describe("tournament proxy gating", () => {
-  beforeEach(() => freshDb());
+  beforeEach(async () => await freshDb());
 
   test("unknown tournament paths 404", async () => {
     const res = await handleTournamentRequest(
@@ -51,8 +51,8 @@ describe("tournament proxy gating", () => {
   });
 
   test("private instances require a Lintel session", async () => {
-    const userId = insertUserDirect("private@example.test");
-    createInstanceRow({
+    const userId = await insertUserDirect("private@example.test");
+    await createInstanceRow({
       userId,
       name: "Private",
       slug: "private-tourn",
@@ -62,7 +62,7 @@ describe("tournament proxy gating", () => {
     });
     // Pin a port where nothing is listening so the proxy attempt fails with a
     // connection error (502) instead of hitting whatever else is on the host.
-    updateInstance(getInstanceBySlug("private-tourn")!.id, { status: "running", pid: 4242, port: 65533 });
+    await updateInstance((await getInstanceBySlug("private-tourn"))!.id, { status: "running", pid: 4242, port: 65533 });
     const anon = await handleTournamentRequest(
       new Request("http://localhost/t/private-tourn/"),
       new URL("http://localhost/t/private-tourn/"),
@@ -70,7 +70,7 @@ describe("tournament proxy gating", () => {
     expect(anon?.status).toBe(401);
 
     // A non-owner session still cannot reach it.
-    const strangerSession = createSession(insertUserDirect("stranger@example.test"), "test");
+    const strangerSession = await createSession(await insertUserDirect("stranger@example.test"), "test");
     const stranger = await handleTournamentRequest(
       new Request("http://localhost/t/private-tourn/", { headers: { cookie: `lintel_session=${strangerSession.token}` } }),
       new URL("http://localhost/t/private-tourn/"),
@@ -79,7 +79,7 @@ describe("tournament proxy gating", () => {
 
     // The owner's session is allowed through to the proxy, which fails to
     // connect because no process is listening — proving the gate opened.
-    const ownerSession = createSession(userId, "test");
+    const ownerSession = await createSession(userId, "test");
     const owner = await handleTournamentRequest(
       new Request("http://localhost/t/private-tourn/", { headers: { cookie: `lintel_session=${ownerSession.token}` } }),
       new URL("http://localhost/t/private-tourn/"),
@@ -88,8 +88,8 @@ describe("tournament proxy gating", () => {
   });
 
   test("stopped instances return a clear 503 page", async () => {
-    const userId = insertUserDirect("stopped@example.test");
-    createInstanceRow({
+    const userId = await insertUserDirect("stopped@example.test");
+    await createInstanceRow({
       userId,
       name: "Stopped",
       slug: "stopped-tourn",
@@ -97,7 +97,7 @@ describe("tournament proxy gating", () => {
       rounds: 5,
       dir: path.join(config.instancesDir, "stopped-tourn"),
     });
-    updateInstance(getInstanceBySlug("stopped-tourn")!.id, { status: "stopped", is_public: 1 });
+    await updateInstance((await getInstanceBySlug("stopped-tourn"))!.id, { status: "stopped", is_public: 1 });
     const res = await handleTournamentRequest(
       new Request("http://localhost/t/stopped-tourn/"),
       new URL("http://localhost/t/stopped-tourn/"),

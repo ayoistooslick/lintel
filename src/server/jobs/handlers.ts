@@ -1,5 +1,5 @@
 import path from "node:path";
-import { existsSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { config } from "../config";
 import { getDb, json, now, parseJson } from "../db";
 import { getInstance, releaseInstancePort, updateInstance, type InstanceRow } from "../instances/service";
@@ -30,7 +30,7 @@ import {
   updateInstanceVersion,
 } from "../providers/localProcess";
 import { createBackup, restoreBackup, deleteBackupFile, pruneBackups } from "../maintenance/backups";
-import { deleteUploadObject } from "../storage/uploads";
+import { deleteUploadObject, getUpload, readUploadText } from "../storage/uploads";
 import { runInstanceDiagnostics } from "../diagnostics/health";
 import { finishMaintenanceTask, startMaintenanceTask } from "../maintenance/tasks";
 import { IMPORT_ITEM_KINDS, validateUploads, type ImportItemKind } from "../setup/csv";
@@ -55,24 +55,47 @@ function describeConfigFailure(err: unknown): string {
 }
 
 
-function ensureSchedules(instanceId: string): void {
+async function ensureSchedules(instanceId: string): Promise<void> {
   const db = getDb();
-  const existing = db
-    .query("SELECT id FROM schedules WHERE instance_id = ? AND kind = 'health_check'")
-    .get(instanceId);
+  const existing = await db.get(
+    "SELECT id FROM schedules WHERE instance_id = ? AND kind = 'health_check'",
+    instanceId,
+  );
   if (!existing) {
-    db.query(
+    await db.run(
       `INSERT INTO schedules (id, instance_id, kind, enabled, interval_minutes, next_run_at, last_run_at, created_at)
        VALUES (?, ?, 'health_check', 1, 5, ?, NULL, ?)`,
-    ).run(newId("sch"), instanceId, now() + 5 * 60_000, now());
+      newId("sch"),
+      instanceId,
+      now() + 5 * 60_000,
+      now(),
+    );
   }
-  const existingBackup = db.query("SELECT id FROM schedules WHERE instance_id = ? AND kind = 'backup'").get(instanceId);
+  const existingBackup = await db.get(
+    "SELECT id FROM schedules WHERE instance_id = ? AND kind = 'backup'",
+    instanceId,
+  );
   if (!existingBackup) {
-    db.query(
+    await db.run(
       `INSERT INTO schedules (id, instance_id, kind, enabled, interval_minutes, next_run_at, last_run_at, created_at)
        VALUES (?, ?, 'backup', 1, 1440, ?, NULL, ?)`,
-    ).run(newId("sch"), instanceId, now() + 24 * 60 * 60_000, now());
+      newId("sch"),
+      instanceId,
+      now() + 24 * 60 * 60_000,
+      now(),
+    );
   }
+}
+
+/**
+ * Read a stored CSV through the object store. The local path is not used: on a
+ * disposable runtime the file only exists in the bucket.
+ */
+async function readUploadedCsv(uploadId: string): Promise<{ filename: string; text: string }> {
+  const row = await getUpload(uploadId);
+  if (!row) throw new Error(`Uploaded file ${uploadId} not found`);
+  const named = (IMPORT_ITEM_KINDS as string[]).includes(row.kind) ? `${row.kind}.csv` : row.filename;
+  return { filename: named, text: await readUploadText(row) };
 }
 
 // ---------------------------------------------------------------------------
@@ -101,32 +124,34 @@ const deploy: JobHandler = async ({ job, payload, emit, heartbeat }) => {
     heartbeat();
     emit(m, o);
   });
-  ensureSchedules(instanceId);
+  await ensureSchedules(instanceId);
   return result;
 };
 
 const remove: JobHandler = async ({ job, emit }) => {
   const instanceId = job.instance_id!;
-  const instance = getInstance(instanceId);
+  const instance = await getInstance(instanceId);
   if (!instance) return { ok: true, note: "already deleted" };
-  updateInstance(instanceId, { status: "deleting" });
+  await updateInstance(instanceId, { status: "deleting" });
   await destroyInstance(instanceId, emit);
   // Remove backups and scheduled work tied to the instance.
-  const backups = getDb()
-    .query("SELECT id FROM backups WHERE instance_id = ? AND deleted_at IS NULL")
-    .all(instanceId) as { id: string }[];
+  const backups = await getDb().all<{ id: string }>(
+    "SELECT id FROM backups WHERE instance_id = ? AND deleted_at IS NULL",
+    instanceId,
+  );
   for (const b of backups) await deleteBackupFile(b.id);
-  getDb().query("DELETE FROM schedules WHERE instance_id = ?").run(instanceId);
+  await getDb().run("DELETE FROM schedules WHERE instance_id = ?", instanceId);
   // Remove stored files too, so deleting a tournament does not leave its CSVs
   // behind in the object store.
-  const uploads = getDb()
-    .query("SELECT * FROM uploads WHERE instance_id = ?")
-    .all(instanceId) as Parameters<typeof deleteUploadObject>[0][];
+  const uploads = await getDb().all<Parameters<typeof deleteUploadObject>[0]>(
+    "SELECT * FROM uploads WHERE instance_id = ?",
+    instanceId,
+  );
   for (const upload of uploads) await deleteUploadObject(upload);
-  getDb().query("DELETE FROM uploads WHERE instance_id = ?").run(instanceId);
-  updateInstance(instanceId, { status: "deleted", deleted_at: now(), pid: null });
+  await getDb().run("DELETE FROM uploads WHERE instance_id = ?", instanceId);
+  await updateInstance(instanceId, { status: "deleted", deleted_at: now(), pid: null });
   // Give the port back to the pool so a future tournament can use it.
-  releaseInstancePort(instanceId);
+  await releaseInstancePort(instanceId);
   return { deleted: true, backupsRemoved: backups.length };
 };
 
@@ -141,7 +166,7 @@ const stop: JobHandler = async ({ job, emit }) => {
 };
 
 const restart: JobHandler = async ({ job, emit, heartbeat }) => {
-  const instance = getInstance(job.instance_id!)!;
+  const instance = (await getInstance(job.instance_id!))!;
   emit(`Restarting ${instance.slug}`, { step: "restart" });
   await stopRunningInstance(instance.id, emit);
   heartbeat();
@@ -151,7 +176,7 @@ const restart: JobHandler = async ({ job, emit, heartbeat }) => {
 
 const healthCheck: JobHandler = async ({ job }) => {
   const instanceId = job.instance_id!;
-  const instance = getInstance(instanceId);
+  const instance = await getInstance(instanceId);
   if (!instance || !["running", "error", "stopped"].includes(instance.status)) {
     return { skipped: true, status: instance?.status ?? "unknown" };
   }
@@ -168,21 +193,21 @@ const healthCheck: JobHandler = async ({ job }) => {
           ? "unhealthy"
           : "unknown";
   const changed = instance.health_status !== healthStatus;
-  updateInstance(instanceId, {
+  await updateInstance(instanceId, {
     health_status: healthStatus,
     health_message: report.summary,
     health_checked_at: Date.now(),
     ...(healthy ? { last_error: null } : {}),
   });
   if (!healthy || changed) {
-    const task = startMaintenanceTask({
+    const task = await startMaintenanceTask({
       instanceId,
       userId: job.owner_id,
       kind: "health_check",
       jobId: job.id,
       summary: report.summary,
     });
-    finishMaintenanceTask(task.id, healthy ? "succeeded" : "failed", report.summary, {
+    await finishMaintenanceTask(task.id, healthy ? "succeeded" : "failed", report.summary, {
       checks: report.checks.map((c) => ({ id: c.id, status: c.status })),
     });
   }
@@ -196,7 +221,7 @@ const backup: JobHandler = async ({ job, payload, emit, heartbeat }) => {
   // Scheduled backups are enqueued without an owner. Attribute them to the
   // instance's owner so the backups table (user_id NOT NULL, FK to users)
   // accepts the row instead of failing with a FOREIGN KEY error on every run.
-  const instance = getInstance(instanceId);
+  const instance = await getInstance(instanceId);
   const ownerId = resolveJobOwner(job.owner_id, instance);
   if (ownerId === "") throw new Error("Cannot record who owns this backup because the instance owner is unknown");
   const result = await createBackup(instanceId, ownerId, kind, (m, o) => {
@@ -211,10 +236,11 @@ const backup: JobHandler = async ({ job, payload, emit, heartbeat }) => {
 const restore: JobHandler = async ({ job, payload, emit, heartbeat }) => {
   const backupId = payload.backupId as string;
   const confirm = payload.confirm as string;
-  const backupOwner = getDb().query("SELECT user_id FROM backups WHERE id = ?").get(backupId) as
-    | { user_id: string }
-    | undefined;
-  const task = startMaintenanceTask({
+  const backupOwner = await getDb().get<{ user_id: string }>(
+    "SELECT user_id FROM backups WHERE id = ?",
+    backupId,
+  );
+  const task = await startMaintenanceTask({
     instanceId: job.instance_id!,
     userId: backupOwner?.user_id ?? job.owner_id,
     kind: "restore",
@@ -226,11 +252,11 @@ const restore: JobHandler = async ({ job, payload, emit, heartbeat }) => {
       heartbeat();
       emit(m, o);
     });
-    finishMaintenanceTask(task.id, "succeeded", "Backup restored", result as unknown as Record<string, unknown>);
+    await finishMaintenanceTask(task.id, "succeeded", "Backup restored", result as unknown as Record<string, unknown>);
     return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    finishMaintenanceTask(task.id, "failed", message);
+    await finishMaintenanceTask(task.id, "failed", message);
     throw err;
   }
 };
@@ -238,8 +264,8 @@ const restore: JobHandler = async ({ job, payload, emit, heartbeat }) => {
 const update: JobHandler = async ({ job, payload, emit, heartbeat }) => {
   const instanceId = job.instance_id!;
   const target = payload.targetVersion as string;
-  const instance = getInstance(instanceId)!;
-  const task = startMaintenanceTask({
+  const instance = (await getInstance(instanceId))!;
+  const task = await startMaintenanceTask({
     instanceId,
     userId: resolveJobOwner(job.owner_id, instance),
     kind: "update",
@@ -256,23 +282,24 @@ const update: JobHandler = async ({ job, payload, emit, heartbeat }) => {
       heartbeat();
       emit(m, o);
     });
-    finishMaintenanceTask(task.id, "succeeded", `Updated to ${target}`, {
+    await finishMaintenanceTask(task.id, "succeeded", `Updated to ${target}`, {
       ...result,
       preUpdateBackupId: pre.id,
     });
     return { ...result, preUpdateBackupId: pre.id };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    finishMaintenanceTask(task.id, "failed", message, { preUpdateBackupId: pre.id });
+    await finishMaintenanceTask(task.id, "failed", message, { preUpdateBackupId: pre.id });
     throw err;
   }
 };
 
 const setupValidate: JobHandler = async ({ payload, emit }) => {
   const requestId = payload.requestId as string;
-  const request = getDb().query("SELECT * FROM setup_requests WHERE id = ?").get(requestId) as
-    | { id: string; instance_id: string; kind: string; payload: string }
-    | undefined;
+  const request = await getDb().get<{ id: string; instance_id: string; kind: string; payload: string }>(
+    "SELECT * FROM setup_requests WHERE id = ?",
+    requestId,
+  );
   if (!request) throw new Error("Setup request not found");
   const reqPayload = parseJson<{
     name?: string;
@@ -280,9 +307,9 @@ const setupValidate: JobHandler = async ({ payload, emit }) => {
     changes?: { key: string; value: unknown }[];
     uploads?: string[];
   }>(request.payload, {});
-  getDb().query("UPDATE setup_requests SET status = 'draft', updated_at = ? WHERE id = ?").run(now(), requestId);
+  await getDb().run("UPDATE setup_requests SET status = 'draft', updated_at = ? WHERE id = ?", now(), requestId);
 
-  const instance = getInstance(request.instance_id);
+  const instance = await getInstance(request.instance_id);
   if (!instance) {
     const report: ValidationReport = {
       ok: false,
@@ -290,24 +317,18 @@ const setupValidate: JobHandler = async ({ payload, emit }) => {
       files: [],
       issues: [{ severity: "error", message: "This tournament no longer exists, so there is nothing to change." }],
     };
-    getDb()
-      .query("UPDATE setup_requests SET status = 'invalid', validation_report = ?, updated_at = ? WHERE id = ?")
-      .run(json(report), now(), requestId);
+    await getDb().run(
+      "UPDATE setup_requests SET status = 'invalid', validation_report = ?, updated_at = ? WHERE id = ?",
+      json(report),
+      now(),
+      requestId,
+    );
     return report;
   }
 
   let report: ValidationReport;
   if (request.kind === "import") {
-    const files = (reqPayload.uploads ?? []).map((uploadId) => {
-      const row = getDb().query("SELECT filename, path, kind FROM uploads WHERE id = ?").get(uploadId) as
-        | { filename: string; path: string; kind: string }
-        | undefined;
-      if (!row || !existsSync(row.path)) throw new Error(`Uploaded file ${uploadId} not found`);
-      // The stored kind is authoritative: chat attachments keep their original
-      // file name, which may not end in ".csv" or match the data inside.
-      const named = (IMPORT_ITEM_KINDS as string[]).includes(row.kind) ? `${row.kind}.csv` : row.filename;
-      return { filename: named, text: readFileSync(row.path, "utf8") };
-    });
+    const files = await Promise.all((reqPayload.uploads ?? []).map((uploadId) => readUploadedCsv(uploadId)));
     report = validateUploads(files);
     emit(`Validated ${report.files.length} file(s): ${report.issues.filter((i) => i.severity === "error").length} error(s)`, {
       step: "validate",
@@ -316,9 +337,13 @@ const setupValidate: JobHandler = async ({ payload, emit }) => {
     report = await validateConfigureRequest(instance, reqPayload, emit);
   }
 
-  getDb()
-    .query("UPDATE setup_requests SET status = ?, validation_report = ?, updated_at = ? WHERE id = ?")
-    .run(report.ok ? "validated" : "invalid", json(report), now(), requestId);
+  await getDb().run(
+    "UPDATE setup_requests SET status = ?, validation_report = ?, updated_at = ? WHERE id = ?",
+    report.ok ? "validated" : "invalid",
+    json(report),
+    now(),
+    requestId,
+  );
   return report;
 };
 
@@ -422,11 +447,12 @@ async function validateConfigureRequest(
 
 const setupConfigure: JobHandler = async ({ job, payload, emit, heartbeat }) => {
   const requestId = payload.requestId as string;
-  const request = getDb().query("SELECT * FROM setup_requests WHERE id = ?").get(requestId) as
-    | { instance_id: string; payload: string; validation_report: string | null }
-    | undefined;
+  const request = await getDb().get<{ instance_id: string; payload: string; validation_report: string | null }>(
+    "SELECT * FROM setup_requests WHERE id = ?",
+    requestId,
+  );
   if (!request) throw new Error("Setup request not found");
-  const instance = getInstance(request.instance_id);
+  const instance = await getInstance(request.instance_id);
   if (!instance) throw new Error("This tournament no longer exists, so nothing was changed.");
 
   const report = parseJson<ValidationReport | null>(request.validation_report, null);
@@ -440,7 +466,7 @@ const setupConfigure: JobHandler = async ({ job, payload, emit, heartbeat }) => 
   const name = report.name ?? null;
   const shortName = report.shortName ?? null;
 
-  getDb().query("UPDATE setup_requests SET status = 'running', job_id = ? WHERE id = ?").run(job.id, requestId);
+  await getDb().run("UPDATE setup_requests SET status = 'running', job_id = ? WHERE id = ?", job.id, requestId);
 
   try {
     if (changes.length > 0) {
@@ -457,12 +483,14 @@ const setupConfigure: JobHandler = async ({ job, payload, emit, heartbeat }) => 
 
     // Keep Lintel's own list in step with the tournament's real name.
     if (name !== null && name !== instance.name) {
-      updateInstance(instance.id, { name });
+      await updateInstance(instance.id, { name });
     }
 
-    getDb()
-      .query("UPDATE setup_requests SET status = 'succeeded', error = NULL, updated_at = ? WHERE id = ?")
-      .run(now(), requestId);
+    await getDb().run(
+      "UPDATE setup_requests SET status = 'succeeded', error = NULL, updated_at = ? WHERE id = ?",
+      now(),
+      requestId,
+    );
     emit(
       `Saved and verified ${result.applied.length} setting(s)${name !== null ? " and the tournament name" : ""}`,
       { step: "configure" },
@@ -471,32 +499,29 @@ const setupConfigure: JobHandler = async ({ job, payload, emit, heartbeat }) => 
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     emit(`Nothing was changed: ${message}`, { level: "error", step: "configure" });
-    getDb()
-      .query("UPDATE setup_requests SET status = 'failed', error = ?, updated_at = ? WHERE id = ?")
-      .run(message.slice(0, 4000), now(), requestId);
+    await getDb().run(
+      "UPDATE setup_requests SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+      message.slice(0, 4000),
+      now(),
+      requestId,
+    );
     throw err;
   }
 };
 
 const setupImport: JobHandler = async ({ job, payload, emit, heartbeat }) => {
   const requestId = payload.requestId as string;
-  const request = getDb().query("SELECT * FROM setup_requests WHERE id = ?").get(requestId) as {
-    instance_id: string;
-    payload: string;
-  };
-  const instance = getInstance(request.instance_id)!;
+  const request = await getDb().get<{ instance_id: string; payload: string }>(
+    "SELECT * FROM setup_requests WHERE id = ?",
+    requestId,
+  );
+  if (!request) throw new Error("Setup request not found");
+  const instance = (await getInstance(request.instance_id))!;
   const reqPayload = parseJson<{ uploads?: string[] }>(request.payload, {});
-  getDb().query("UPDATE setup_requests SET status = 'running', job_id = ? WHERE id = ?").run(job.id, requestId);
+  await getDb().run("UPDATE setup_requests SET status = 'running', job_id = ? WHERE id = ?", job.id, requestId);
 
   try {
-    const files = (reqPayload.uploads ?? []).map((uploadId) => {
-      const row = getDb().query("SELECT filename, path, kind FROM uploads WHERE id = ?").get(uploadId) as
-        | { filename: string; path: string; kind: string }
-        | undefined;
-      if (!row || !existsSync(row.path)) throw new Error(`Uploaded file ${uploadId} not found`);
-      const named = (IMPORT_ITEM_KINDS as string[]).includes(row.kind) ? `${row.kind}.csv` : row.filename;
-      return { filename: named, text: readFileSync(row.path, "utf8") };
-    });
+    const files = await Promise.all((reqPayload.uploads ?? []).map((uploadId) => readUploadedCsv(uploadId)));
     const report = validateUploads(files);
     if (!report.ok) {
       throw new Error(`Validation failed with ${report.issues.filter((i) => i.severity === "error").length} error(s)`);
@@ -572,16 +597,21 @@ const setupImport: JobHandler = async ({ job, payload, emit, heartbeat }) => {
     );
     heartbeat();
 
-    getDb()
-      .query("UPDATE setup_requests SET status = 'succeeded', error = NULL, updated_at = ? WHERE id = ?")
-      .run(now(), requestId);
+    await getDb().run(
+      "UPDATE setup_requests SET status = 'succeeded', error = NULL, updated_at = ? WHERE id = ?",
+      now(),
+      requestId,
+    );
     emit("Data import complete", { step: "import" });
     return { items };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    getDb()
-      .query("UPDATE setup_requests SET status = 'failed', error = ?, updated_at = ? WHERE id = ?")
-      .run(message, now(), requestId);
+    await getDb().run(
+      "UPDATE setup_requests SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+      message,
+      now(),
+      requestId,
+    );
     throw err;
   }
 };
@@ -593,7 +623,7 @@ export const handlers: Record<string, JobHandler> = {
   "instance.stop": stop,
   "instance.restart": restart,
   "instance.redeploy": async ({ job, emit, heartbeat }) => {
-    const instance = getInstance(job.instance_id!);
+    const instance = await getInstance(job.instance_id!);
     if (!instance) throw new Error("Instance not found");
     if (instance.status === "running") {
       await stopRunningInstance(instance.id, emit);
@@ -606,7 +636,7 @@ export const handlers: Record<string, JobHandler> = {
       heartbeat();
       emit(m, o);
     });
-    ensureSchedules(instance.id);
+    await ensureSchedules(instance.id);
     return result;
   },
   "maintenance.health_check": healthCheck,

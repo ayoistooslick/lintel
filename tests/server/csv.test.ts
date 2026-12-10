@@ -31,7 +31,7 @@ R2,Offside,This House would abolish the offside rule
 `;
 
 describe("csv parsing", () => {
-  test("parses quoted fields, embedded commas and CRLF", () => {
+  test("parses quoted fields, embedded commas and CRLF", async () => {
     const { header, rows } = parseCsv('a,b\r\n"hello, world","line\nbreak"\r\n');
     expect(header).toEqual(["a", "b"]);
     expect(rows.length).toBe(1);
@@ -39,7 +39,7 @@ describe("csv parsing", () => {
     expect(rows[0]![1]).toContain("break");
   });
 
-  test("detects supported kinds from filenames", () => {
+  test("detects supported kinds from filenames", async () => {
     expect(detectKind("institutions.csv")).toBe("institutions");
     expect(detectKind("SPEAKERS.CSV")).toBe("speakers");
     expect(detectKind("evil.sh")).toBeNull();
@@ -48,7 +48,7 @@ describe("csv parsing", () => {
 });
 
 describe("upload validation", () => {
-  test("a complete anorak dataset validates cleanly", () => {
+  test("a complete anorak dataset validates cleanly", async () => {
     const report = validateUploads([
       { filename: "institutions.csv", text: institutions },
       { filename: "speakers.csv", text: speakers },
@@ -62,13 +62,13 @@ describe("upload validation", () => {
     expect(report.issues.filter((i) => i.severity === "error").length).toBe(0);
   });
 
-  test("missing required columns produce errors", () => {
+  test("missing required columns produce errors", async () => {
     const report = validateUploads([{ filename: "institutions.csv", text: "code\nNARN\n\n" }]);
     expect(report.ok).toBe(false);
     expect(report.issues.some((i) => i.field === "name" && i.severity === "error")).toBe(true);
   });
 
-  test("unknown columns warn, empty required cells error with row numbers", () => {
+  test("unknown columns warn, empty required cells error with row numbers", async () => {
     const report = validateUploads([
       { filename: "venues.csv", text: "name,priority,teleport\nRoom 1,,5\n\n" }],
     );
@@ -79,7 +79,7 @@ describe("upload validation", () => {
     expect(emptyCell?.severity).toBe("error");
   });
 
-  test("cross-file references are checked (institution codes, round names)", () => {
+  test("cross-file references are checked (institution codes, round names)", async () => {
     const badSpeakers = `name,institution,team_name
 Alice Nowhere,MISSING,A
 
@@ -99,13 +99,13 @@ R9,Test,Some text
     expect(report.issues.some((i) => i.message.includes('round "R9"'))).toBe(true);
   });
 
-  test("unsupported filenames are rejected", () => {
+  test("unsupported filenames are rejected", async () => {
     const report = validateUploads([{ filename: "payload.csv", text: "a\n1\n" }]);
     expect(report.ok).toBe(false);
     expect(report.issues.some((i) => i.message.includes("Unsupported file"))).toBe(true);
   });
 
-  test("missing trailing blank line is a warning and serializer always adds one", () => {
+  test("missing trailing blank line is a warning and serializer always adds one", async () => {
     const text = "name,priority\nRoom 1,5";
     const report = validateUploads([{ filename: "venues.csv", text }]);
     expect(report.ok).toBe(true);
@@ -114,7 +114,7 @@ R9,Test,Some text
     expect(out.endsWith("\n\n")).toBe(true);
   });
 
-  test("duplicate rows within a file warn", () => {
+  test("duplicate rows within a file warn", async () => {
     const dupe = `name,priority
 Room 1,5
 Room 1,5
@@ -124,7 +124,7 @@ Room 1,5
     expect(report.issues.some((i) => i.message.includes("duplicates"))).toBe(true);
   });
 
-  test("serializeCsv escapes commas and quotes", () => {
+  test("serializeCsv escapes commas and quotes", async () => {
     const out = serializeCsv(["text"], [['He said "no", twice']]);
     const reparsed = parseCsv(out);
     expect(reparsed.rows[0]![0]).toBe('He said "no", twice');

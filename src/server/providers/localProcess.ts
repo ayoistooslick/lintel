@@ -134,11 +134,13 @@ async function runManage(
  * failure throws with a meaningful message after cleaning up the process.
  */
 export async function deployInstance(instanceId: string, emit: Emit): Promise<{ url: string; pid: number }> {
-  const instance = getInstance(instanceId);
+  const instance = await getInstance(instanceId);
   if (!instance) throw new Error("Instance record not found");
   const paths = instancePaths(instance);
 
-  const setStep = (patch: Partial<InstanceRow>) => updateInstance(instanceId, patch);
+  const setStep = async (patch: Partial<InstanceRow>): Promise<void> => {
+    await updateInstance(instanceId, patch);
+  };
 
   const previousStatus = instance.status;
   // A rebuild of a tournament that already exists must keep its database and
@@ -146,9 +148,9 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
   const everDeployed = existsSync(path.join(paths.root, "deployed.json"));
   const recreate = !everDeployed && (previousStatus === "failed" || previousStatus === "error");
   try {
-    setStep({ status: "deploying", last_error: null });
-    resetDeployStages(instanceId);
-    recordDeployStage(instanceId, "record");
+    await setStep({ status: "deploying", last_error: null });
+    await resetDeployStages(instanceId);
+    await recordDeployStage(instanceId, "record");
     emit(`Deploying "${instance.name}" (${instance.slug}) on port ${instance.port}`, { step: "validate" });
 
     // The code tree and collected static files are rebuilt. The data directory
@@ -165,18 +167,18 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
     }
 
     emit(`Preparing Tabbycat ${instance.tabbycat_version} (built once, reused)`, { step: "prepare" });
-    recordDeployStage(instanceId, "dependencies");
+    await recordDeployStage(instanceId, "dependencies");
     await ensureVersionReady(instance.tabbycat_version, emit);
 
-    recordDeployStage(instanceId, "code");
+    await recordDeployStage(instanceId, "code");
     await cloneInstanceCode(instance, emit);
 
-    recordDeployStage(instanceId, "frontend");
+    await recordDeployStage(instanceId, "frontend");
     emit("Installing pre-built front-end assets", { step: "configure" });
     copyBuiltArtifacts(instance.tabbycat_version, instance, emit);
     writeInstanceSettings(instance);
 
-    recordDeployStage(instanceId, "database");
+    await recordDeployStage(instanceId, "database");
     emit("Provisioning the PostgreSQL database", { step: "migrate" });
     await ensurePostgresReady();
     if (!(await postgresAcceptingConnectionsLocal()) && !config.pgAdminUser) {
@@ -186,11 +188,11 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
     else if (everDeployed) emit("Keeping the existing tournament database and media", { step: "migrate" });
     await ensureInstanceDatabase(instance, { recreate });
 
-    recordDeployStage(instanceId, "migrate");
+    await recordDeployStage(instanceId, "migrate");
     emit("Creating database schema (migrate)", { step: "migrate" });
     await runManage(instance, ["migrate", "--noinput"], emit, "migrate");
 
-    recordDeployStage(instanceId, "static");
+    await recordDeployStage(instanceId, "static");
     emit("Collecting static assets", { step: "static" });
     await runManage(instance, ["collectstatic", "--noinput"], emit, "static");
 
@@ -207,7 +209,7 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
       { step: "admin" },
     );
 
-    recordDeployStage(instanceId, "tournament");
+    await recordDeployStage(instanceId, "tournament");
     const alreadyExists = await tournamentExists(instance, emit);
     if (alreadyExists) {
       // Re-running the importer over live data would reset the tournament's
@@ -239,12 +241,12 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
       );
     }
 
-    recordDeployStage(instanceId, "start");
+    await recordDeployStage(instanceId, "start");
     emit("Starting the application server", { step: "start" });
     const pid = await startInstanceProcess(instance);
-    setStep({ pid });
+    await setStep({ pid });
 
-    recordDeployStage(instanceId, "health");
+    await recordDeployStage(instanceId, "health");
     emit("Verifying that the instance responds", { step: "verify" });
     const probe = await waitForHealthy({ ...instance, pid }, 60_000);
     if (!probe.ok) {
@@ -267,7 +269,7 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
       path.join(paths.root, "deployed.json"),
       JSON.stringify({ at: new Date().toISOString(), version: instance.tabbycat_version, pid }, null, 2),
     );
-    setStep({
+    await setStep({
       status: "running",
       pid,
       admin_username: admin.username,
@@ -283,9 +285,9 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
     const message = err instanceof Error ? err.message : String(err);
     emit(`Deployment failed: ${message}`, { level: "error", step: "failed" });
     await stopInstanceProcess(instance).catch(() => undefined);
-    const failedStage = (getInstance(instanceId)?.deploy_stage ?? "") as DeployStage | "";
-    failDeployStage(instanceId, failedStage === "" ? null : failedStage, message);
-    setStep({ status: "failed", last_error: message, pid: null, health_status: "unhealthy", health_message: message });
+    const failedStage = ((await getInstance(instanceId))?.deploy_stage ?? "") as DeployStage | "";
+    await failDeployStage(instanceId, failedStage === "" ? null : failedStage, message);
+    await setStep({ status: "failed", last_error: message, pid: null, health_status: "unhealthy", health_message: message });
     throw err;
   }
 }
@@ -315,16 +317,16 @@ async function tournamentExists(instance: InstanceRow, emit: Emit): Promise<bool
 }
 
 export async function startStoppedInstance(instanceId: string, emit: Emit): Promise<number> {
-  const instance = getInstance(instanceId);
+  const instance = await getInstance(instanceId);
   if (!instance) throw new Error("Instance record not found");
   if (!existsSync(path.join(instancePaths(instance).djangoDir, "manage.py"))) {
     throw new Error("Instance has no code tree; redeploy it first");
   }
   emit(`Starting ${instance.slug}`, { step: "start" });
   const pid = await startInstanceProcess(instance);
-  updateInstance(instanceId, { pid });
+  await updateInstance(instanceId, { pid });
   const probe = await waitForHealthy({ ...instance, pid }, 45_000);
-  updateInstance(instanceId, {
+  await updateInstance(instanceId, {
     status: probe.ok ? "running" : "error",
     health_status: probe.ok ? "healthy" : "unhealthy",
     health_message: probe.message,
@@ -339,11 +341,11 @@ export async function startStoppedInstance(instanceId: string, emit: Emit): Prom
 }
 
 export async function stopRunningInstance(instanceId: string, emit: Emit): Promise<void> {
-  const instance = getInstance(instanceId);
+  const instance = await getInstance(instanceId);
   if (!instance) throw new Error("Instance record not found");
   emit(`Stopping ${instance.slug}`, { step: "stop" });
   await stopInstanceProcess(instance);
-  updateInstance(instanceId, {
+  await updateInstance(instanceId, {
     status: "stopped",
     pid: null,
     health_status: "unknown",
@@ -360,18 +362,18 @@ export async function healthCheckInstance(instanceId: string): Promise<{
   processAlive: boolean;
   changed: boolean;
 }> {
-  const instance = getInstance(instanceId);
+  const instance = await getInstance(instanceId);
   if (!instance) throw new Error("Instance record not found");
   const probe = await probeInstance(instance);
   const healthStatus = probe.ok ? "healthy" : "unhealthy";
   const changed = instance.health_status !== healthStatus;
-  updateInstance(instanceId, {
+  await updateInstance(instanceId, {
     health_status: healthStatus,
     health_message: probe.message,
     health_checked_at: Date.now(),
     ...(instance.status === "running" && !probe.ok ? { status: "error" as const, last_error: probe.message } : {}),
   });
-  const fresh = getInstance(instanceId)!;
+  const fresh = (await getInstance(instanceId))!;
   return {
     healthy: probe.ok,
     message: probe.message,
@@ -383,7 +385,7 @@ export async function healthCheckInstance(instanceId: string): Promise<{
 
 /** Remove an instance: stop the process and delete its files. */
 export async function destroyInstance(instanceId: string, emit: Emit): Promise<void> {
-  const instance = getInstance(instanceId);
+  const instance = await getInstance(instanceId);
   if (!instance) return;
   emit(`Stopping and removing ${instance.slug}`, { step: "delete" });
   await stopInstanceProcess(instance);
@@ -414,7 +416,7 @@ export async function updateInstanceVersion(
   targetVersion: string,
   emit: Emit,
 ): Promise<UpdateOutcome> {
-  const instance = getInstance(instanceId);
+  const instance = await getInstance(instanceId);
   if (!instance) throw new Error("Instance record not found");
   const paths = instancePaths(instance);
   const fromVersion = instance.tabbycat_version;
@@ -454,7 +456,7 @@ export async function updateInstanceVersion(
     if (!probe.ok) {
       throw new Error(`Instance unhealthy after update: ${probe.message}`);
     }
-    updateInstance(instanceId, {
+    await updateInstance(instanceId, {
       tabbycat_version: targetVersion,
       status: "running",
       pid,
@@ -482,7 +484,7 @@ export async function updateInstanceVersion(
       }).catch(() => undefined);
       const pid = await startInstanceProcess(instance);
       const probe = await waitForHealthy(instance, 45_000);
-      updateInstance(instanceId, {
+      await updateInstance(instanceId, {
         status: probe.ok ? "running" : "error",
         pid,
         tabbycat_version: fromVersion,
@@ -497,7 +499,7 @@ export async function updateInstanceVersion(
       });
     } catch (rollbackErr) {
       const rollbackMessage = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
-      updateInstance(instanceId, { status: "error", last_error: `Update failed (${message}); rollback failed (${rollbackMessage})` });
+      await updateInstance(instanceId, { status: "error", last_error: `Update failed (${message}); rollback failed (${rollbackMessage})` });
       emit(`Rollback failed: ${rollbackMessage}`, { level: "error", step: "rollback" });
     }
     throw err;
@@ -505,7 +507,7 @@ export async function updateInstanceVersion(
 }
 
 export async function verifyInstanceServing(instanceId: string): Promise<{ ok: boolean; status: number | null; message: string }> {
-  const instance = getInstance(instanceId);
+  const instance = await getInstance(instanceId);
   if (!instance) throw new Error("Instance record not found");
   try {
     const res = await fetch(`${config.baseUrl}/t/${instance.slug}/`, {

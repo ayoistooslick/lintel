@@ -122,13 +122,12 @@ export async function storeChatAttachment(input: {
   }
 
   const sha256 = createHash("sha256").update(text).digest("hex");
-  const existing = getDb()
-    .query(
-      "SELECT id, filename, path, kind, size_bytes FROM uploads WHERE user_id = ? AND instance_id = ? AND sha256 = ? LIMIT 1",
-    )
-    .get(input.userId, input.instanceId, sha256) as
-    | { id: string; filename: string; path: string; kind: string; size_bytes: number }
-    | undefined;
+  const existing = await getDb().get<{ id: string; filename: string; path: string; kind: string; size_bytes: number }>(
+    "SELECT id, filename, path, kind, size_bytes FROM uploads WHERE user_id = ? AND instance_id = ? AND sha256 = ? LIMIT 1",
+    input.userId,
+    input.instanceId,
+    sha256,
+  );
 
   const previewRows = rows.slice(0, 5).map((row) => row.map((cell) => cell.slice(0, 80)));
   if (existing) {
@@ -192,7 +191,7 @@ export async function readUploadForImport(input: {
   /** The model may name the kind when a CSV's header was not recognised. */
   kind?: ImportItemKind;
 }): Promise<{ uploadId: string; filename: string; kind: ImportItemKind; text: string }> {
-  const row: UploadRow | null = getUpload(input.uploadId);
+  const row: UploadRow | null = await getUpload(input.uploadId);
   if (!row || row.user_id !== input.userId || row.instance_id !== input.instanceId) {
     throw validationFailed("That file is not attached to this tournament. Attach it again and retry.");
   }

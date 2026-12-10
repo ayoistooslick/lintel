@@ -10,8 +10,8 @@ authenticated reverse proxy at `/t/<slug>/`.
 - **Deploy a tournament in one click — when PostgreSQL is reachable.** Real Tabbycat (official repo tags,
   e.g. `v2.12.1`) checked out, front-end assets built, migrations applied,
   tournament imported from CSV, gunicorn serving on a loopback port. Lintel's own
-  metadata is a single local SQLite file and does not need PostgreSQL to sign up
-  or sign in; hosting tournaments does.
+  metadata lives in Neon PostgreSQL, so a host restart loses nothing; hosting
+  tournaments needs a separate PostgreSQL cluster.
 - **Authenticated routing.** Tournaments are served under `/t/<slug>/`.
   Private tournaments require a Lintel session, public ones are open.
 - **Lifecycle control.** Start, stop, health-check, version updates with
@@ -41,8 +41,9 @@ authenticated reverse proxy at `/t/<slug>/`.
 ## Architecture
 
 - **Frontend:** React + Vite + Tailwind (`src/pages`, `src/components`).
-- **Backend:** Bun + Hono (`src/server`). Lintel's own metadata lives in a
-  small SQLite database (`bun:sqlite`). Tournaments never touch it.
+- **Backend:** Bun + Hono (`src/server`). Lintel's own metadata lives in
+  PostgreSQL (Neon), queried asynchronously through `postgres`. Tournaments
+  never touch that database.
 - **Instance databases:** PostgreSQL, because Tabbycat requires it
   (ArrayField/JSONB and PostgreSQL-only migrations). One database per
   instance on a shared local cluster, provisioned by
@@ -105,9 +106,9 @@ The intended stack, with a step-by-step handoff, is in
 
 - **Frontend on Vercel** (Vite, `bun run build`, output `dist`). `vercel.json`
   proxies `/api/*` and `/t/*` to the backend so browser calls stay same-origin.
-- **Backend on Render** as a Docker service from the included `Dockerfile`, with
-  a **persistent disk** mounted at `/var/lib/lintel` (`render.yaml`). Without a
-  disk the metadata database and tournament files are lost on every deploy.
+- **Backend on Render** as a Docker service from the included `Dockerfile`.
+  Render is disposable: metadata is in Neon and uploads/backups are in object
+  storage, so no persistent disk is needed.
 - **PostgreSQL for tournament databases** (`LINTEL_PG_*`), one database per
   tournament. Use the direct connection, not a pooler, and set
   `LINTEL_PG_CREATE_ROLE=false` with `LINTEL_PG_PASSWORD` on a managed cluster.
@@ -126,8 +127,9 @@ HTTP server on the port it is given.
   for one database per tournament, plus the connection details.
 - A Linux runtime you can install the usual system tools into: git, tar,
   python3 / uv for Tabbycat, and the PostgreSQL client tools.
-- A persistent disk or volume mounted into the service so the data directory
-  survives restarts. Lintel will not work properly on a purely ephemeral disk.
+- A PostgreSQL database for Lintel's own metadata (`LINTEL_APP_DATABASE_URL`),
+  plus S3-compatible object storage for uploads and backups. The data directory
+  only holds rebuildable tournament files.
 - The port the service is told to listen on (Render sets `PORT` for you).
 
 ### Environment variables you need
@@ -137,8 +139,9 @@ to set on the hosting dashboard are:
 
 - `LINTEL_PG_HOST`/`LINTEL_PG_PORT`/`LINTEL_PG_USER` (and optionally
   `LINTEL_PG_ADMIN_*`) for hosting: how Lintel reaches PostgreSQL.
-- `LINTEL_DATA_DIR`: where code, data, backups metadata, and Lintel's own SQLite
-  file live. Point this at your persistent volume.
+- `LINTEL_APP_DATABASE_URL` / `LINTEL_APP_DATABASE_URL_DIRECT`: pooled and
+  direct Neon PostgreSQL URLs for Lintel's metadata.
+- `LINTEL_DATA_DIR`: where rebuildable tournament code and data live.
 - `LINTEL_SECRET_KEY`: a long random string (at least 16 characters). It
   signs sessions and derives per-instance secrets. Pick a new one for each
   deployment; do not reuse it across environments. If it is left unset, Lintel
@@ -327,7 +330,7 @@ else breaks.
 
 Every signed-in account gets **5 assistant messages per local calendar day**.
 The budget is enforced on the server before any provider request, is stored
-durably in Lintel's SQLite database, and resets at midnight in the account's
+durably in Lintel's PostgreSQL database, and resets at midnight in the account's
 own IANA timezone (recorded from the browser, editable on the Account page).
 Authentication failures, invalid requests and rate-limit rejections are checked
 before a message is charged, and an atomic reservation prevents concurrent
@@ -352,10 +355,10 @@ conversation.
   stored in browser storage, put in a URL, or returned by the API.
 - Tournament names and settings are authorised on the server, and the values
   that were validated are the values that get written.
-- Lintel's own metadata is a single local SQLite file and does not require an
-  external database. It is durable because it lives on the host's persistent
-  disk; on the intended Render deployment that disk is required (see
-  [docs/deployment.md](docs/deployment.md)).
+- Lintel's own metadata lives in PostgreSQL (Neon on the intended deployment),
+  so accounts, sessions, tournaments, jobs and file metadata survive a host
+  restart without a persistent disk. See
+  [docs/deployment.md](docs/deployment.md).
 - Uploads and backups are stored through one storage layer; object keys are
   built from server-side ids so an uploaded filename cannot escape its prefix,
   and every download is authorized before any bytes — or a signed URL — are

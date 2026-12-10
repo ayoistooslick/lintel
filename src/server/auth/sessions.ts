@@ -18,44 +18,55 @@ export interface UserRow {
   timezone: string;
 }
 
-export function createSession(userId: string, userAgent: string): { token: string; expiresAt: number } {
+export async function createSession(
+  userId: string,
+  userAgent: string,
+): Promise<{ token: string; expiresAt: number }> {
   const token = randomToken(32);
   const expiresAt = now() + config.sessionTtlMs;
-  getDb()
-    .query(
-      `INSERT INTO sessions (id, token_hash, user_id, created_at, expires_at, last_seen_at, user_agent)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(newId("ses"), hashToken(token), userId, now(), expiresAt, now(), userAgent.slice(0, 200));
+  await getDb().run(
+    `INSERT INTO sessions (id, token_hash, user_id, created_at, expires_at, last_seen_at, user_agent)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    newId("ses"),
+    hashToken(token),
+    userId,
+    now(),
+    expiresAt,
+    now(),
+    userAgent.slice(0, 200),
+  );
   return { token, expiresAt };
 }
 
-export function getUserByToken(token: string): UserRow | null {
+export async function getUserByToken(token: string): Promise<UserRow | null> {
   if (!token) return null;
-  const row = getDb()
-    .query(
-      `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`,
-    )
-    .get(hashToken(token), now()) as UserRow | undefined;
+  const row = await getDb().get<UserRow>(
+    `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`,
+    hashToken(token),
+    now(),
+  );
   return row ?? null;
 }
 
-export function touchSession(token: string): void {
-  getDb().query("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?").run(now(), hashToken(token));
+export async function touchSession(token: string): Promise<void> {
+  await getDb().run(
+    "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?",
+    now(),
+    hashToken(token),
+  );
 }
 
-export function revokeSession(token: string): void {
-  getDb().query("DELETE FROM sessions WHERE token_hash = ?").run(hashToken(token));
+export async function revokeSession(token: string): Promise<void> {
+  await getDb().run("DELETE FROM sessions WHERE token_hash = ?", hashToken(token));
 }
 
-export function revokeAllSessionsForUser(userId: string): void {
-  getDb().query("DELETE FROM sessions WHERE user_id = ?").run(userId);
+export async function revokeAllSessionsForUser(userId: string): Promise<void> {
+  await getDb().run("DELETE FROM sessions WHERE user_id = ?", userId);
 }
 
-export function purgeExpiredSessions(): number {
-  const res = getDb().query("DELETE FROM sessions WHERE expires_at <= ?").run(now());
-  return res.changes;
+export async function purgeExpiredSessions(): Promise<number> {
+  return getDb().run("DELETE FROM sessions WHERE expires_at <= ?", now());
 }
 
 export function parseCookies(header: string | undefined): Record<string, string> {

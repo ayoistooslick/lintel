@@ -96,8 +96,8 @@ export function createApp(): Hono<AppEnv> {
   app.use("/api/*", async (c, next) => {
     enforceSameOrigin(c.req.method, c.req.header());
     const token = parseCookies(c.req.header("cookie"))[SESSION_COOKIE];
-    const user = token ? getUserByToken(token) : null;
-    if (user && token) touchSession(token);
+    const user = token ? await getUserByToken(token) : null;
+    if (user && token) void touchSession(token).catch(() => undefined);
     c.set("user", user);
     await next();
   });

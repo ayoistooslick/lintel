@@ -20,14 +20,15 @@ Vercel config: `vercel.json`. Render blueprint: `render.yaml`. Container:
 
 ## 1. Prerequisites to decide first
 
-1. **Render plan with a disk.** Lintel's metadata is a SQLite file and each
-   tournament keeps code and media on disk. Without a disk all of that is lost
-   on every deploy. `render.yaml` declares a 10 GB disk at `/var/lib/lintel`.
+1. **A Neon PostgreSQL database for Lintel's metadata.** Accounts, sessions,
+   tournaments, jobs and file metadata live there, so Render needs no disk.
+   Set `LINTEL_APP_DATABASE_URL` (pooled) and
+   `LINTEL_APP_DATABASE_URL_DIRECT` (migrations).
 2. **A PostgreSQL instance for tournament databases**, reachable from Render,
    with a role that can create databases and run `pg_dump`/`pg_restore`. This is
    required for hosting tournaments; sign-in and the dashboard work without it.
 3. **An S3-compatible bucket** (Neon Object Storage or equivalent) for uploads
-   and backups, or rely on the disk with `LINTEL_STORAGE_DRIVER=local`.
+   and backups. Production refuses `LINTEL_STORAGE_DRIVER=local`.
 
 See `docs/deployment.md` §1 for why these are not optional.
 
@@ -57,8 +58,9 @@ See `docs/deployment.md` §1 for why these are not optional.
 
 ### Lintel metadata
 
-Automatic. On boot Lintel creates `/var/lib/lintel/lintel.sqlite3` and applies
-its migrations. Keep the disk attached; nothing else to do.
+Automatic. On boot Lintel applies its PostgreSQL migrations under an advisory
+lock. An existing SQLite file can be moved with
+`bun scripts/import-sqlite.ts --apply`, which is additive and rerunnable.
 
 ### Tournament PostgreSQL
 
@@ -228,19 +230,19 @@ connection problem, and a restart as a restart — not as "Failed to fetch".
 
 ## 11. Known limitations
 
-- Lintel's metadata is SQLite on the Render disk, not PostgreSQL. A service
-  without a disk loses it on every deploy.
-- A tournament whose files are lost is marked `error` and must be redeployed;
-  its database and backup archives are unaffected.
-- Render Free sleeps and has no disk; the intended plan is a paid instance with
-  a disk.
+- Lintel's metadata is PostgreSQL, so a Render replacement loses no accounts,
+  sessions, tournaments or job history.
+- A tournament whose files are lost enters `recovering` and is rebuilt from the
+  pinned Tabbycat bundle; its database and backup archives are unaffected.
+- Render Free still sleeps, and the instance filesystem is disposable. A waking
+  service rebuilds tournament files from the image bundle and object storage.
 - Neon Object Storage and Neon as a tournament-database host are documented but
   were not exercised live in this environment.
 - Tournament processes are children of the backend process: a backend restart
   restarts them, with a short outage.
-- Assistant operations survive a lost browser connection, but not the loss of
-  the server's SQLite metadata. On Render Free that metadata is in `/tmp`, so a
-  service replacement forgets the operations (their tournament jobs also stop).
+- Assistant operations survive a lost browser connection and a server
+  replacement: they are rows in PostgreSQL and interrupted turns are closed on
+  the next boot.
 - The Docker image now carries the prepared Tabbycat release (about 1 GB). The
   image build needs enough memory for `npm run build`; Render's build machines
   provide it, but this was not exercised from this environment.

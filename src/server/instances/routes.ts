@@ -311,7 +311,8 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       instanceId: instance.id,
       payload: { instanceId: instance.id },
       priority: 60,
-      idempotencyKey: `${jobType}:${instance.id}`,
+      idempotencyKey:
+        body.action === "redeploy" ? `${jobType}:${instance.id}:${Date.now()}` : `${jobType}:${instance.id}`,
     });
     recordAudit({
       actorId: user.id,
@@ -338,7 +339,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       instanceId: instance.id,
       payload: { instanceId: instance.id },
       priority: 60,
-      idempotencyKey: `deploy:${instance.id}`,
+      idempotencyKey: `instance.redeploy:${instance.id}:${Date.now()}`,
     });
     recordAudit({
       actorId: user.id,

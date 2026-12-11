@@ -227,6 +227,26 @@ export interface ValidationReport {
   name?: string | null;
   /** Tournament short name to apply, when the request changes it. */
   shortName?: string | null;
+  /**
+   * For imports: what Tabbycat itself reported. `authoritative` says whether the
+   * instance was asked at all; without it a green report only means Lintel's
+   * early check passed.
+   */
+  importRun?: ImportRunReport;
+}
+
+export interface ImportRunReport {
+  /** Whether the instance's own importer was consulted. */
+  authoritative: boolean;
+  /** Whether the instance's own check accepted the files. */
+  tabbycatOk: boolean;
+  /** Why the instance could not be consulted, when it could not. */
+  note?: string;
+  finishedAt?: number;
+  /** What each file actually created, once the import has run. */
+  files?: { kind: string; created: number; skipped: number; errors: number }[];
+  /** Tabbycat's parsed errors, with file, row and field where it named them. */
+  issues?: ValidationIssue[];
 }
 
 export interface BackupDto {

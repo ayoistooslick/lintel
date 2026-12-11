@@ -11,7 +11,7 @@ import { currentUser, parseBody } from "../lib/guards";
 import { clientIp, type AppEnv } from "../http/app";
 import { getInstance, type InstanceRow } from "../instances/service";
 import { enqueueJob, getJob, toJobDto } from "../jobs/queue";
-import { IMPORT_ITEM_KINDS, detectKind, detectKindFromHeader, parseCsv } from "./csv";
+import { IMPORT_ITEM_KINDS, UNSUPPORTED_NOTES, detectKind, detectKindFromHeader, parseCsv } from "./csv";
 import { createUpload, deleteUploadObject, getUpload } from "../storage/uploads";
 import type { ValidationReport } from "../../shared/types";
 
@@ -114,7 +114,14 @@ function toSetupDto(row: SetupRequestRow) {
 }
 
 export function registerSetupRoutes(app: Hono<AppEnv>) {
-  app.get("/api/setup/items", (c) => c.json({ items: IMPORT_ITEM_KINDS }));
+  app.get("/api/setup/items", (c) =>
+    c.json({
+      items: IMPORT_ITEM_KINDS,
+      // What Tabbycat v2.12.1 cannot import from a CSV, stated plainly rather
+      // than offering a file type that would fail.
+      notes: UNSUPPORTED_NOTES,
+    }),
+  );
 
   /**
    * The tournament's current settings, read straight from the instance so the
@@ -306,10 +313,13 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
     // The file name is a hint, not a requirement: a CSV exported as
     // "export.csv" is still recognised from its column headers.
     const parsed = parseCsv(text);
-    const kind = detectKind(original) ?? detectKindFromHeader(parsed.header);
+    const kind =
+      detectKind(original) ?? detectKindFromHeader(parsed.header, instance.tabbycat_version);
     if (!kind) {
+      const unsupported = UNSUPPORTED_NOTES[original.toLowerCase().replace(/\.csv$/, "")];
       throw badRequest(
-        `Lintel could not tell what this file contains. Its columns were: ${parsed.header.slice(0, 12).join(", ") || "none"}. Rename it after the data it holds — institutions.csv, teams.csv, speakers.csv, adjudicators.csv, venues.csv, rounds.csv, motions.csv — or check that the first row contains column headings. Supported: ${IMPORT_ITEM_KINDS.join(", ")}`,
+        unsupported ??
+          `Lintel could not tell what this file contains. Its columns were: ${parsed.header.slice(0, 12).join(", ") || "none"}. Rename it after the data it holds — ${IMPORT_ITEM_KINDS.map((item) => `${item}.csv`).join(", ")} — or check that the first row contains column headings. Supported by Tabbycat ${instance.tabbycat_version}: ${IMPORT_ITEM_KINDS.join(", ")}`,
       );
     }
 

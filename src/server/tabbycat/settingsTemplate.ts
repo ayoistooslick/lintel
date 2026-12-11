@@ -30,11 +30,40 @@ DATABASES = {
 ALLOWED_HOSTS = ["*"]
 
 # Served by Lintel under /t/<slug>/ via a prefix-stripping reverse proxy.
+# Django must generate every link, redirect and cookie with that prefix, or the
+# browser leaves the tournament and lands on Lintel's own pages.
 FORCE_SCRIPT_NAME = os.environ.get("LINTEL_SCRIPT_NAME") or None
+SCRIPT_PREFIX = (os.environ.get("LINTEL_SCRIPT_NAME") or "").rstrip("/")
+
+# Lintel and the Vercel front end sit in front of gunicorn and terminate TLS.
+USE_X_FORWARDED_HOST = True
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# Tabbycat's defaults are "/" and a bare /accounts/login/. Behind a prefix
+# those would send a signed-in organiser to the Lintel dashboard instead of the
+# tournament, and a login form to a path Lintel does not route.
+LOGIN_URL = SCRIPT_PREFIX + "/accounts/login/"
+LOGIN_REDIRECT_URL = SCRIPT_PREFIX + "/"
+LOGOUT_REDIRECT_URL = SCRIPT_PREFIX + "/"
 STATIC_URL = os.environ["LINTEL_STATIC_URL"]
 MEDIA_URL = os.environ["LINTEL_MEDIA_URL"]
 MEDIA_ROOT = os.environ["LINTEL_MEDIA_ROOT"]
 STATIC_ROOT = os.environ["LINTEL_STATIC_ROOT"]
+
+# Tabbycat's core settings hard-code "/static/..." for these two scripts. Under
+# /t/<slug>/ those addresses 404, which breaks the motion editor's toolbar.
+SUMMERNOTE_CONFIG = dict(globals().get("SUMMERNOTE_CONFIG", {}))
+SUMMERNOTE_CONFIG["js"] = [STATIC_URL + "js/vendor/summernote-cleaner.js"]
+SUMMERNOTE_CONFIG["js_for_inplace"] = [STATIC_URL + "js/vendor/summernote-cleaner.js"]
+
+# The API schema's logo is the only other absolute /static/ address Tabbycat
+# ships in its settings.
+SPECTACULAR_SETTINGS = dict(globals().get("SPECTACULAR_SETTINGS", {}))
+SPECTACULAR_SETTINGS["EXTENSIONS_INFO"] = dict(SPECTACULAR_SETTINGS.get("EXTENSIONS_INFO", {}))
+_LOGO = dict(SPECTACULAR_SETTINGS["EXTENSIONS_INFO"].get("x-logo", {}))
+if _LOGO:
+    _LOGO["url"] = STATIC_URL + "logo.svg"
+    SPECTACULAR_SETTINGS["EXTENSIONS_INFO"]["x-logo"] = _LOGO
 
 # Database-backed sessions: gunicorn runs multiple worker processes, so
 # per-process caches cannot hold sessions.

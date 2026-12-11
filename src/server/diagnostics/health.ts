@@ -5,7 +5,7 @@ import type { HealthReport, HealthCheckItem } from "../../shared/types";
 import type { InstanceRow } from "../instances/service";
 import { isProcessAlive } from "../tabbycat/exec";
 import { probeInstance, instancePaths } from "../tabbycat/runtime";
-import { probeAuthenticatedAccess, probePublicRoute } from "../tabbycat/access";
+import { probeAuthenticatedAccess, probePublicRoute, probeTabbycatAreas } from "../tabbycat/access";
 import { instanceDbName, isPostgresAvailableForHosting, runInstanceSql } from "../tabbycat/postgres";
 
 /**
@@ -148,13 +148,29 @@ export async function runInstanceDiagnostics(instance: InstanceRow): Promise<Hea
         ),
   );
 
-  // 3. The public /t/<slug>/ address, and the sign-in it hands off to.
+  // 3. The public /t/<slug>/ address, the sign-in it hands off to, and each
+  // Tabbycat area by name. The welcome page can work while /admin/ 404s, so
+  // "the tournament opens" is not enough to call the interface healthy.
   if (running && processAlive) {
     checks.push(await publicRouteCheck(instance));
     checks.push(await signInCheck(instance));
+    const areas = await probeTabbycatAreas(instance);
+    const broken = Object.entries(areas).filter(([, layer]) => layer.status === "failing");
+    checks.push(
+      broken.length === 0
+        ? item("areas", "Public, assistant and admin pages", "ok", "All three Tabbycat areas answered.")
+        : item(
+            "areas",
+            "Public, assistant and admin pages",
+            "failing",
+            broken.map(([name, layer]) => `${name}: ${layer.detail}`).join(" "),
+            "Rebuild the tournament from the Hosting page if this keeps happening; the rebuild keeps its data.",
+          ),
+    );
   } else {
     checks.push(item("route", "Public tournament address", "unknown", "Skipped because the tournament is not running."));
     checks.push(item("signin", "Tabbycat sign-in", "unknown", "Skipped because the tournament is not running."));
+    checks.push(item("areas", "Public, assistant and admin pages", "unknown", "Skipped because the tournament is not running."));
   }
 
   // 4. PostgreSQL.

@@ -441,7 +441,10 @@ async function importCsv(userId: string, args: Record<string, unknown>): Promise
   }
   if (files.length === 0) throw new ToolError("Provide at least one file as {kind, csv}, or use import_uploaded_files for an attachment.");
 
-  const report = validateUploads(files.map((f) => ({ filename: `${f.kind}.csv`, text: f.csv })));
+  const report = validateUploads(
+    files.map((f) => ({ filename: `${f.kind}.csv`, text: f.csv })),
+    instance.tabbycat_version,
+  );
   if (!report.ok) {
     throw new ToolError(
       `These files are not valid yet, so nothing was imported: ${errorSummary(report, "validation error")}. Fix those rows and send the corrected data.`,
@@ -500,7 +503,10 @@ async function importUploadedFiles(userId: string, args: Record<string, unknown>
   }
   if (files.length === 0) throw new ToolError("None of those attachments could be read.");
 
-  const report = validateUploads(files.map((f) => ({ filename: `${f.kind}.csv`, text: f.text })));
+  const report = validateUploads(
+    files.map((f) => ({ filename: `${f.kind}.csv`, text: f.text })),
+    instance.tabbycat_version,
+  );
   if (!report.ok) {
     return {
       text: `Nothing was imported. ${rowCounts(report)} were checked and these problems must be fixed first: ${errorSummary(report, "validation error")}`,

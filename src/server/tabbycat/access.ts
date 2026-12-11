@@ -28,6 +28,16 @@ export interface TournamentAccessReport {
     publicRoute: AccessLayer;
     authenticated: AccessLayer;
   };
+  /**
+   * The three interfaces an organiser actually uses. A tournament can serve its
+   * welcome page and still 404 on /admin/ or /assistant/, so each one is
+   * checked by name instead of being assumed to follow from the public page.
+   */
+  areas?: {
+    public: AccessLayer;
+    assistant: AccessLayer;
+    admin: AccessLayer;
+  };
   /** True when every layer that must work is working. */
   ok: boolean;
   summary: string;
@@ -175,6 +185,50 @@ export async function probeAuthenticatedAccess(instance: InstanceRow): Promise<A
   return { status: "ok", detail: "Lintel created a session and Tabbycat accepted it." };
 }
 
+/**
+ * Check the three Tabbycat areas through the same proxy a browser uses, with
+ * one real session. Each area is reported separately: this is what catches an
+ * instance whose welcome page works but whose admin or assistant page 404s.
+ */
+export async function probeTabbycatAreas(
+  instance: InstanceRow,
+): Promise<{ public: AccessLayer; assistant: AccessLayer; admin: AccessLayer }> {
+  const unavailable = (detail: string): AccessLayer => ({ status: "failing", detail });
+  let signIn;
+  try {
+    signIn = await createTabbycatSignIn(instance);
+  } catch (err) {
+    const detail = `Lintel could not sign in to check the areas: ${err instanceof Error ? err.message : String(err)}`;
+    return { public: unavailable(detail), assistant: unavailable(detail), admin: unavailable(detail) };
+  }
+  const cookie = `${signIn.cookieName}=${encodeURIComponent(signIn.sessionKey)}`;
+  const check = async (label: string, suffix: string): Promise<AccessLayer> => {
+    const pathname = `/t/${instance.slug}/${suffix}`;
+    const { layer, response } = await probeRoute(instance, pathname, { cookie, internal: true });
+    if (!response) return layer;
+    const location = response.headers.get("location") ?? "";
+    if (response.status >= 300 && response.status < 400 && /login/i.test(location)) {
+      return { status: "failing", detail: `The ${label} page asked the signed-in user to log in again (${location}).` };
+    }
+    if (response.status === 404) {
+      return {
+        status: "failing",
+        detail: `The ${label} page returned 404 through ${pathname}. Tabbycat has no tournament at that address, or the URL prefix is wrong.`,
+      };
+    }
+    if (response.status >= 400) {
+      return { status: "failing", detail: `The ${label} page returned HTTP ${response.status}.` };
+    }
+    return { status: "ok", detail: `The ${label} page answered with HTTP ${response.status}.` };
+  };
+  const [publicArea, assistant, admin] = await Promise.all([
+    check("public", ""),
+    check("assistant", "assistant/"),
+    check("admin", "admin/"),
+  ]);
+  return { public: publicArea, assistant, admin };
+}
+
 export async function probeTournamentAccess(instance: InstanceRow): Promise<TournamentAccessReport> {
   const processAlive = Boolean(instance.pid) && (await isProcessAlive(instance.pid!));
   const process: AccessLayer = processAlive
@@ -197,15 +251,23 @@ export async function probeTournamentAccess(instance: InstanceRow): Promise<Tour
       ? await probeAuthenticatedAccess(instance)
       : { status: "unknown", detail: "Not checked because the tournament interface is not answering." };
 
+  const areas =
+    processAlive && publicRoute.status !== "failing"
+      ? await probeTabbycatAreas(instance)
+      : undefined;
+
   const layers = { process, local, publicRoute, authenticated };
   const failing = Object.values(layers).filter((layer) => layer.status === "failing");
-  const ok = failing.length === 0 && layers.publicRoute.status === "ok";
+  const areaFailures = areas ? Object.values(areas).filter((layer) => layer.status === "failing") : [];
+  const ok = failing.length === 0 && areaFailures.length === 0 && layers.publicRoute.status === "ok";
 
   const summary = ok
-    ? `Tabbycat is running and answers at ${config.baseUrl}/t/${instance.slug}/.`
+    ? `Tabbycat is running, and its public, assistant and admin pages all answer at ${config.baseUrl}/t/${instance.slug}/.`
     : failing.length > 0
       ? `The tournament interface is not working: ${failing[0]!.detail}`
-      : `The tournament process is running, but its public interface could not be confirmed: ${layers.publicRoute.detail}`;
+      : areaFailures.length > 0
+        ? `Part of the Tabbycat interface is not working: ${areaFailures[0]!.detail}`
+        : `The tournament process is running, but its public interface could not be confirmed: ${layers.publicRoute.detail}`;
 
-  return { layers, ok, summary };
+  return { layers, ...(areas ? { areas } : {}), ok, summary };
 }

@@ -194,6 +194,17 @@ function RequestRow({ request }: { request: SetupRequestDto }) {
             </div>
           ))}
           {report.issues.length === 0 && <div className="text-moss-500">No problems found.</div>}
+          {report.importRun?.files && report.importRun.files.length > 0 && (
+            <div className="border-t border-line pt-1 text-haze">
+              Tabbycat created:{" "}
+              {report.importRun.files
+                .map((file) => `${file.kind} ${file.created}${file.skipped ? ` (${file.skipped} already present)` : ""}`)
+                .join(", ")}
+            </div>
+          )}
+          {report.importRun && !report.importRun.authoritative && report.importRun.note && (
+            <div className="text-amber-500">{report.importRun.note}</div>
+          )}
         </div>
       )}
     </div>
@@ -221,6 +232,7 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
   const [phase, setPhase] = useState<"idle" | "validating" | "validated" | "applying">("idle");
   const [report, setReport] = useState<ValidationReport | null>(null);
   const job = useJob(jobId);
+  const catalogue = useApi<{ items: string[]; notes: Record<string, string> }>("/api/setup/items");
 
   const uploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -337,6 +349,21 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
             row number and nothing at all is imported. You do not have to use files: Tabbycat lets you add people by
             hand too, and an empty tournament is normal until you do.
           </p>
+          <details className="rounded-md border border-line bg-ink-900/40 px-3 py-2 text-xs text-haze">
+            <summary className="cursor-pointer text-mist">Files Tabbycat accepts</summary>
+            <p className="mt-2">
+              One file per data type, named after it:{" "}
+              <span className="mono">
+                {(catalogue.data?.items ?? []).map((item) => `${item}.csv`).join(", ")}
+              </span>
+              . Tabbycat imports them in dependency order, so institutions before teams, rounds before motions.
+            </p>
+            {Object.entries(catalogue.data?.notes ?? {}).map(([key, note]) => (
+              <p key={key} className="mt-1">
+                <strong className="text-mist">{key.replace(/_/g, " ")}:</strong> {note}
+              </p>
+            ))}
+          </details>
 
           <label
             className={`flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-line-strong bg-ink-900/40 px-4 py-6 text-sm hover:border-accent/50 hover:text-mist ${
@@ -426,6 +453,22 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
                   <div className="text-xs text-moss-500">No problems found.</div>
                 )}
               </div>
+              {report.importRun && (
+                <div className="mt-2 border-t border-line pt-2 text-xs text-haze">
+                  {report.importRun.authoritative ? (
+                    report.importRun.tabbycatOk ? (
+                      <span className="text-moss-500">
+                        Tabbycat checked these files against its own models and accepted them. Nothing is saved until
+                        you press “Add to the tournament”.
+                      </span>
+                    ) : (
+                      <span className="text-rose-500">Tabbycat rejected these files.</span>
+                    )
+                  ) : (
+                    <span className="text-amber-500">{report.importRun.note}</span>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

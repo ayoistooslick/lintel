@@ -1,11 +1,8 @@
-import path from "node:path";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { config } from "../config";
 import { getDb, json, now, parseJson } from "../db";
 import { getInstance, releaseInstancePort, updateInstance, type InstanceRow } from "../instances/service";
-import { instanceEnv, instancePaths } from "../tabbycat/runtime";
-import { venvDir, type Emit } from "../tabbycat/prepare";
-import { runCommandOrThrow } from "../tabbycat/exec";
+import type { Emit } from "../tabbycat/prepare";
+import { checkImportWithTabbycat, runImport, type ImportFile } from "../tabbycat/import";
 import {
   readTournamentConfig,
   validateTournamentChanges,
@@ -33,7 +30,7 @@ import { createBackup, restoreBackup, deleteBackupFile, pruneBackups } from "../
 import { deleteUploadObject, getUpload, readUploadText } from "../storage/uploads";
 import { runInstanceDiagnostics } from "../diagnostics/health";
 import { finishMaintenanceTask, startMaintenanceTask } from "../maintenance/tasks";
-import { IMPORT_ITEM_KINDS, validateUploads, type ImportItemKind } from "../setup/csv";
+import { IMPORT_ITEM_KINDS, detectKind, validateUploads } from "../setup/csv";
 import { newId } from "../lib/ids";
 import type { JobRow } from "./queue";
 import type { ValidationReport } from "../../shared/types";
@@ -329,10 +326,51 @@ const setupValidate: JobHandler = async ({ payload, emit }) => {
   let report: ValidationReport;
   if (request.kind === "import") {
     const files = await Promise.all((reqPayload.uploads ?? []).map((uploadId) => readUploadedCsv(uploadId)));
-    report = validateUploads(files);
-    emit(`Validated ${report.files.length} file(s): ${report.issues.filter((i) => i.severity === "error").length} error(s)`, {
-      step: "validate",
-    });
+    // 1. Lintel's early check, using the instance's own Tabbycat version.
+    report = validateUploads(files, instance.tabbycat_version);
+    const errors = report.issues.filter((i) => i.severity === "error").length;
+    emit(`Checked ${report.files.length} file(s) with Lintel's rules: ${errors} error(s)`, { step: "validate" });
+
+    // 2. The authoritative check: the instance imports the files for real
+    // inside a transaction, then rolls it back. Nothing is written.
+    if (report.ok) {
+      const importFiles = files.map((file) => ({
+        kind: detectKind(file.filename)!,
+        text: file.text,
+      })) as ImportFile[];
+      emit("Asking Tabbycat to check the files against its own models", { step: "validate" });
+      const check = await checkImportWithTabbycat(instance, importFiles);
+      report.importRun = {
+        authoritative: check.available,
+        tabbycatOk: check.ok,
+        finishedAt: now(),
+        issues: check.issues,
+        ...(check.available
+          ? {}
+          : { note: `Lintel could not ask the tournament to check the files: ${check.error ?? "unknown error"}` }),
+      };
+      if (check.available && !check.ok) {
+        report.ok = false;
+        report.issues.push(
+          ...(check.issues.length > 0
+            ? check.issues
+            : [{ severity: "error" as const, message: check.error ?? "Tabbycat rejected these files." }]),
+        );
+        emit(`Tabbycat rejected ${check.issues.length} row(s); nothing was saved`, {
+          level: "warning",
+          step: "validate",
+        });
+      } else if (!check.available) {
+        report.issues.push({
+          severity: "warning",
+          message:
+            `The files passed Lintel's checks, but the tournament could not be asked to check them ` +
+            `(${check.error ?? "unknown error"}). Tabbycat will still validate every row during the import.`,
+        });
+      } else {
+        emit("Tabbycat accepted the files; nothing has been written yet", { step: "validate" });
+      }
+    }
   } else {
     report = await validateConfigureRequest(instance, reqPayload, emit);
   }
@@ -520,90 +558,56 @@ const setupImport: JobHandler = async ({ job, payload, emit, heartbeat }) => {
   const reqPayload = parseJson<{ uploads?: string[] }>(request.payload, {});
   await getDb().run("UPDATE setup_requests SET status = 'running', job_id = ? WHERE id = ?", job.id, requestId);
 
-  try {
+      try {
     const files = await Promise.all((reqPayload.uploads ?? []).map((uploadId) => readUploadedCsv(uploadId)));
-    const report = validateUploads(files);
+    // Re-run the early check with the instance's version, so a queued import
+    // cannot bypass the rules the validate step applied.
+    const report = validateUploads(files, instance.tabbycat_version);
     if (!report.ok) {
       throw new Error(`Validation failed with ${report.issues.filter((i) => i.severity === "error").length} error(s)`);
     }
     heartbeat();
 
-    const stagingDir = path.join(instancePaths(instance).importDir, requestId);
-    rmSync(stagingDir, { recursive: true, force: true });
-    mkdirSync(stagingDir, { recursive: true });
-    writeFileSync(path.join(stagingDir, ".importer"), "anorak\n");
-
-    const items: string[] = [];
-    for (const file of files) {
-      const kind = file.filename.toLowerCase().replace(/\.csv$/, "") as ImportItemKind;
-      // Tabbycat's anorak importer requires the file to end with a blank line;
-      // everything else is written through exactly as uploaded, so what was
-      // validated is precisely what gets imported.
-      const normalized = file.text.replace(/\s*$/, "\n\n");
-      writeFileSync(path.join(stagingDir, `${kind}.csv`), normalized);
-      items.push(kind);
-    }
-
-    emit(`Importing ${items.join(", ")} into ${instance.slug}`, { step: "import" });
-    const venvPython = path.join(venvDir(instance.tabbycat_version), "bin", "python");
-
-    // Tabbycat's importtournament recreates its default permission groups every
-    // time it runs, even with --keep-existing, so re-importing into an existing
-    // tournament fails on the unique (name, tournament) constraint. Remove just
-    // the default groups first (the import recreates them); custom groups are
-    // left untouched.
-    await runCommandOrThrow(
-      venvPython,
-      [
-        "manage.py",
-        "shell",
-        "-c",
-        [
-          "from django.utils.translation import gettext as _t",
-          "from users.groups import all_groups",
-          "from users.models import Group",
-          `names = [_t(g.name) for g in all_groups()]`,
-          `Group.objects.filter(tournament__slug=${JSON.stringify(instance.slug)}, name__in=names).delete()`,
-        ].join("\n"),
-      ],
-      {
-        cwd: instancePaths(instance).djangoDir,
-        timeoutMs: 60_000,
-        env: instanceEnv(instance),
-      },
-    );
-    await runCommandOrThrow(
-      venvPython,
-      [
-        "manage.py",
-        "importtournament",
-        // Tabbycat takes the list of items to import as positional arguments
-        // (there is no --items flag). Options must come before the positional
-        // path and items, or argparse rejects the trailing names.
-        "--importer",
-        "anorak",
-        "--keep-existing",
-        "--slug",
-        instance.slug,
-        stagingDir,
-        ...items,
-      ],
-      {
-        cwd: instancePaths(instance).djangoDir,
-        timeoutMs: 600_000,
-        env: instanceEnv(instance),
-        onLine: (line) => emit(line, { level: "debug", step: "import" }),
-      },
-    );
+    const importFiles = files.map((file) => ({ kind: detectKind(file.filename)!, text: file.text })) as ImportFile[];
+    const outcome = await runImport(instance, importFiles, emit);
     heartbeat();
 
+    // Record what Tabbycat actually did. The request is only marked succeeded
+    // when the instance's own command exited cleanly with no rejected rows.
+    report.importRun = {
+      authoritative: true,
+      tabbycatOk: outcome.ok,
+      finishedAt: now(),
+      files: outcome.files,
+      issues: outcome.issues,
+    };
+    if (!outcome.ok) {
+      const message = outcome.error ?? "Tabbycat refused the import";
+      await getDb().run(
+        "UPDATE setup_requests SET status = 'failed', validation_report = ?, error = ?, updated_at = ? WHERE id = ?",
+        json(report),
+        message.slice(0, 4000),
+        now(),
+        requestId,
+      );
+      emit(`Import failed: ${message}`, { level: "error", step: "import" });
+      throw new Error(message);
+    }
+
+    const created = outcome.files.reduce((total, file) => total + file.created, 0);
+    const skipped = outcome.files.reduce((total, file) => total + file.skipped, 0);
     await getDb().run(
-      "UPDATE setup_requests SET status = 'succeeded', error = NULL, updated_at = ? WHERE id = ?",
+      "UPDATE setup_requests SET status = 'succeeded', validation_report = ?, error = NULL, updated_at = ? WHERE id = ?",
+      json(report),
       now(),
       requestId,
     );
-    emit("Data import complete", { step: "import" });
-    return { items };
+    emit(
+      `Import complete: ${created} record(s) created` +
+        (skipped > 0 ? `, ${skipped} already present and skipped` : ""),
+      { step: "import" },
+    );
+    return { files: outcome.files, created, skipped };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     await getDb().run(

@@ -33,7 +33,7 @@ export const DEPLOY_STAGE_LABELS: Record<DeployStage, string> = {
   static: "Static files collected",
   tournament: "Tournament created in Tabbycat",
   start: "Tabbycat server started",
-  health: "Health check passed",
+  health: "Tournament route and health verified",
 };
 
 export interface DeployStageEntry {
@@ -89,8 +89,12 @@ export async function failDeployStage(
     const history = parseJson<DeployStageEntry[]>(row?.deploy_stage_history ?? "[]", []);
     if (stage) {
       const last = history[history.length - 1];
-      if (last && last.stage === stage) last.ok = false;
-      else history.push({ stage, label: DEPLOY_STAGE_LABELS[stage], at: now(), ok: false });
+      if (last && last.stage === stage) {
+        last.ok = false;
+        last.label = `${DEPLOY_STAGE_LABELS[stage]} failed`;
+      } else {
+        history.push({ stage, label: `${DEPLOY_STAGE_LABELS[stage]} failed`, at: now(), ok: false });
+      }
     }
     await tx.run(
       "UPDATE instances SET deploy_stage_history = ?, deploy_stage_at = ?, last_error = ? WHERE id = ?",

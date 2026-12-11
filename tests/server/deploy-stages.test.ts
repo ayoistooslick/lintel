@@ -53,6 +53,7 @@ describe("deployment stage reporting", () => {
     const report = readDeployStage((await getInstance(row.id))!);
     expect(report.stage).toBe("frontend");
     expect(report.history.at(-1)?.ok).toBe(false);
+    expect(report.history.at(-1)?.label).toBe("Front-end assets prepared failed");
     expect((await getInstance(row.id))?.last_error).toContain("build-vue");
   });
 

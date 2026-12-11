@@ -241,6 +241,28 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
       );
     }
 
+    // importtournament creates the preferences it needs for its import, but
+    // Tabbycat's dynamic-preferences registry also contains defaults that are
+    // created lazily on the first page request. Warm the complete registry
+    // while deployment is still in a controlled management process so the
+    // first browser request cannot time out creating rows in Gunicorn.
+    emit("Initializing Tabbycat tournament preferences", { step: "tournament" });
+    await runManage(
+      instance,
+      [
+        "shell",
+        "-c",
+        [
+          "from tournaments.models import Tournament",
+          `tournament = Tournament.objects.get(slug=${JSON.stringify(instance.slug)})`,
+          "tournament.preferences.all()",
+          "print('LINTEL_PREFERENCES_INITIALIZED=1')",
+        ].join("\n"),
+      ],
+      emit,
+      "tournament",
+    );
+
     await recordDeployStage(instanceId, "start");
     emit("Starting the application server", { step: "start" });
     const pid = await startInstanceProcess(instance);

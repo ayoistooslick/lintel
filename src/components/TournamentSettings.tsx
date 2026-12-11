@@ -442,9 +442,10 @@ export function TournamentSettings({ instance }: { instance: InstanceDto }) {
               }}
               aria-invalid={fieldIssues.has("name") || undefined}
               aria-describedby="tournament-name-help"
+              maxLength={25}
             />
             <p className="text-xs text-haze" id="tournament-name-help">
-              Shown to everyone who opens the tournament, e.g. “Northern Open 2026”.
+              Shown to everyone who opens the tournament, e.g. “Northern Open 2026”. Up to 25 characters.
             </p>
             {fieldIssues.has("name") && (
               <p className="text-xs text-rose-500">{fieldIssues.get("name")}</p>

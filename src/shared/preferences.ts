@@ -462,13 +462,21 @@ export function validatePreferenceRelationships(
   return issues;
 }
 
-/** Validate a tournament name the way Tabbycat's model does. */
+/**
+ * Validate a tournament name the way Tabbycat stores it.
+ *
+ * Tabbycat v2.12.1 creates a tournament through `manage.py importtournament`,
+ * which writes both the display name and a derived short name. The short-name
+ * column holds 25 characters. Lintel keeps the display name inside the same
+ * 25-character limit, so a name can never produce a short name that Postgres
+ * rejects while the deployment is half finished.
+ */
 export function validateTournamentName(
   name: string,
   field: "name" | "shortName" = "name",
 ): { ok: true; value: string } | { ok: false; message: string } {
   const value = name.trim();
-  const limit = field === "name" ? 100 : 25;
+  const limit = 25;
   const label = field === "name" ? "Tournament name" : "Short name";
   if (field === "name" && value === "") {
     return { ok: false, message: "Enter a tournament name." };
@@ -477,6 +485,20 @@ export function validateTournamentName(
     return { ok: false, message: `${label} must be ${limit} characters or fewer (currently ${value.length}).` };
   }
   return { ok: true, value };
+}
+
+/**
+ * Pick a short name that Tabbycat's 25-character column can always store.
+ *
+ * New tournaments use their own name. Rows created before the length limit
+ * may still have a longer name, and their slug can be up to 50 characters, so
+ * fall back to a trimmed slug instead of sending a value the database rejects.
+ */
+export function tabbycatShortName(name: string, slug: string): string {
+  const trimmedName = name.trim();
+  if (trimmedName.length > 0 && trimmedName.length <= 25) return trimmedName;
+  const base = slug.trim() || trimmedName;
+  return base.slice(0, 25).replace(/[-\s]+$/, "");
 }
 
 /** Look up the current value of a preference inside a loaded configuration. */

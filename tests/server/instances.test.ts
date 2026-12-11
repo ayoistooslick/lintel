@@ -12,7 +12,7 @@ import {
   releaseInstancePort,
   toInstanceDto,
 } from "../../src/server/instances/service";
-import { freshDb, insertUserDirect } from "./helpers";
+import { api, createUser, freshDb, insertUserDirect, makeApp } from "./helpers";
 
 describe("instances service", () => {
   beforeEach(async () => await freshDb());
@@ -47,6 +47,80 @@ describe("instances service", () => {
     });
     expect(second.port).toBe(config.portRangeStart + 1);
     expect(await allocatePort()).toBeGreaterThan(second.port);
+  });
+
+  test("createInstanceRow rejects a name longer than Tabbycat's 25-character limit", async () => {
+    const userId = await insertUserDirect("longname@example.test");
+    await expect(createInstanceRow({
+        userId,
+        name: "Regent Debate Championship",
+        slug: "regent-debate-championship",
+        version: config.defaultTabbycatVersion,
+        rounds: 5,
+        dir: "/tmp/regent",
+      }),
+    ).rejects.toThrow(/25 characters or fewer/);
+    expect(await listInstancesForUser(userId)).toEqual([]);
+  });
+
+  test("the create API trims the name and rejects 26 characters before storing anything", async () => {
+    const app = makeApp();
+    const user = await createUser(app);
+
+    const rejected = await api(app, "POST", "/api/instances", {
+      user,
+      body: { name: "Regent Debate Championship", slug: "regent-debate-championship" },
+    });
+    expect(rejected.status).toBe(422);
+    expect(await rejected.text()).toContain("25 characters or fewer");
+    expect(await listInstancesForUser(user.id)).toEqual([]);
+
+    const name = "x".repeat(25);
+    const accepted = await api(app, "POST", "/api/instances", {
+      user,
+      body: { name: `  ${name}  `, slug: "trimmed-name" },
+    });
+    // Hosting availability decides 201 vs 422, but the record must exist with
+    // the trimmed, accepted name either way.
+    expect([201, 422]).toContain(accepted.status);
+    const rows = await listInstancesForUser(user.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.name).toBe(name);
+  });
+
+  test("a failed tournament can be renamed in Lintel, then rebuilt", async () => {
+    const app = makeApp();
+    const user = await createUser(app);
+    // Simulate a row created before the length limit: 26 characters, with a
+    // deployment that never finished, so Tabbycat has no tournament to rename.
+    const instance = await createInstanceRow({
+      userId: user.id,
+      name: "Regent Debate Champions",
+      slug: "regent-debate",
+      version: config.defaultTabbycatVersion,
+      rounds: 5,
+      dir: "/tmp/regent-debate",
+    });
+    await getDb().run(
+      "UPDATE instances SET name = 'Regent Debate Championship', status = 'failed', deploy_stage = 'tournament' WHERE id = ?",
+      instance.id,
+    );
+
+    const tooLong = await api(app, "PATCH", `/api/instances/${instance.id}`, {
+      user,
+      body: { name: "y".repeat(26) },
+    });
+    expect(tooLong.status).toBe(422);
+
+    const renamed = await api(app, "PATCH", `/api/instances/${instance.id}`, {
+      user,
+      body: { name: "Regent Debate Champions" },
+    });
+    expect(renamed.status).toBe(200);
+    const body = (await renamed.json()) as { instance: { id: string; name: string; canRebuild: { safe: boolean } } };
+    expect(body.instance.id).toBe(instance.id);
+    expect(body.instance.name).toBe("Regent Debate Champions");
+    expect(body.instance.canRebuild.safe).toBe(true);
   });
 
   test("duplicate slugs are rejected", async () => {

@@ -20,6 +20,7 @@ import { createBackup, listBackups } from "../maintenance/backups";
 import { runInstanceDiagnostics } from "../diagnostics/health";
 import { readUploadForImport } from "./attachments";
 import { createUpload } from "../storage/uploads";
+import { validateTournamentName } from "../../shared/preferences";
 
 const log = createLogger("ai-tools");
 
@@ -193,7 +194,7 @@ async function findTournaments(userId: string): Promise<{ text: string }> {
 async function createTournament(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
   const name = String(args.name ?? "").trim();
   if (name.length < 3) throw new ToolError("A tournament needs a name of at least 3 characters.");
-  if (name.length > 100) throw new ToolError("Tournament names must be 100 characters or fewer.");
+  if (name.length > 25) throw new ToolError("Tournament names must be 25 characters or fewer for Tabbycat.");
   const version = String(args.version ?? config.defaultTabbycatVersion);
   if (!config.tabbycatVersions.includes(version)) {
     throw new ToolError(`Version must be one of: ${config.tabbycatVersions.join(", ")}`);
@@ -320,6 +321,10 @@ async function changeSettings(userId: string, args: Record<string, unknown>): Pr
     args.shortName === undefined || args.shortName === null ? undefined : String(args.shortName).trim();
   if (changes.length === 0 && !name && !shortName) {
     throw new ToolError("Give at least one change: a `changes` list, a `name`, or a `shortName`.");
+  }
+  if (name !== undefined) {
+    const checked = validateTournamentName(name, "name");
+    if (!checked.ok) throw new ToolError(checked.message);
   }
 
   const requestId = await recordRequest(userId, instance, "configure", { name, shortName, changes });
@@ -648,7 +653,7 @@ export const toolCatalog: ToolSpec[] = [
           "Create and start a brand-new tournament (a real Tabbycat installation). It begins empty: no teams, speakers or venues. Waits for creation and reports the live address.",
         parameters: properties(
           {
-            name: { type: "string", description: "Human-readable tournament name" },
+            name: { type: "string", description: "Human-readable tournament name (25 characters max)" },
             slug: { type: "string", description: "Optional short address identifier (lowercase letters, numbers, dashes)" },
             version: { type: "string", description: `Tabbycat version; one of: ${config.tabbycatVersions.join(", ")}` },
             rounds: { type: "integer", description: "Number of preliminary rounds (1-20)" },

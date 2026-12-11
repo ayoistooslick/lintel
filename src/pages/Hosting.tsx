@@ -65,8 +65,8 @@ export function HostingPage() {
             <div className="sm:col-span-2">
               <ErrorBanner message={formError} />
             </div>
-            <Field label="Tournament name" hint="Shown inside Tabbycat, e.g. “Open Championship 2026”.">
-              <Input value={name} onChange={(e) => setName(e.target.value)} required placeholder="Northern Open 2026" maxLength={100} />
+            <Field label="Tournament name" hint="Shown inside Tabbycat, e.g. “Northern Open 2026”. Up to 25 characters.">
+              <Input value={name} onChange={(e) => setName(e.target.value)} required placeholder="Northern Open 2026" maxLength={25} />
             </Field>
             <Field label="Web address" hint="Short and memorable. Leave it blank and Lintel picks one from the name.">
               <Input

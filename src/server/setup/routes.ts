@@ -73,7 +73,7 @@ const configureSchema = z.object({
     .string()
     .trim()
     .min(1, "Enter a tournament name.")
-    .max(100, "Tournament names must be 100 characters or fewer.")
+    .max(25, "Tournament names must be 25 characters or fewer for Tabbycat.")
     .optional(),
   shortName: z
     .string()

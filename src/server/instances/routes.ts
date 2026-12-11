@@ -60,7 +60,12 @@ const createSchema = z.object({
 });
 
 const patchSchema = z.object({
-  name: z.string().trim().min(1).max(100).optional(),
+  name: z
+    .string()
+    .trim()
+    .min(1, "Name is required")
+    .max(25, "Name must be 25 characters or fewer for Tabbycat")
+    .optional(),
   isPublic: z.boolean().optional(),
 });
 

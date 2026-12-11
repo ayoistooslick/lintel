@@ -392,9 +392,9 @@ def main():
             if name == "":
                 issues.append({"field": "name", "severity": "error",
                                "message": "Tournament name: enter a name."})
-            elif len(name) > 100:
+            elif len(name) > 25:
                 issues.append({"field": "name", "severity": "error",
-                               "message": "Tournament name: use 100 characters or fewer."})
+                               "message": "Tournament name: use 25 characters or fewer."})
         short_name = payload.get("shortName")
         if short_name is not None:
             short_name = str(short_name).strip()

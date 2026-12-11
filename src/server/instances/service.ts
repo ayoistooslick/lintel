@@ -5,6 +5,7 @@ import { conflict, validationFailed } from "../lib/errors";
 import { createLogger } from "../lib/logger";
 import { canRebuildInstance, readDeployStage } from "./stages";
 import type { HealthStatus, InstanceDto, InstanceStatus } from "../../shared/types";
+import { validateTournamentName } from "../../shared/preferences";
 
 const log = createLogger("instances");
 
@@ -172,6 +173,8 @@ export async function createInstanceRow(input: {
   dir: string;
 }): Promise<InstanceRow> {
   assertValidSlug(input.slug);
+  const checkedName = validateTournamentName(input.name, "name");
+  if (!checkedName.ok) throw validationFailed(checkedName.message);
   const id = newId("ins");
   try {
     await transaction(async (tx) => {
@@ -195,7 +198,7 @@ export async function createInstanceRow(input: {
          VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', NULL, 0, ?, 'unknown', '', NULL, NULL, NULL, ?, ?, NULL, ?)`,
         id,
         input.userId,
-        input.name,
+        checkedName.value,
         input.slug,
         input.version,
         input.rounds,

@@ -8,7 +8,21 @@ import { getObjectStore } from "../storage";
 export function registerMetaRoutes(app: Hono<AppEnv>) {
   app.get("/api/health", async (c) => {
     const database = await checkDatabase();
-    return c.json({ ok: database.ok, service: "lintel", time: new Date().toISOString() });
+    // The hosting platform's commit, when it provides one. This makes a deploy
+    // verifiable from outside: the running process reports the exact code it
+    // was built from, not just that it answered.
+    const commit = (
+      process.env.RENDER_GIT_COMMIT ??
+      process.env.VERCEL_GIT_COMMIT_SHA ??
+      process.env.LINTEL_BUILD_COMMIT ??
+      ""
+    ).trim();
+    return c.json({
+      ok: database.ok,
+      service: "lintel",
+      commit: commit || null,
+      time: new Date().toISOString(),
+    });
   });
 
   /**

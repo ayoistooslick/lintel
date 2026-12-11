@@ -17,6 +17,7 @@ import { getInstance, updateInstance, type InstanceRow } from "../instances/serv
 import { dropInstanceDatabase, ensureInstanceDatabase, ensurePostgresReady, postgresAcceptingConnectionsLocal } from "../tabbycat/postgres";
 import { ensureTabbycatAdmin } from "../tabbycat/admin";
 import { probeTournamentAccess } from "../tabbycat/access";
+import { tabbycatShortName } from "../../shared/preferences";
 
 const GIT_ENV = {
   GIT_CONFIG_COUNT: "1",
@@ -230,7 +231,10 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
           "--name",
           instance.name,
           "--short-name",
-          instance.slug,
+          // Tabbycat's short_name column holds 25 characters. The slug can be
+          // longer, and rows created before the length limit may have a long
+          // name, so derive a value the database always accepts.
+          tabbycatShortName(instance.name, instance.slug),
           "--auto-rounds",
           String(instance.rounds),
           "--force",

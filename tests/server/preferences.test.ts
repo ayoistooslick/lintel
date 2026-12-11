@@ -6,6 +6,7 @@ import {
   safeReturnPath,
   validatePreferenceChanges,
   validatePreferenceRelationships,
+  tabbycatShortName,
   validateTournamentName,
   type PreferenceMeta,
   type PreferenceType,
@@ -258,17 +259,39 @@ describe("relationships between settings", () => {
 });
 
 describe("tournament names", () => {
-  test("names are trimmed and length limits match the model", async () => {
+  test("names are trimmed and kept within Tabbycat's 25-character column", async () => {
     expect(validateTournamentName("  Northern Open  ", "name")).toEqual({
       ok: true,
       value: "Northern Open",
     });
     expect(validateTournamentName("", "name").ok).toBe(false);
-    expect(validateTournamentName("x".repeat(101), "name").ok).toBe(false);
-    expect(validateTournamentName("x".repeat(100), "name").ok).toBe(true);
+    expect(validateTournamentName(" ".repeat(26), "name").ok).toBe(false);
+    expect(validateTournamentName("x".repeat(26), "name")).toEqual({
+      ok: false,
+      message: "Tournament name must be 25 characters or fewer (currently 26).",
+    });
+    expect(validateTournamentName("x".repeat(25), "name")).toEqual({
+      ok: true,
+      value: "x".repeat(25),
+    });
+    // Surrounding whitespace is not counted against the limit.
+    expect(validateTournamentName(`  ${"x".repeat(25)}  `, "name")).toEqual({
+      ok: true,
+      value: "x".repeat(25),
+    });
     expect(validateTournamentName("x".repeat(26), "shortName").ok).toBe(false);
     // A short name may be cleared deliberately.
     expect(validateTournamentName("", "shortName")).toEqual({ ok: true, value: "" });
+  });
+
+  test("a derived short name always fits the 25-character column", async () => {
+    expect(tabbycatShortName("Northern Open", "northern-open")).toBe("Northern Open");
+    expect(tabbycatShortName("Northern Open", "northern-open").length).toBeLessThanOrEqual(25);
+    const long = tabbycatShortName("Regent Debate Championship", "regent-debate-championship");
+    expect(long.length).toBeLessThanOrEqual(25);
+    expect(long.length).toBeGreaterThan(0);
+    // Older rows may have a long name but a short slug; use the slug.
+    expect(tabbycatShortName("x".repeat(40), "regent")).toBe("regent");
   });
 });
 

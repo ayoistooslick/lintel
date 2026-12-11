@@ -184,9 +184,10 @@ describe("setup engine", () => {
 
     const longName = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
       user,
-      body: { kind: "configure", name: "x".repeat(101), changes: [] },
+      body: { kind: "configure", name: "Regent Debate Championship", changes: [] },
     });
     expect(longName.status).toBe(422);
+    expect(await longName.text()).toContain("25 characters or fewer");
 
     const namelessChange = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
       user,
@@ -213,6 +214,16 @@ describe("setup engine", () => {
     const rows = await getDb().query("SELECT COUNT(*) AS c FROM setup_requests WHERE instance_id = ?")
       .get(instance.id) as { c: number };
     expect(rows.c).toBe(0);
+
+    // 25 characters is allowed, and the surrounding whitespace is removed
+    // before the check and before the value is stored.
+    const trimmed = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
+      user,
+      body: { kind: "configure", name: `  ${"x".repeat(25)}  `, changes: [] },
+    });
+    expect(trimmed.status).toBe(201);
+    const stored = (await trimmed.json()) as { request: { payload: { name: string } } };
+    expect(stored.request.payload.name).toBe("x".repeat(25));
   });
 
   test("upload endpoint only accepts supported csv names", async () => {

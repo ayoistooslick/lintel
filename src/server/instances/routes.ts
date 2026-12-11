@@ -47,7 +47,7 @@ const createSchema = z.object({
     .string()
     .trim()
     .min(1, "Name is required")
-    .max(100)
+    .max(25, "Name must be 25 characters or fewer for Tabbycat")
     .refine((v) => !v.startsWith("-"), "Name cannot start with a dash"),
   slug: z
     .string()

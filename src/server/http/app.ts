@@ -14,6 +14,7 @@ import {
 import { registerAuthRoutes } from "../auth/routes";
 import { registerAccountRoutes } from "../account/routes";
 import { registerInstanceRoutes } from "../instances/routes";
+import { registerTournamentRoutes } from "../instances/tournamentRoutes";
 import { registerSetupRoutes } from "../setup/routes";
 import { registerMaintenanceRoutes } from "../maintenance/routes";
 import { registerAdminRoutes } from "../admin/routes";
@@ -138,6 +139,7 @@ export function createApp(): Hono<AppEnv> {
   registerAuthRoutes(app);
   registerAccountRoutes(app);
   registerInstanceRoutes(app);
+  registerTournamentRoutes(app);
   registerSetupRoutes(app);
   registerMaintenanceRoutes(app);
   registerAdminRoutes(app);

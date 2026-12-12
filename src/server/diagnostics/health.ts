@@ -6,6 +6,7 @@ import type { InstanceRow } from "../instances/service";
 import { isProcessAlive } from "../tabbycat/exec";
 import { probeInstance, instancePaths } from "../tabbycat/runtime";
 import { probeAuthenticatedAccess, probePublicRoute, probeTabbycatAreas } from "../tabbycat/access";
+import { handleTournamentRequest } from "../http/proxy";
 import { instanceDbName, isPostgresAvailableForHosting, runInstanceSql } from "../tabbycat/postgres";
 
 /**
@@ -86,6 +87,58 @@ async function publicRouteCheck(instance: InstanceRow): Promise<HealthCheckItem>
   );
 }
 
+/**
+ * A public Tabbycat page that is easy to miss: the motions and info-slide tab.
+ * It is checked on its own because the welcome page can work while this page
+ * returns an error, and that is exactly what an organiser reports as "the motion
+ * information is broken". The real status and the tournament's own log line are
+ * reported, so the page is never replaced with a generic failure.
+ */
+async function motionsPageCheck(instance: InstanceRow): Promise<HealthCheckItem> {
+  const path = `/t/${instance.slug}/motions/`;
+  try {
+    const url = new URL(`http://127.0.0.1${path}`);
+    const res = await handleTournamentRequest(new Request(url, { headers: { "user-agent": "lintel-health-check" } }), url, {
+      instance,
+      internal: true,
+    });
+    if (!res) {
+      return item("motions", "Public motions and info slides", "failing", "Lintel did not route the motions page to the tournament.");
+    }
+    if (res.status >= 500) {
+      const body = await res.text().catch(() => "");
+      const known = /ValueError: ([^\n]+)/.exec(body)?.[1];
+      const logged = recentLogErrors(instance).sample;
+      return item(
+        "motions",
+        "Public motions and info slides",
+        "failing",
+        `The page returned HTTP ${res.status}.${known ? ` Tabbycat reported: ${known.trim()}` : ""}${logged ? ` Last log line: ${logged}` : " The technical log on the tournament page has the full traceback."}`,
+        "Open the Motions tab on the tournament page to read the error, then rebuild the tournament from Hosting if it persists.",
+      );
+    }
+    if (res.status === 404 || res.status === 403) {
+      return item(
+        "motions",
+        "Public motions and info slides",
+        "attention",
+        `The page is turned off for this tournament (HTTP ${res.status}). Turn on “Public motions” in the tournament's public settings to publish them.`,
+      );
+    }
+    if (res.status >= 400) {
+      return item("motions", "Public motions and info slides", "attention", `The page answered with HTTP ${res.status}.`);
+    }
+    return item("motions", "Public motions and info slides", "ok", `Served by Tabbycat (HTTP ${res.status}).`);
+  } catch (err) {
+    return item(
+      "motions",
+      "Public motions and info slides",
+      "unknown",
+      `Could not check the page: ${err instanceof Error ? err.message : String(err)}.`,
+    );
+  }
+}
+
 /** The Tabbycat sign-in Lintel uses for "Open Tabbycat". */
 async function signInCheck(instance: InstanceRow): Promise<HealthCheckItem> {
   const layer = await probeAuthenticatedAccess(instance);
@@ -153,6 +206,7 @@ export async function runInstanceDiagnostics(instance: InstanceRow): Promise<Hea
   // "the tournament opens" is not enough to call the interface healthy.
   if (running && processAlive) {
     checks.push(await publicRouteCheck(instance));
+    checks.push(await motionsPageCheck(instance));
     checks.push(await signInCheck(instance));
     const areas = await probeTabbycatAreas(instance);
     const broken = Object.entries(areas).filter(([, layer]) => layer.status === "failing");
@@ -169,6 +223,7 @@ export async function runInstanceDiagnostics(instance: InstanceRow): Promise<Hea
     );
   } else {
     checks.push(item("route", "Public tournament address", "unknown", "Skipped because the tournament is not running."));
+    checks.push(item("motions", "Public motions and info slides", "unknown", "Skipped because the tournament is not running."));
     checks.push(item("signin", "Tabbycat sign-in", "unknown", "Skipped because the tournament is not running."));
     checks.push(item("areas", "Public, assistant and admin pages", "unknown", "Skipped because the tournament is not running."));
   }

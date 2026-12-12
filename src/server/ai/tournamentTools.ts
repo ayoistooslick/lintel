@@ -61,7 +61,7 @@ async function resolve(userId: string, raw: unknown): Promise<InstanceRow> {
 }
 
 function ready(instance: InstanceRow): InstanceRow {
-  if (!["running", "stopped", "error"].includes(instance.status)) {
+  if (!["running", "stopped", "failed", "error"].includes(instance.status)) {
     throw new ToolError(
       `${instance.name} is ${instance.status}. Wait for that to finish; rounds and motions can be managed once it has been created.`,
     );

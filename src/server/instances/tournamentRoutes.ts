@@ -32,7 +32,7 @@ async function ownedInstance(
   c: { req: { param: (k: string) => string } },
   userId: string,
   isAdmin: boolean,
-  roles: InstanceRow["status"][] = ["running", "stopped", "error"],
+  roles: InstanceRow["status"][] = ["running", "stopped", "failed", "error"],
 ): Promise<InstanceRow> {
   const instance = await getInstance(c.req.param("id"));
   if (!instance) throw notFound("That tournament does not exist.");

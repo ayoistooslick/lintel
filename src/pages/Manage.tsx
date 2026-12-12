@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   ExternalLink,
+  Play,
   Plus,
   ScrollText,
   Trophy,
@@ -66,17 +67,23 @@ type Tab = "motions" | "rounds" | "results";
 export function ManagePage() {
   const { id } = useParams<{ id: string }>();
   const instance = useApi<{ instance: InstanceDto }>(id ? `/api/instances/${id}` : null, { pollMs: 15000 });
+  const info = instance.data?.instance;
+  const canManage = Boolean(info && ["running", "stopped", "failed", "error"].includes(info.status));
   // Each refresh starts a short-lived Django process inside the tournament.
   // Polling every minute is enough for a page a person is reading, and keeps
-  // the tournament's memory free for serving it.
-  const overview = useApi<{ overview: Overview }>(id ? `/api/instances/${id}/tournament` : null, { pollMs: 60000 });
+  // the tournament's memory free for serving it. A tournament that cannot be
+  // managed is not read at all, so the page shows one clear message instead of
+  // a request error on top of it.
+  const overview = useApi<{ overview: Overview }>(
+    id && canManage ? `/api/instances/${id}/tournament` : null,
+    { pollMs: 60000 },
+  );
   const [tab, setTab] = useState<Tab>("motions");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const data = overview.data?.overview;
-  const info = instance.data?.instance;
 
   const run = async (key: string, call: () => Promise<string>) => {
     setBusy(key);
@@ -96,7 +103,19 @@ export function ManagePage() {
   if (instance.error) return <ErrorBanner message={instance.error} />;
   if (!info) return <ErrorBanner message="This tournament could not be found. It may have been deleted." />;
 
-  const canManage = ["running", "stopped", "error"].includes(info.status);
+  const start = async () => {
+    setBusy("start");
+    setError(null);
+    try {
+      await api.post(`/api/instances/${info.id}/actions`, { action: "start" });
+      instance.refresh();
+      setNotice("Starting the tournament. This page updates when it is ready.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "The tournament could not start. Try again.");
+    } finally {
+      setBusy(null);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -113,7 +132,7 @@ export function ManagePage() {
           </div>
           <p className="mt-1 text-sm text-haze">Rounds, motions, draws and results.</p>
         </div>
-        {info.status === "running" && (
+        {info.status === "running" ? (
           <a
             href={info.url}
             target="_blank"
@@ -123,7 +142,12 @@ export function ManagePage() {
             <ExternalLink className="h-4 w-4" />
             Open Tabbycat
           </a>
-        )}
+        ) : (info.status === "stopped" || info.status === "failed" || info.status === "error") ? (
+          <Button className="shrink-0" onClick={() => void start()} disabled={busy === "start"}>
+            <Play className="h-4 w-4" />
+            {busy === "start" ? "Starting…" : "Start tournament"}
+          </Button>
+        ) : null}
       </div>
 
       {!canManage && (
@@ -131,7 +155,7 @@ export function ManagePage() {
           message={
             info.status === "deploying"
               ? "This tournament is still being set up. Rounds and motions open when it finishes."
-              : "Start this tournament before you manage its rounds or motions."
+              : "This tournament is stopped. Start it to manage rounds, motions and results."
           }
         />
       )}

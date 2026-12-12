@@ -11,7 +11,7 @@ import {
   Users,
 } from "lucide-react";
 import { api, ApiError, useApi } from "../lib/api";
-import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Input, Spinner, StatusPill, TextArea } from "../components/ui";
+import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorBanner, Field, Input, Spinner, StatusPill, TextArea } from "../components/ui";
 import type { InstanceDto } from "../shared/types";
 
 interface RoundInfo {
@@ -65,8 +65,11 @@ type Tab = "motions" | "rounds" | "results";
 
 export function ManagePage() {
   const { id } = useParams<{ id: string }>();
-  const instance = useApi<{ instance: InstanceDto }>(id ? `/api/instances/${id}` : null, { pollMs: 5000 });
-  const overview = useApi<{ overview: Overview }>(id ? `/api/instances/${id}/tournament` : null, { pollMs: 8000 });
+  const instance = useApi<{ instance: InstanceDto }>(id ? `/api/instances/${id}` : null, { pollMs: 15000 });
+  // Each refresh starts a short-lived Django process inside the tournament.
+  // Polling every minute is enough for a page a person is reading, and keeps
+  // the tournament's memory free for serving it.
+  const overview = useApi<{ overview: Overview }>(id ? `/api/instances/${id}/tournament` : null, { pollMs: 60000 });
   const [tab, setTab] = useState<Tab>("motions");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -267,9 +270,10 @@ function MotionsPanel({
 }) {
   const motions = useApi<{ motions: MotionInfo[]; rounds: RoundInfo[]; publicPages: Overview["publicPages"] }>(
     `/api/instances/${instanceId}/motions`,
-    { pollMs: 15000 },
+    { pollMs: 60000 },
   );
   const [showForm, setShowForm] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<MotionInfo | null>(null);
   const [editing, setEditing] = useState<MotionInfo | null>(null);
   const [reference, setReference] = useState("");
   const [text, setText] = useState("");
@@ -328,6 +332,7 @@ function MotionsPanel({
     await run(`delete-${motion.id}`, async () => {
       await api.del(`/api/instances/${instanceId}/motions/${motion.id}`);
       motions.refresh();
+      setDeleteTarget(null);
       return `Deleted “${motion.reference}”.`;
     });
   };
@@ -454,7 +459,7 @@ function MotionsPanel({
                   <Button size="sm" variant="secondary" onClick={() => setEditing(motion)}>
                     Edit
                   </Button>
-                  <Button size="sm" variant="danger" onClick={() => void remove(motion)} disabled={busy === `delete-${motion.id}`}>
+                  <Button size="sm" variant="danger" onClick={() => setDeleteTarget(motion)} disabled={busy === `delete-${motion.id}`}>
                     {busy === `delete-${motion.id}` ? "Deleting…" : "Delete"}
                   </Button>
                 </div>
@@ -520,6 +525,23 @@ function MotionsPanel({
           </div>
         </div>
       </Card>
+
+      {deleteTarget && (
+        <ConfirmDialog
+          title={`Delete “${deleteTarget.reference}”?`}
+          danger
+          busy={busy === `delete-${deleteTarget.id}`}
+          confirmLabel="Delete motion"
+          body={
+            <>
+              <p>This removes the motion and its info slide from the tournament.</p>
+              <p className="mt-2">This cannot be undone.</p>
+            </>
+          }
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={() => void remove(deleteTarget)}
+        />
+      )}
     </div>
   );
 }
@@ -724,7 +746,7 @@ function RoundsPanel({
 }
 
 function ResultsPanel({ instanceId }: { instanceId: string }) {
-  const standings = useApi<Standings>(`/api/instances/${instanceId}/standings`, { pollMs: 15000 });
+  const standings = useApi<Standings>(`/api/instances/${instanceId}/standings`, { pollMs: 60000 });
   return (
     <Card title="Standings" actions={<span className="text-xs text-haze">Confirmed ballots only</span>}>
       {standings.loading && !standings.data && <Spinner label="Reading results…" />}

@@ -9,7 +9,6 @@ import type { InstanceRow } from "./service";
 import {
   TournamentOperationError,
   addVenue,
-  checkPublicPages,
   createDraw,
   deleteMotion,
   listParticipants,
@@ -101,8 +100,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
     const user = currentUser(c);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     try {
-      const listed = await readMotions(instance);
-      return c.json({ ...listed, publicPages: await checkPublicPages(instance) });
+      return c.json(await readMotions(instance));
     } catch (err) {
       operationError(err);
     }

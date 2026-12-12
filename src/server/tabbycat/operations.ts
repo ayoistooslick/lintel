@@ -197,7 +197,9 @@ def main():
         ]
 
     def motions():
-        return {"ok": True, "motions": all_motions(), "rounds": all_rounds()}
+        # The public page status is read in the same Django process as the list,
+        # so opening the Motions tab does not start a second interpreter.
+        return {"ok": True, "motions": all_motions(), "rounds": all_rounds(), "publicPages": check_public_pages()}
 
     def check_public_pages():
         """Ask this instance for its own public pages and keep the real reason."""
@@ -610,6 +612,7 @@ export function readTournamentOverview(instance: InstanceRow): Promise<Tournamen
 export interface MotionList {
   motions: MotionInfo[];
   rounds: RoundInfo[];
+  publicPages: PublicPageResult[];
 }
 
 export function readMotions(instance: InstanceRow): Promise<MotionList> {

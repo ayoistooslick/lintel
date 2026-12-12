@@ -13,6 +13,7 @@ import { isProcessAlive } from "./tabbycat/exec";
 import { probeInstance, writeInstanceSettings } from "./tabbycat/runtime";
 import { clearAllStaleMaintenanceTasks } from "./maintenance/tasks";
 import { enqueueJob, getJob } from "./jobs/queue";
+import { newId } from "./lib/ids";
 
 const log = createLogger("boot");
 
@@ -135,7 +136,10 @@ async function reconcileOne(instance: InstanceRow): Promise<void> {
         payload: { instanceId: instance.id, recovery: true },
         priority: 20,
         maxAttempts: 2,
-        idempotencyKey: `redeploy:${instance.id}`,
+        // A completed recovery must not block a later recovery after another
+        // Render filesystem loss. The pending query above prevents concurrent
+        // attempts; each distinct recovery may therefore use a fresh key.
+        idempotencyKey: `redeploy:${instance.id}:${newId("recovery").slice(9)}`,
       });
       await updateInstance(instance.id, { deploy_job_id: job.id });
       log.info("rebuilding a tournament whose runtime files are gone", { instance: instance.slug });

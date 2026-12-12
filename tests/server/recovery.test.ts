@@ -89,6 +89,29 @@ describe("tournament recovery after a host restart", () => {
     expect(job?.status).toBe("queued");
   });
 
+  test("a later filesystem loss can queue recovery after an earlier recovery succeeded", async () => {
+    const userId = await insertUserDirect("recovery-repeat@example.test");
+    const dir = mkdtempSync(path.join(tmpdir(), "lintel-repeat-"));
+    const instance = await instanceFor(userId, "recovery-repeat", dir);
+    const previous = await enqueueJob({
+      type: "instance.redeploy",
+      instanceId: instance.id,
+      idempotencyKey: `redeploy:${instance.id}:previous`,
+    });
+    await getDb().query("UPDATE jobs SET status = 'succeeded', finished_at = ?, updated_at = ? WHERE id = ?")
+      .run(now(), now(), previous.id);
+    await getDb().query("UPDATE instances SET status = 'running', pid = 999999 WHERE id = ?").run(instance.id);
+
+    await reconcileInstances();
+
+    const jobs = await getDb().query(
+      "SELECT id, status, idempotency_key FROM jobs WHERE instance_id = ? ORDER BY created_at",
+    ).all(instance.id) as { id: string; status: string; idempotency_key: string }[];
+    expect(jobs).toHaveLength(2);
+    expect(jobs[1]?.status).toBe("queued");
+    expect(jobs[1]?.idempotency_key).not.toBe(jobs[0]?.idempotency_key);
+  });
+
   test("a stopped tournament with its files intact is left stopped", async () => {
     const userId = await insertUserDirect("recovery-stopped@example.test");
     const dir = mkdtempSync(path.join(tmpdir(), "lintel-stopped-"));

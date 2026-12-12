@@ -109,6 +109,9 @@ export function registerMetaRoutes(app: Hono<AppEnv>) {
     return c.json({
       baseUrl: config.baseUrl,
       maxInstances: config.maxInstances,
+      /** Public addresses: the wildcard tournament domain and the community invite. */
+      tournamentDomain: config.tournamentDomain || null,
+      discordInviteUrl: config.discordInviteUrl || null,
       user: user ? { id: user.id, email: user.email, name: user.name, role: user.role } : null,
     });
   });

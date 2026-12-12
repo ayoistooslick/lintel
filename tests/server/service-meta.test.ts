@@ -57,6 +57,21 @@ describe("health endpoints", () => {
   });
 });
 
+describe("public settings", () => {
+  test("the meta endpoint exposes the tournament domain and the Discord invitation", async () => {
+    const res = await makeApp().request("/api/meta");
+    const body = (await res.json()) as {
+      tournamentDomain: string | null;
+      discordInviteUrl: string | null;
+      baseUrl: string;
+      user: unknown;
+    };
+    expect(body.tournamentDomain).toBe(config.tournamentDomain);
+    expect(body.discordInviteUrl).toMatch(/^https:\/\/discord\.gg\//);
+    expect(body.user).toBeNull();
+  });
+});
+
 describe("support link", () => {
   test("is reported as unavailable when no operator link is configured", async () => {
     const res = await makeApp().request("/api/support");

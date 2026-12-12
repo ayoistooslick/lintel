@@ -112,9 +112,21 @@ LINTEL_STORAGE_DRIVER=local
 # LINTEL_STORAGE_PREFIX=
 
 # --- Support page ------------------------------------------------------------------------------
-# A real, verified payment link (http/https). With no value the support page
-# states that contributions are not open rather than showing a dead button.
+# The OPay account details are printed in the app (src/shared/support.ts) and
+# need no configuration. This optional link adds an external payment page for
+# deployments that have a verified one.
 # LINTEL_SUPPORT_URL=
+
+# --- Tournament hostnames ----------------------------------------------------------------------
+# Every tournament is also served at <slug>.<domain>. The wildcard must point at
+# the frontend project, and the frontend must rewrite `/` on those hosts to the
+# API (see vercel.json). Default: lintel.goldens.dev.
+# LINTEL_TOURNAMENT_DOMAIN=lintel.goldens.dev
+
+# --- Community --------------------------------------------------------------------------------
+# Discord invitation shown on the home page, footer and support page. Only an
+# https invitation on discord.gg or discord.com/invite is accepted.
+# LINTEL_DISCORD_INVITE_URL=https://discord.gg/wCGzg6dBP
 
 # --- Hosting mode (Tabbycat tournaments) -------------------------------------------------------
 # Lintel's own metadata needs its own PostgreSQL database (LINTEL_APP_DATABASE_URL).

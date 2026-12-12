@@ -18,6 +18,7 @@ import {
 import { useAuth } from "../lib/auth";
 import { api } from "../lib/api";
 import { LogoHorizontal } from "./Logo";
+import { DiscordInvite } from "./DiscordInvite";
 
 const NAV = [
   { to: "/", label: "Home", icon: Home, end: true },
@@ -228,13 +229,16 @@ export function AppShell() {
       {!isAssistant && (
         <footer className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-3 pb-8 pt-4 text-xs text-faint sm:px-4">
           <p>Real Tabbycat tournaments, hosted for you.</p>
-          <NavLink
-            to="/support"
-            className="inline-flex items-center gap-1.5 rounded-md border border-line-strong px-2.5 py-1 font-medium text-haze hover:border-signal hover:text-mist"
-          >
-            <Heart className="h-3 w-3" aria-hidden="true" />
-            support the developer
-          </NavLink>
+          <div className="flex flex-wrap items-center gap-2">
+            <DiscordInvite compact />
+            <NavLink
+              to="/support"
+              className="inline-flex items-center gap-1.5 rounded-md border border-line-strong px-2.5 py-1 font-medium text-haze hover:border-signal hover:text-mist"
+            >
+              <Heart className="h-3 w-3" aria-hidden="true" />
+              support the developer
+            </NavLink>
+          </div>
         </footer>
       )}
     </div>

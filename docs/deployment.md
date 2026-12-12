@@ -200,7 +200,9 @@ the Render disk instead.
 | `LINTEL_STORAGE_DRIVER` | `local` (default) or `s3`. | No | Render |
 | `LINTEL_S3_ENDPOINT` / `_REGION` / `_BUCKET` / `_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` | S3-compatible object storage. | With `s3` | Render |
 | `LINTEL_STORAGE_PREFIX` | Optional key prefix, e.g. `production`. | No | Render |
-| `LINTEL_SUPPORT_URL` | Verified payment link for `/support`. | No | Render |
+| `LINTEL_SUPPORT_URL` | Optional external payment page for `/support`. The OPay details are built in. | No | Render |
+| `LINTEL_TOURNAMENT_DOMAIN` | Wildcard domain for tournament hostnames (`<slug>.example.com`). Default `lintel.goldens.dev`. | No | Render |
+| `LINTEL_DISCORD_INVITE_URL` | Discord invitation. Only `https://discord.gg/...` or `https://discord.com/invite/...`. | No | Render |
 | `LINTEL_TRUSTED_PROXIES` | Proxies whose `X-Forwarded-For` may be believed (IPs or CIDR). | Recommended | Render |
 | `LINTEL_AI_API_KEY` | Coarena key, server-side only. | For the assistant | Render |
 | `LINTEL_AI_BASE_URL` / `_MODEL` / `_TOOL_ROUNDS` / `_DAILY_MESSAGES` | Assistant inference settings. | No | Render |

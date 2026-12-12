@@ -62,9 +62,15 @@ authenticated reverse proxy at `/t/<slug>/`.
   bucket (including Neon Object Storage) when `LINTEL_STORAGE_DRIVER=s3`. The
   database keeps ownership, size, checksum and the object key, never the file
   itself. See [docs/storage.md](docs/storage.md).
-- **Support page:** `/support` is part of the app, with a payment link that only
-  appears when an operator sets `LINTEL_SUPPORT_URL`; otherwise it says plainly
-  that contributions are not open.
+- **Support page:** `/support` is public and needs no account. It prints the
+  OPay account details directly, with copy buttons, and keeps the optional
+  external payment page when `LINTEL_SUPPORT_URL` is set.
+- **Tournament hostnames:** every tournament is also served at
+  `<slug>.lintel.goldens.dev` (configurable with `LINTEL_TOURNAMENT_DOMAIN`).
+  The `/t/<slug>/` address keeps working, and the dashboard stays on the
+  primary site. See [docs/tournament-domains.md](docs/tournament-domains.md).
+- **Announcements:** the home page, footer and support page link to the Lintel
+  Discord (`LINTEL_DISCORD_INVITE_URL`). Membership is never required.
 
 ## Prerequisites
 

@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, Boxes, CheckCircle2, Hammer, LifeBuoy, Loade
 import { useApi, type InstanceDto, type JobDto } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Badge, Card, Spinner, StatusPill, timeAgo } from "../components/ui";
+import { DiscordInvite } from "../components/DiscordInvite";
 
 interface ActivityPayload {
   jobs: (JobDto & { instance_id: string | null })[];
@@ -236,6 +237,8 @@ export function HomePage() {
           )}
         </Card>
       </div>
+
+      <DiscordInvite />
 
       {instances.error && <Badge tone="danger">{instances.error}</Badge>}
     </div>

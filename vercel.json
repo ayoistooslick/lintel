@@ -7,7 +7,7 @@
   "rewrites": [
     {
       "source": "/",
-      "has": [{ "type": "host", "value": { "suf": ".lintel.goldens.dev" } }],
+      "has": [{ "type": "host", "value": "^[a-z0-9-]+\\.lintel\\.goldens\\.dev$" }],
       "destination": "https://lintel-api-m9iw.onrender.com/"
     },
     {

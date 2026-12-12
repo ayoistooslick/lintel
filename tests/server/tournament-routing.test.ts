@@ -22,6 +22,7 @@ interface SeenRequest {
   search: string;
   host: string;
   cookie: string;
+  contentLength: string | null;
 }
 
 /** A real HTTP server standing in for gunicorn: it answers like Tabbycat. */
@@ -37,6 +38,7 @@ function startMockTabbycat(handler?: (req: Request, url: URL) => Response | Prom
         search: url.search,
         host: req.headers.get("host") ?? "",
         cookie: req.headers.get("cookie") ?? "",
+        contentLength: req.headers.get("content-length"),
       });
       if (handler) return handler(req, url);
       return new Response(TABBYCAT_PAGE, { headers: { "Content-Type": "text/html; charset=utf-8" } });
@@ -66,9 +68,9 @@ async function makeInstance(port: number, overrides: Partial<InstanceRow> = {}):
   return (await getInstanceBySlug(SLUG))!;
 }
 
-async function get(pathname: string): Promise<Response> {
+async function get(pathname: string, init: RequestInit = {}): Promise<Response> {
   const url = new URL(`http://lintel.test${pathname}`);
-  const res = await handleTournamentRequest(new Request(url), url);
+  const res = await handleTournamentRequest(new Request(url, init), url);
   if (!res) throw new Error(`no response for ${pathname}`);
   return res;
 }
@@ -114,6 +116,27 @@ describe("public tournament routing", () => {
     expect(seen.at(-1)?.path).toBe(`/accounts/login/`);
     await get(`/t/${SLUG}/database/`);
     expect(seen.at(-1)?.path).toBe(`/database/`);
+  });
+
+  test("a form POST keeps its length, so Django can read the fields", async () => {
+    const { server, seen, port } = startMockTabbycat();
+    servers.push(server);
+    await makeInstance(port);
+
+    const payload = new URLSearchParams({ slug: "x", confirmed: "yes" }).toString();
+    await get(`/t/${SLUG}/accounts/login/`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "content-length": String(payload.length),
+      },
+      body: payload,
+    });
+    // Django reads exactly CONTENT_LENGTH bytes from the body. A chunked
+    // request arrives with an empty form, so every sign-in and ballot is seen
+    // as a CSRF failure.
+    expect(seen.at(-1)?.path).toBe("/accounts/login/");
+    expect(seen.at(-1)?.contentLength).toBe(String(payload.length));
   });
 
   test("query strings survive proxying", async () => {
@@ -175,8 +198,61 @@ describe("public tournament routing", () => {
     expect(cookies.length).toBe(2);
     expect(cookies[0]).toContain("sessionid=abc123");
     expect(cookies[1]).toContain("csrftoken=xyz789");
-    // Cookies with Path=/ would be sent to every tournament on the host.
-    for (const cookie of cookies) expect(cookie.toLowerCase()).toContain(`path=/t/${SLUG}`);
+    // Cookies with Path=/ would be sent to Lintel's own pages as well.
+    for (const cookie of cookies) expect(cookie.toLowerCase()).toContain("path=/t");
+  });
+
+  test("Tabbycat's root-level login page is sent under the tournament it belongs to", async () => {
+    const { server, port } = startMockTabbycat();
+    servers.push(server);
+    await makeInstance(port);
+
+    // Django builds this address from the script prefix: no slug in it.
+    const res = await get(`/t/accounts/login/?next=/t/${SLUG}/admin/`);
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe(`/t/${SLUG}/accounts/login/?next=/t/${SLUG}/admin/`);
+  });
+
+  test("a root-level page with no next is resolved from the page the browser came from", async () => {
+    const { server, port } = startMockTabbycat();
+    servers.push(server);
+    await makeInstance(port);
+
+    const res = await get(`/t/accounts/login/`, {
+      headers: { referer: `http://lintel.test/t/${SLUG}/admin/` },
+    });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe(`/t/${SLUG}/accounts/login/`);
+  });
+
+  test("a root-level page that points at no tournament is a clear 404", async () => {
+    const { server, port } = startMockTabbycat();
+    servers.push(server);
+    const instance = await makeInstance(port);
+    // Nothing running can claim the page, and no next/referer names one.
+    await updateInstance(instance.id, { status: "stopped", pid: null });
+
+    const res = await get(`/t/accounts/login/`);
+    expect(res.status).toBe(404);
+    expect(await res.text()).toContain("needs a tournament");
+  });
+
+  test("signing out expires this tournament's cookies and returns to it", async () => {
+    const { server, port } = startMockTabbycat();
+    servers.push(server);
+    await makeInstance(port);
+
+    const res = await get(`/t/accounts/logout/`, {
+      method: "POST",
+      headers: { referer: `http://lintel.test/t/${SLUG}/admin/` },
+    });
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe(`/t/${SLUG}/`);
+    const cookies = res.headers.getSetCookie();
+    expect(cookies.some((cookie) => cookie.startsWith(`sessionid_${SLUG}=`) && cookie.includes("Max-Age=0"))).toBe(
+      true,
+    );
+    expect(cookies.some((cookie) => cookie.startsWith(`csrftoken_${SLUG}=`))).toBe(true);
   });
 
   test("a /t path never falls through to the Lintel app", async () => {
@@ -217,16 +293,15 @@ describe("public tournament routing", () => {
 });
 
 describe("Tabbycat session cookie", () => {
-  test("is scoped to the tournament, HttpOnly, SameSite and Secure", async () => {
+  test("is scoped to the Tabbycat mount, HttpOnly, SameSite and Secure", async () => {
     const header = serializeTournamentSessionCookie({
-      name: "sessionid",
+      name: `sessionid_${SLUG}`,
       value: "secret-key",
-      slug: SLUG,
       maxAgeSeconds: 3600,
       secure: true,
     });
-    expect(header).toContain("sessionid=secret-key");
-    expect(header).toContain(`Path=/t/${SLUG}`);
+    expect(header).toContain(`sessionid_${SLUG}=secret-key`);
+    expect(header).toContain("Path=/t");
     expect(header).toContain("HttpOnly");
     expect(header).toContain("SameSite=Lax");
     expect(header).toContain("Secure");
@@ -237,7 +312,6 @@ describe("Tabbycat session cookie", () => {
     const header = serializeTournamentSessionCookie({
       name: "sessionid",
       value: "v",
-      slug: SLUG,
       maxAgeSeconds: 60,
       secure: false,
     });
@@ -256,17 +330,13 @@ describe("Tabbycat session cookie", () => {
     const cookies = res.headers.getSetCookie();
     expect(cookies.length).toBe(1);
     expect(cookies[0]).toContain("secret-key");
-    expect(cookies[0]).toContain(`Path=/t/${SLUG}`);
+    expect(cookies[0]).toContain("Path=/t");
   });
 
-  test("cookies from Tabbycat are forced into the tournament path", async () => {
-    expect(scopeCookieToTournament("sessionid=a; Path=/; HttpOnly", SLUG)).toBe(
-      `sessionid=a; Path=/t/${SLUG}; HttpOnly`,
-    );
-    expect(scopeCookieToTournament("sessionid=a", SLUG)).toBe(`sessionid=a; Path=/t/${SLUG}`);
-    expect(scopeCookieToTournament(`sessionid=a; Path=/t/${SLUG}; HttpOnly`, SLUG)).toBe(
-      `sessionid=a; Path=/t/${SLUG}; HttpOnly`,
-    );
+  test("cookies from Tabbycat are forced onto the Tabbycat mount", async () => {
+    expect(scopeCookieToTournament("sessionid=a; Path=/; HttpOnly")).toBe("sessionid=a; Path=/t; HttpOnly");
+    expect(scopeCookieToTournament("sessionid=a")).toBe("sessionid=a; Path=/t");
+    expect(scopeCookieToTournament("sessionid=a; Path=/t; HttpOnly")).toBe("sessionid=a; Path=/t; HttpOnly");
   });
 });
 

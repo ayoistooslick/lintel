@@ -568,7 +568,6 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       serializeTournamentSessionCookie({
         name: signIn.cookieName,
         value: signIn.sessionKey,
-        slug: instance.slug,
         maxAgeSeconds: maxAge,
         secure: isSecureConnection(c.req.raw),
       }),

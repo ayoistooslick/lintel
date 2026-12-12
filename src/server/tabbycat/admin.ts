@@ -249,9 +249,9 @@ export async function createTabbycatSignIn(instance: InstanceRow): Promise<SignI
     env: {
       ...adminEnv(instance),
       LINTEL_LOGIN_TTL_SECONDS: String(TABBYCAT_SESSION_SECONDS),
-      // Scope the session cookie to this tournament's own URL prefix, so the
-      // browser never sends one tournament's session key to another one.
-      LINTEL_SESSION_COOKIE_PATH: `/t/${instance.slug}`,
+      // The cookie belongs to Lintel's mount. Its name is per tournament, so
+      // one tournament's session key is never read by another one.
+      LINTEL_SESSION_COOKIE_PATH: "/t",
     },
   });
   if (!response.ok || !response.sessionKey) {
@@ -260,7 +260,7 @@ export async function createTabbycatSignIn(instance: InstanceRow): Promise<SignI
   return {
     sessionKey: response.sessionKey,
     cookieName: response.cookieName ?? "sessionid",
-    cookiePath: response.cookiePath ?? `/t/${instance.slug}`,
+    cookiePath: response.cookiePath ?? "/t",
     username: response.username ?? "admin",
     expiresAt: response.expiresAt ? response.expiresAt * 1000 : Date.now() + TABBYCAT_SESSION_SECONDS * 1000,
   };

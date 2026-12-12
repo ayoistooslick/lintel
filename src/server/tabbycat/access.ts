@@ -152,10 +152,10 @@ export async function probeAuthenticatedAccess(instance: InstanceRow): Promise<A
           : `Lintel could not create a Tabbycat session: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
-  if (signIn.cookiePath !== `/t/${instance.slug}`) {
+  if (signIn.cookiePath !== "/t") {
     return {
       status: "failing",
-      detail: `The Tabbycat session cookie was scoped to "${signIn.cookiePath}" instead of /t/${instance.slug}.`,
+      detail: `The Tabbycat session cookie was scoped to "${signIn.cookiePath}" instead of Lintel's Tabbycat mount /t.`,
     };
   }
   const { layer, response } = await probeRoute(instance, `/t/${instance.slug}/admin/`, {
@@ -190,6 +190,8 @@ export async function probeAuthenticatedAccess(instance: InstanceRow): Promise<A
  * one real session. Each area is reported separately: this is what catches an
  * instance whose welcome page works but whose admin or assistant page 404s.
  */
+export type AreaName = "public" | "assistant" | "admin";
+
 export async function probeTabbycatAreas(
   instance: InstanceRow,
 ): Promise<{ public: AccessLayer; assistant: AccessLayer; admin: AccessLayer }> {
@@ -202,13 +204,28 @@ export async function probeTabbycatAreas(
     return { public: unavailable(detail), assistant: unavailable(detail), admin: unavailable(detail) };
   }
   const cookie = `${signIn.cookieName}=${encodeURIComponent(signIn.sessionKey)}`;
-  const check = async (label: string, suffix: string): Promise<AccessLayer> => {
+  /**
+   * A status code alone is not proof. Each area must return the page that
+   * belongs to it, so a redirect to the site index, a Lintel page or an empty
+   * shell is reported as broken instead of healthy.
+   */
+  const pageMarkers: Record<AreaName, string> = {
+    public: 'id="pageTitle"',
+    assistant: 'id="vueMount"',
+    admin: 'id="sidebar"',
+  };
+  const check = async (label: AreaName, suffix: string): Promise<AccessLayer> => {
     const pathname = `/t/${instance.slug}/${suffix}`;
     const { layer, response } = await probeRoute(instance, pathname, { cookie, internal: true });
     if (!response) return layer;
     const location = response.headers.get("location") ?? "";
-    if (response.status >= 300 && response.status < 400 && /login/i.test(location)) {
-      return { status: "failing", detail: `The ${label} page asked the signed-in user to log in again (${location}).` };
+    if (response.status >= 300 && response.status < 400) {
+      return {
+        status: "failing",
+        detail: /login/i.test(location)
+          ? `The ${label} page asked the signed-in user to log in again (${location}).`
+          : `The ${label} page redirected to ${location || "another address"} instead of showing the page.`,
+      };
     }
     if (response.status === 404) {
       return {
@@ -219,7 +236,14 @@ export async function probeTabbycatAreas(
     if (response.status >= 400) {
       return { status: "failing", detail: `The ${label} page returned HTTP ${response.status}.` };
     }
-    return { status: "ok", detail: `The ${label} page answered with HTTP ${response.status}.` };
+    const body = await readHtml(response);
+    if (!body.includes(pageMarkers[label])) {
+      return {
+        status: "failing",
+        detail: `The ${label} page answered with HTTP ${response.status}, but it is not Tabbycat's ${label} page.`,
+      };
+    }
+    return { status: "ok", detail: `The ${label} page answered with HTTP ${response.status} and showed its own page.` };
   };
   const [publicArea, assistant, admin] = await Promise.all([
     check("public", ""),

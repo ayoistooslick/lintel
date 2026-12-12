@@ -29,22 +29,30 @@ DATABASES = {
 
 ALLOWED_HOSTS = ["*"]
 
-# Served by Lintel under /t/<slug>/ via a prefix-stripping reverse proxy.
-# Django must generate every link, redirect and cookie with that prefix, or the
-# browser leaves the tournament and lands on Lintel's own pages.
+# Lintel mounts the whole Tabbycat project at /t through a reverse proxy.
+#
+# The script name is that mount, not the tournament's own address: Tabbycat's
+# URLconf is path('<slug:tournament_slug>/', include('tournaments.urls')), so
+# the tournament slug is already the first part of the path Django resolves.
+# Setting the script name to /t/<slug> as well would put the slug in every
+# generated URL twice (/t/<slug>/<slug>/admin/), which 404s and sends a signed-in
+# organiser back to a broken address after login.
 FORCE_SCRIPT_NAME = os.environ.get("LINTEL_SCRIPT_NAME") or None
 SCRIPT_PREFIX = (os.environ.get("LINTEL_SCRIPT_NAME") or "").rstrip("/")
+# The address a browser uses for this tournament: the mount plus its slug.
+# Used for the addresses people are sent to (login, and after login or logout).
+PUBLIC_PREFIX = (os.environ.get("LINTEL_PUBLIC_PREFIX") or SCRIPT_PREFIX).rstrip("/")
 
 # Lintel and the Vercel front end sit in front of gunicorn and terminate TLS.
 USE_X_FORWARDED_HOST = True
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
-# Tabbycat's defaults are "/" and a bare /accounts/login/. Behind a prefix
-# those would send a signed-in organiser to the Lintel dashboard instead of the
-# tournament, and a login form to a path Lintel does not route.
-LOGIN_URL = SCRIPT_PREFIX + "/accounts/login/"
-LOGIN_REDIRECT_URL = SCRIPT_PREFIX + "/"
-LOGOUT_REDIRECT_URL = SCRIPT_PREFIX + "/"
+# Tabbycat's defaults are a bare /accounts/login/ and "/". Those addresses have
+# no tournament in them, so a signed-in organiser would land on Lintel's
+# dashboard instead of the tournament they were managing.
+LOGIN_URL = PUBLIC_PREFIX + "/accounts/login/"
+LOGIN_REDIRECT_URL = PUBLIC_PREFIX + "/"
+LOGOUT_REDIRECT_URL = PUBLIC_PREFIX + "/"
 STATIC_URL = os.environ["LINTEL_STATIC_URL"]
 MEDIA_URL = os.environ["LINTEL_MEDIA_URL"]
 MEDIA_ROOT = os.environ["LINTEL_MEDIA_ROOT"]
@@ -68,8 +76,15 @@ if _LOGO:
 # Database-backed sessions: gunicorn runs multiple worker processes, so
 # per-process caches cannot hold sessions.
 SESSION_ENGINE = "django.contrib.sessions.backends.db"
-SESSION_COOKIE_PATH = os.environ.get("LINTEL_SESSION_COOKIE_PATH", "/")
-CSRF_COOKIE_PATH = os.environ.get("LINTEL_CSRF_COOKIE_PATH", "/")
+# Every tournament shares one host, so a cookie name of its own keeps one
+# tournament's session and CSRF token away from every other tournament. The
+# path is the mount (/t) rather than /t/<slug>, because Tabbycat's own
+# root-level pages - /accounts/login/, /accounts/logout/, /summernote/... -
+# have no tournament in their address and still need these cookies sent.
+SESSION_COOKIE_NAME = os.environ.get("LINTEL_SESSION_COOKIE_NAME", "sessionid")
+CSRF_COOKIE_NAME = os.environ.get("LINTEL_CSRF_COOKIE_NAME", "csrftoken")
+SESSION_COOKIE_PATH = os.environ.get("LINTEL_COOKIE_PATH", "/")
+CSRF_COOKIE_PATH = os.environ.get("LINTEL_COOKIE_PATH", "/")
 
 CSRF_TRUSTED_ORIGINS = [
     o for o in os.environ.get("LINTEL_CSRF_TRUSTED_ORIGINS", "").split(",") if o

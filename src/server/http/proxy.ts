@@ -2,10 +2,11 @@ import http from "node:http";
 import path from "node:path";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { config } from "../config";
-import { getInstanceBySlug, type InstanceRow } from "../instances/service";
+import { getInstanceBySlug, listAllInstances, type InstanceRow } from "../instances/service";
 import { parseCookies, SESSION_COOKIE, getUserByToken } from "../auth/sessions";
 import { createLogger } from "../lib/logger";
-import { scopeCookieToTournament } from "./cookies";
+import { scopeCookieToTournament, tabbycatCookieNames } from "./cookies";
+import { isAppLevelPath } from "./appLevelPaths";
 
 const log = createLogger("proxy");
 
@@ -47,6 +48,17 @@ export async function handleTournamentRequest(
       "Use the tournament's own address, for example /t/&lt;identifier&gt;/.",
     );
   }
+
+  // Tabbycat's own root-level pages (login, logout, summernote, the API) have
+  // no tournament in their address: Lintel mounts the project at /t, and only
+  // tournament pages carry the slug. Django also builds these addresses itself
+  // from the script prefix, so they reach Lintel as /t/accounts/login/ and so
+  // on. They still belong to one tournament, so the instance is recovered from
+  // the request instead of from the path.
+  if (isAppLevelPath(stripped)) {
+    return handleAppLevelRequest(req, url, stripped, opts);
+  }
+
   const slash = stripped.indexOf("/");
   const slug = slash === -1 ? stripped : stripped.slice(0, slash);
   const rest = slash === -1 ? "/" : stripped.slice(slash);
@@ -95,39 +107,104 @@ export async function handleTournamentRequest(
   }
 
   // Tabbycat mounts tournament pages at /<slug>/ (see tabbycat/urls.py), so
-  // every public page must be forwarded with the slug in front. Django's URL
-  // resolver sees PATH_INFO, not the script name, so forwarding the bare
-  // /round/1/ would 404 while /<slug>/round/1/ resolves.
-  const upstreamPath = rest === "/" ? `/${slug}/` : `${APP_LEVEL_PATHS.has(firstSegment(rest)) ? "" : `/${slug}`}${rest}`;
+  // every tournament page must be forwarded with the slug in front. Django's
+  // URL resolver sees PATH_INFO, not the script name, so forwarding the bare
+  // /round/1/ would 404 while /<slug>/round/1/ resolves. Root-level Tabbycat
+  // pages (inside /t/<slug>/accounts/...) keep their real path.
+  const upstreamPath = rest === "/" ? `/${slug}/` : `${isAppLevelPath(rest) ? "" : `/${slug}`}${rest}`;
   return proxyToInstance(req, instance, upstreamPath);
 }
 
-/**
- * Tabs served by the Tabbycat project itself, outside the per-tournament URL
- * space. `/accounts/` holds the login pages that tournament pages redirect to,
- * and `/database/` is Django's own admin (Tabbycat's tournament admin lives at
- * `/<slug>/admin/`).
- */
-const APP_LEVEL_PATHS = new Set([
-  "accounts",
-  "api",
-  "archive",
-  "create",
-  "database",
-  "i18n",
-  "jet",
-  "jsi18n",
-  "load-demo",
-  "notifications",
-  "start",
-  "style",
-  "summernote",
-]);
+/** The slug out of any address that names a tournament under /t. */
+export function tournamentSlugInUrl(value: string): string | null {
+  let pathname: string;
+  try {
+    pathname = new URL(value, "http://lintel.invalid").pathname;
+  } catch {
+    return null;
+  }
+  const match = pathname.match(/^\/t\/([a-z0-9][a-z0-9-]*)(?:\/|$)/);
+  return match ? match[1]! : null;
+}
 
-function firstSegment(rest: string): string {
-  const trimmed = rest.replace(/^\//, "");
-  const slash = trimmed.indexOf("/");
-  return slash === -1 ? trimmed : trimmed.slice(0, slash);
+/** True for Tabbycat's sign-out address, with or without a trailing slash. */
+function isSignOutPath(pathname: string): boolean {
+  return /^accounts\/logout\/?$/.test(pathname);
+}
+
+/**
+ * Which tournament a root-level Tabbycat page belongs to.
+ *
+ * The address itself cannot say, so the request is read instead, in order of
+ * how much it can be trusted: the tournament named in `next`, then the page the
+ * browser came from, then whether Lintel hosts exactly one running tournament.
+ */
+async function resolveInstanceForAppPath(
+  req: Request,
+  url: URL,
+  opts: TournamentRequestOptions,
+): Promise<InstanceRow | null> {
+  if (opts.instance) return opts.instance;
+  const candidates: string[] = [];
+  const next = url.searchParams.get("next");
+  if (next) candidates.push(next);
+  const referer = req.headers.get("referer");
+  if (referer) candidates.push(referer);
+  for (const candidate of candidates) {
+    const slug = tournamentSlugInUrl(candidate);
+    if (!slug) continue;
+    const instance = await getInstanceBySlug(slug);
+    if (instance) return instance;
+  }
+  const running = (await listAllInstances(100)).filter(
+    (instance) => instance.status === "running" && instance.deleted_at === null,
+  );
+  return running.length === 1 ? running[0]! : null;
+}
+
+/**
+ * Serve a Tabbycat root-level page (login, logout, summernote, API).
+ *
+ * A browser navigation is sent under the tournament's own address, so the page
+ * it lands on keeps the tournament in the address bar and its cookies and links
+ * all stay in one place. Sign-out is answered by Lintel, which owns the session
+ * cookie it minted. Anything else (an upload or an API call) is proxied as-is.
+ */
+async function handleAppLevelRequest(
+  req: Request,
+  url: URL,
+  stripped: string,
+  opts: TournamentRequestOptions,
+): Promise<Response> {
+  const instance = await resolveInstanceForAppPath(req, url, opts);
+  if (!instance) {
+    return proxyErrorPage(
+      404,
+      "That Tabbycat page needs a tournament",
+      "Open a tournament first, then try again.",
+    );
+  }
+
+  if (isSignOutPath(stripped)) {
+    const headers = new Headers({ Location: `/t/${instance.slug}/`, "Cache-Control": "no-store" });
+    const names = tabbycatCookieNames(instance.slug);
+    for (const name of [names.session, names.csrf]) {
+      headers.append("Set-Cookie", `${name}=; Path=/t; Max-Age=0; HttpOnly; SameSite=Lax`);
+    }
+    return new Response(null, { status: 303, headers });
+  }
+
+  if (req.method === "GET" || req.method === "HEAD") {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `/t/${instance.slug}/${stripped}${url.search}`,
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+
+  return proxyToInstance(req, instance, `/${stripped}`);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -207,6 +284,12 @@ export function proxyToInstance(req: Request, instance: InstanceRow, upstreamPat
     req.headers.forEach((value, key) => {
       if (!HOP_BY_HOP.has(key.toLowerCase())) headers[key] = value;
     });
+    // Django reads exactly CONTENT_LENGTH bytes from the request body. Without
+    // it (a chunked request) every form arrives empty, so a sign-in or a ballot
+    // submission is seen as a CSRF failure. The browser always sends a length
+    // for a form; keep it. Responses are still streamed without one.
+    const declaredLength = req.headers.get("content-length");
+    if (declaredLength) headers["content-length"] = declaredLength;
     const host = req.headers.get("host") ?? `127.0.0.1:${instance.port}`;
     const proto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || (config.baseUrl.startsWith("https") ? "https" : "http");
     headers["host"] = host;
@@ -241,7 +324,7 @@ export function proxyToInstance(req: Request, instance: InstanceRow, upstreamPat
           const lower = key.toLowerCase();
           if (HOP_BY_HOP.has(lower)) continue;
           if (lower === "set-cookie") {
-            cookies.push(scopeCookieToTournament(value, instance.slug));
+            cookies.push(scopeCookieToTournament(value));
             continue;
           }
           if (lower === "location") {

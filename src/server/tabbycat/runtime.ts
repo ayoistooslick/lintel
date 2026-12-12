@@ -52,7 +52,12 @@ export function djangoSecretFor(instance: InstanceRow): string {
 
 export function instanceEnv(instance: InstanceRow): Record<string, string> {
   const paths = instancePaths(instance);
-  const prefix = `/t/${instance.slug}`;
+  // Django's script name is Lintel's mount for the whole Tabbycat project, not
+  // the tournament's address: the tournament slug is the first segment Django
+  // resolves, not a proxy prefix. Static and media keep the slug because Lintel
+  // serves those itself under /t/<slug>/.
+  const mount = "/t";
+  const prefix = `${mount}/${instance.slug}`;
   return {
     DJANGO_SETTINGS_MODULE: "lintel_settings",
     LINTEL_DJANGO_SECRET_KEY: djangoSecretFor(instance),
@@ -61,9 +66,11 @@ export function instanceEnv(instance: InstanceRow): Record<string, string> {
     LINTEL_MEDIA_URL: `${prefix}/media/`,
     LINTEL_STATIC_ROOT: paths.staticRoot,
     LINTEL_STATIC_URL: `${prefix}/static/`,
-    LINTEL_SCRIPT_NAME: prefix,
-    LINTEL_SESSION_COOKIE_PATH: prefix,
-    LINTEL_CSRF_COOKIE_PATH: prefix,
+    LINTEL_SCRIPT_NAME: mount,
+    LINTEL_PUBLIC_PREFIX: prefix,
+    LINTEL_SESSION_COOKIE_NAME: `sessionid_${instance.slug}`,
+    LINTEL_CSRF_COOKIE_NAME: `csrftoken_${instance.slug}`,
+    LINTEL_COOKIE_PATH: mount,
     LINTEL_CSRF_TRUSTED_ORIGINS: config.baseUrl,
     LINTEL_CACHE_LOCATION: `lintel-${instance.slug}`,
     DJANGO_LOG_LEVEL: "INFO",

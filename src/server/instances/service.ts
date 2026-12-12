@@ -6,6 +6,7 @@ import { createLogger } from "../lib/logger";
 import { canRebuildInstance, readDeployStage } from "./stages";
 import type { HealthStatus, InstanceDto, InstanceStatus } from "../../shared/types";
 import { validateTournamentName } from "../../shared/preferences";
+import { APP_LEVEL_PATHS } from "../http/appLevelPaths";
 
 const log = createLogger("instances");
 
@@ -37,8 +38,13 @@ export interface InstanceRow {
   access_token: string;
 }
 
-/** URL path segments that Lintel itself owns. */
+/**
+ * URL path segments that Lintel itself owns, plus the pages Tabbycat serves at
+ * its own root (`/t/accounts/login/` and so on). A tournament identifier must
+ * never collide with either, or a real page would be shadowed.
+ */
 export const RESERVED_SLUGS = new Set([
+  ...APP_LEVEL_PATHS,
   "api",
   "t",
   "admin",

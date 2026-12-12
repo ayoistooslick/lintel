@@ -4,14 +4,27 @@ import { config } from "../config";
  * Cookie and redirect rules for the tournament sign-in hand-off.
  *
  * The browser is on the public site (Vercel or a direct Render address) which
- * proxies `/t/<slug>/` to Tabbycat on loopback. A session cookie must therefore
- * be host-only (no `Domain`), scoped to `/t/<slug>` so one tournament's key is
- * never sent to another, and `Secure` whenever the browser connection is HTTPS.
+ * proxies Tabbycat on loopback. Every tournament shares that one host, so the
+ * cookies are separated by *name* rather than by path: `sessionid_<slug>` and
+ * `csrftoken_<slug>`, both scoped to Lintel's mount `/t`.
+ *
+ * The path is the mount and not `/t/<slug>` because Tabbycat serves its own
+ * root-level pages (`/accounts/login/`, `/accounts/logout/`, `/summernote/...`)
+ * with no tournament in the address. Those pages still need the request's
+ * cookies, and Django's CSRF check needs its own cookie on the login POST.
  */
 
-/** Path prefix that belongs to one tournament, and to nothing else. */
-export function tournamentCookiePath(slug: string): string {
-  return `/t/${slug}`;
+/** Where Lintel mounts Tabbycat. Django's script name is this same value. */
+export const TABBYCAT_COOKIE_PATH = "/t";
+
+/**
+ * Tabbycat's session and CSRF cookie names for one tournament.
+ *
+ * Django is configured with these exact names (see the generated settings), so
+ * a value minted by Lintel's sign-in hand-off is the same cookie Tabbycat reads.
+ */
+export function tabbycatCookieNames(slug: string): { session: string; csrf: string } {
+  return { session: `sessionid_${slug}`, csrf: `csrftoken_${slug}` };
 }
 
 /** True when the browser reached Lintel over HTTPS, whatever the local socket says. */
@@ -28,7 +41,6 @@ export function isSecureConnection(req: Request): boolean {
 export interface TournamentCookieOptions {
   name: string;
   value: string;
-  slug: string;
   maxAgeSeconds: number;
   secure: boolean;
 }
@@ -43,7 +55,7 @@ export interface TournamentCookieOptions {
 export function serializeTournamentSessionCookie(opts: TournamentCookieOptions): string {
   const parts = [
     `${opts.name}=${encodeURIComponent(opts.value)}`,
-    `Path=${tournamentCookiePath(opts.slug)}`,
+    `Path=${TABBYCAT_COOKIE_PATH}`,
     "HttpOnly",
     "SameSite=Lax",
     `Max-Age=${Math.max(0, Math.floor(opts.maxAgeSeconds))}`,
@@ -53,14 +65,13 @@ export function serializeTournamentSessionCookie(opts: TournamentCookieOptions):
 }
 
 /**
- * Force a cookie from Tabbycat into this tournament's path scope.
+ * Force a cookie from Tabbycat onto Lintel's mount path.
  *
- * Django is configured with the right `SESSION_COOKIE_PATH`, but security must
- * not depend on that: a cookie with `Path=/` (or no path at all) would be sent
- * to every tournament on the host, so it is rewritten here as well.
+ * Django is configured with the right cookie path, but security must not depend
+ * on that: a cookie with `Path=/` would be sent to Lintel's own pages and to
+ * every other tournament, so it is rewritten here as well.
  */
-export function scopeCookieToTournament(cookie: string, slug: string): string {
-  const prefix = tournamentCookiePath(slug);
+export function scopeCookieToTournament(cookie: string): string {
   const segments = cookie.split(";");
   const first = segments.shift()?.trim() ?? "";
   if (first === "") return cookie;
@@ -73,14 +84,12 @@ export function scopeCookieToTournament(cookie: string, slug: string): string {
     const name = (eq === -1 ? part : part.slice(0, eq)).trim().toLowerCase();
     if (name === "path") {
       hadPath = true;
-      const value = eq === -1 ? "" : part.slice(eq + 1).trim();
-      const scoped = value === prefix || value.startsWith(`${prefix}/`) ? value : prefix;
-      out.push(`Path=${scoped}`);
+      out.push(`Path=${TABBYCAT_COOKIE_PATH}`);
       continue;
     }
     out.push(part);
   }
-  if (!hadPath) out.push(`Path=${prefix}`);
+  if (!hadPath) out.push(`Path=${TABBYCAT_COOKIE_PATH}`);
   return out.join("; ");
 }
 
@@ -107,7 +116,6 @@ export function buildTournamentSignInResponse(
   const cookie = serializeTournamentSessionCookie({
     name: signIn.cookieName,
     value: signIn.sessionKey,
-    slug,
     maxAgeSeconds: maxAge,
     secure,
   });

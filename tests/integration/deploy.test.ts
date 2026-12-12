@@ -144,14 +144,14 @@ describe("real Tabbycat deployment lifecycle", () => {
     const query = await handleTournamentRequest(new Request(queryUrl), queryUrl);
     expect(query?.status).toBe(200);
 
-    // 5. Open Tabbycat: a session scoped to /t/<slug>/ is created and accepted.
+    // 5. Open Tabbycat: a session scoped to Lintel's mount is created and accepted.
     const signIn = await createTabbycatSignIn(publicRow);
-    expect(signIn.cookiePath).toBe(`/t/${slug}`);
+    expect(signIn.cookiePath).toBe("/t");
     const handoff = buildTournamentSignInResponse(publicRow.slug, signIn, true);
     expect(handoff.status).toBe(303);
     expect(handoff.headers.get("location")).toBe(`/t/${slug}/`);
     const cookie = handoff.headers.getSetCookie()[0]!;
-    expect(cookie).toContain(`Path=/t/${slug}`);
+    expect(cookie).toContain("Path=/t");
     expect(cookie).toContain("Secure");
 
     const signedIn = await handleTournamentRequest(

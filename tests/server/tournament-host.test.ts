@@ -1,0 +1,255 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import path from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { freshDb, insertUserDirect } from "./helpers";
+import { config } from "../../src/server/config";
+import { createInstanceRow, getInstanceBySlug, updateInstance, type InstanceRow } from "../../src/server/instances/service";
+import { handleTournamentHostRequest } from "../../src/server/http/proxy";
+import { isTournamentHost, tournamentSlugForHost } from "../../src/server/http/hosts";
+
+const DOMAIN = config.tournamentDomain;
+const SLUG_A = "regent-open";
+const SLUG_B = "delta-championship";
+
+interface Seen {
+  path: string;
+  host: string;
+  cookie: string;
+}
+
+/** A real HTTP server standing in for one tournament's gunicorn process. */
+function startTabbycat(body: string) {
+  const seen: Seen[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      const url = new URL(req.url);
+      seen.push({
+        path: url.pathname,
+        host: req.headers.get("host") ?? "",
+        cookie: req.headers.get("cookie") ?? "",
+      });
+      return new Response(body, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    },
+  });
+  return { server, seen, port: server.port ?? 0 };
+}
+
+async function makeInstance(slug: string, port: number, overrides: Partial<InstanceRow> = {}) {
+  const userId = await insertUserDirect(`owner-${slug}@example.test`);
+  await createInstanceRow({
+    userId,
+    name: slug === SLUG_A ? "Regent Open" : "Delta Championship",
+    slug,
+    version: config.defaultTabbycatVersion,
+    rounds: 5,
+    dir: path.join(config.instancesDir, slug),
+  });
+  const row = (await getInstanceBySlug(slug))!;
+  await updateInstance(row.id, {
+    status: "running",
+    pid: process.pid,
+    port,
+    is_public: 1,
+    ...overrides,
+  });
+  return (await getInstanceBySlug(slug))!;
+}
+
+function request(hostname: string, pathname = "/", init: RequestInit = {}): Request {
+  const url = new URL(`https://${hostname}${pathname}`);
+  const headers = new Headers(init.headers);
+  if (!headers.has("host")) headers.set("host", hostname);
+  return new Request(url, { ...init, headers });
+}
+
+const servers: { stop: (force?: boolean) => void }[] = [];
+const createdSlugs: string[] = [];
+
+beforeEach(async () => {
+  await freshDb();
+  createdSlugs.length = 0;
+});
+
+afterEach(() => {
+  while (servers.length > 0) servers.pop()!.stop(true);
+  for (const slug of createdSlugs) {
+    rmSync(path.join(config.instancesDir, slug), { recursive: true, force: true });
+  }
+});
+
+describe("tournament hostnames", () => {
+  test("map one label under the wildcard domain to a slug", () => {
+    expect(isTournamentHost(`${SLUG_A}.${DOMAIN}`)).toBe(true);
+    expect(tournamentSlugForHost(`${SLUG_A}.${DOMAIN}`)).toBe(SLUG_A);
+    expect(tournamentSlugForHost(`a.b.${DOMAIN}`)).toBeNull();
+    expect(tournamentSlugForHost(`www.${DOMAIN}`)).toBeNull();
+    expect(tournamentSlugForHost(DOMAIN)).toBeNull();
+    expect(tournamentSlugForHost(`other.example.test`)).toBeNull();
+  });
+
+  test("the bare subdomain serves the tournament's home page", async () => {
+    const a = startTabbycat("<html><body>Regent Open home</body></html>");
+    servers.push(a.server);
+    await makeInstance(SLUG_A, a.port);
+    createdSlugs.push(SLUG_A);
+
+    const res = await handleTournamentHostRequest(
+      request(`${SLUG_A}.${DOMAIN}`, "/"),
+      new URL(`https://${SLUG_A}.${DOMAIN}/`),
+    );
+    expect(res?.status).toBe(200);
+    expect(await res!.text()).toContain("Regent Open home");
+    expect(a.seen.at(-1)?.path).toBe(`/${SLUG_A}/`);
+  });
+
+  test("a forwarded hostname from the front proxy is used when Host is the upstream", async () => {
+    const a = startTabbycat("<html><body>forwarded</body></html>");
+    servers.push(a.server);
+    await makeInstance(SLUG_A, a.port);
+    createdSlugs.push(SLUG_A);
+
+    const req = request("lintel-api-m9iw.onrender.com", "/", {
+      headers: { "x-forwarded-host": `${SLUG_A}.${DOMAIN}`, "x-forwarded-proto": "https" },
+    });
+    const res = await handleTournamentHostRequest(req, new URL("https://lintel-api-m9iw.onrender.com/"));
+    expect(res?.status).toBe(200);
+    expect(await res!.text()).toContain("forwarded");
+  });
+
+  test("two tournaments cannot reach each other's pages", async () => {
+    const a = startTabbycat("<html><body>A</body></html>");
+    const b = startTabbycat("<html><body>B</body></html>");
+    servers.push(a.server, b.server);
+    await makeInstance(SLUG_A, a.port);
+    await makeInstance(SLUG_B, b.port);
+    createdSlugs.push(SLUG_A, SLUG_B);
+
+    const own = await handleTournamentHostRequest(
+      request(`${SLUG_A}.${DOMAIN}`, `/t/${SLUG_A}/round/1/`),
+      new URL(`https://${SLUG_A}.${DOMAIN}/t/${SLUG_A}/round/1/`),
+    );
+    expect(own?.status).toBe(200);
+    expect(a.seen.at(-1)?.path).toBe(`/${SLUG_A}/round/1/`);
+
+    const cross = await handleTournamentHostRequest(
+      request(`${SLUG_A}.${DOMAIN}`, `/t/${SLUG_B}/round/1/`),
+      new URL(`https://${SLUG_A}.${DOMAIN}/t/${SLUG_B}/round/1/`),
+    );
+    expect(cross?.status).toBe(404);
+    expect(await cross!.text()).toContain("serves one tournament");
+    // The other tournament's process was never contacted.
+    expect(b.seen.length).toBe(0);
+  });
+
+  test("a root-level Tabbycat page stays inside its tournament", async () => {
+    const a = startTabbycat("<html><body>login</body></html>");
+    servers.push(a.server);
+    await makeInstance(SLUG_A, a.port);
+    createdSlugs.push(SLUG_A);
+
+    const res = await handleTournamentHostRequest(
+      request(`${SLUG_A}.${DOMAIN}`, "/accounts/login/"),
+      new URL(`https://${SLUG_A}.${DOMAIN}/accounts/login/`),
+    );
+    expect(res?.status).toBe(200);
+    expect(a.seen.at(-1)?.path).toBe("/accounts/login/");
+  });
+
+  test("static files are served by Lintel, without asking the tournament process", async () => {
+    const a = startTabbycat("<html><body>A</body></html>");
+    servers.push(a.server);
+    await makeInstance(SLUG_A, a.port);
+    createdSlugs.push(SLUG_A);
+    const dir = path.join(config.instancesDir, SLUG_A, "staticfiles", "styles");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "base.css"), ".tab { color: red; }");
+
+    const res = await handleTournamentHostRequest(
+      request(`${SLUG_A}.${DOMAIN}`, "/static/styles/base.css"),
+      new URL(`https://${SLUG_A}.${DOMAIN}/static/styles/base.css`),
+    );
+    expect(res?.status).toBe(200);
+    expect(res!.headers.get("content-type")).toContain("text/css");
+    expect(await res!.text()).toContain(".tab");
+    expect(a.seen.length).toBe(0);
+  });
+
+  test("an unknown subdomain is a clean 404 with no tournament process", async () => {
+    const res = await handleTournamentHostRequest(
+      request(`missing-cup.${DOMAIN}`, "/"),
+      new URL(`https://missing-cup.${DOMAIN}/`),
+    );
+    expect(res?.status).toBe(404);
+    const body = await res!.text();
+    expect(body).toContain("No tournament is hosted");
+    expect(body).toContain(`missing-cup.${DOMAIN}`);
+  });
+
+  test("dashboard addresses are sent to the primary site", async () => {
+    const a = startTabbycat("<html><body>A</body></html>");
+    servers.push(a.server);
+    await makeInstance(SLUG_A, a.port);
+    createdSlugs.push(SLUG_A);
+
+    const res = await handleTournamentHostRequest(
+      request(`${SLUG_A}.${DOMAIN}`, "/hosting"),
+      new URL(`https://${SLUG_A}.${DOMAIN}/hosting`),
+    );
+    expect(res?.status).toBe(302);
+    expect(res!.headers.get("location")).toBe(`${config.baseUrl}/hosting`);
+  });
+
+  test("the API and the app bundle are left to the normal app", async () => {
+    const a = startTabbycat("<html><body>A</body></html>");
+    servers.push(a.server);
+    await makeInstance(SLUG_A, a.port);
+    createdSlugs.push(SLUG_A);
+
+    expect(
+      await handleTournamentHostRequest(
+        request(`${SLUG_A}.${DOMAIN}`, "/api/health"),
+        new URL(`https://${SLUG_A}.${DOMAIN}/api/health`),
+      ),
+    ).toBeNull();
+    expect(
+      await handleTournamentHostRequest(
+        request(`${SLUG_A}.${DOMAIN}`, "/assets/index.js"),
+        new URL(`https://${SLUG_A}.${DOMAIN}/assets/index.js`),
+      ),
+    ).toBeNull();
+  });
+
+  test("a private tournament still requires a sign-in on its own hostname", async () => {
+    const a = startTabbycat("<html><body>A</body></html>");
+    servers.push(a.server);
+    await makeInstance(SLUG_A, a.port, { is_public: 0 });
+    createdSlugs.push(SLUG_A);
+
+    const res = await handleTournamentHostRequest(
+      request(`${SLUG_A}.${DOMAIN}`, "/"),
+      new URL(`https://${SLUG_A}.${DOMAIN}/`),
+    );
+    expect(res?.status).toBe(401);
+    expect(await res!.text()).toContain("Sign in");
+  });
+
+  test("ordinary hosts are not treated as tournaments", async () => {
+    expect(
+      await handleTournamentHostRequest(
+        request("lintel-ayoistooslicks-projects.vercel.app", "/"),
+        new URL("https://lintel-ayoistooslicks-projects.vercel.app/"),
+      ),
+    ).toBeNull();
+    expect(
+      await handleTournamentHostRequest(request(DOMAIN, "/"), new URL(`https://${DOMAIN}/`)),
+    ).toBeNull();
+    expect(
+      await handleTournamentHostRequest(
+        request(`www.${DOMAIN}`, "/"),
+        new URL(`https://www.${DOMAIN}/`),
+      ),
+    ).not.toBeNull();
+  });
+});

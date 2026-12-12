@@ -6,6 +6,11 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/",
+      "has": [{ "type": "host", "value": { "suf": ".lintel.goldens.dev" } }],
+      "destination": "https://lintel-api-m9iw.onrender.com/"
+    },
+    {
       "source": "/api/:path*",
       "destination": "https://lintel-api-m9iw.onrender.com/api/:path*"
     },

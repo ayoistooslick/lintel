@@ -75,7 +75,11 @@ function enforceSameOrigin(method: string, headers: HeaderSource): void {
   } catch {
     throw new AppError("forbidden", "Invalid Origin header");
   }
-  const host = headerGet(headers, "host");
+  // A tournament hostname is a real origin for the same app: its pages call
+  // `/api/*` on that hostname, and the proxy records the original host in
+  // X-Forwarded-Host when it forwards the request. Both are accepted; any
+  // other origin is not.
+  const host = headerGet(headers, "x-forwarded-host")?.split(",")[0]?.trim() || headerGet(headers, "host");
   const expected = new URL(config.baseUrl).host;
   if (originHost !== host && originHost !== expected) {
     throw new AppError("forbidden", "Cross-origin request rejected");

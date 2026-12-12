@@ -66,6 +66,12 @@ export interface InstanceDto {
   /** Full URL (uses LINTEL_BASE_URL when set). */
   url: string;
   /**
+   * The tournament's own hostname (for example
+   * `https://regent-open.lintel.goldens.dev/`), or null when the wildcard
+   * domain is not configured. `/t/<slug>/` always keeps working.
+   */
+  domainUrl: string | null;
+  /**
    * Whether the tournament has an administrator account the owner can be
    * signed into. Passwords are never stored or sent to the browser.
    */

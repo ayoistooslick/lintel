@@ -328,15 +328,20 @@ export function InstanceDetailPage() {
             <div>
               <div className="label-caps mb-1">Tournament address</div>
               <div className="mono flex min-w-0 items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
-                <span className="min-w-0 truncate">{instance.url}</span>
+                <span className="min-w-0 truncate">{instance.domainUrl ?? instance.url}</span>
                 <button
                   type="button"
                   className="shrink-0 text-haze hover:text-mist"
-                  onClick={() => void navigator.clipboard?.writeText(instance.url)}
+                  onClick={() => void navigator.clipboard?.writeText(instance.domainUrl ?? instance.url)}
                 >
                   Copy
                 </button>
               </div>
+              {instance.domainUrl && (
+                <p className="mt-1 break-words text-[11px] text-haze">
+                  Always available at <span className="mono">{instance.urlPath}</span> too.
+                </p>
+              )}
             </div>
             <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
               {[

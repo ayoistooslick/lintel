@@ -7,6 +7,7 @@ import { parseCookies, SESSION_COOKIE, getUserByToken } from "../auth/sessions";
 import { createLogger } from "../lib/logger";
 import { scopeCookieToTournament, tabbycatCookieNames } from "./cookies";
 import { isAppLevelPath } from "./appLevelPaths";
+import { isTournamentHost, requestHostname, tournamentSlugForHost, tournamentDomain } from "./hosts";
 
 const log = createLogger("proxy");
 
@@ -31,6 +32,106 @@ export interface TournamentRequestOptions {
    * public.
    */
   internal?: boolean;
+}
+
+/**
+ * Lintel's own pages. A tournament hostname serves the tournament, never the
+ * dashboard: those addresses are sent to the primary site, where the session
+ * cookie that opened the dashboard lives. Sign-in (`/auth`) and the API are
+ * not in this set because a private tournament must still be able to sign a
+ * visitor in on its own host.
+ */
+const DASHBOARD_PREFIXES = new Set([
+  "hosting",
+  "setup",
+  "maintenance",
+  "support",
+  "account",
+  "deposit",
+  "admin",
+  "assistant",
+]);
+
+function firstSegment(pathname: string): string {
+  return pathname.replace(/^\/+/, "").split("/")[0] ?? "";
+}
+
+/**
+ * Answer a request that arrived on `<slug>.<tournament-domain>`.
+ *
+ * Returns null when the hostname is not a tournament hostname or when the path
+ * belongs to Lintel's API or assets, so the normal app handles it. Every other
+ * path is served from the one tournament the hostname names. A request that
+ * names a different tournament under `/t/` is refused before it can reach any
+ * process, which is what keeps two subdomains apart.
+ */
+export async function handleTournamentHostRequest(
+  req: Request,
+  url: URL,
+): Promise<Response | null> {
+  const hostname = requestHostname(req);
+  if (!isTournamentHost(hostname)) return null;
+
+  // The React app and the API keep working on a tournament host: the app shell
+  // is how a private tournament signs a visitor in, and the API is the only
+  // way to check that session. They never expose another tournament's data,
+  // because every route is scoped to the signed-in account.
+  if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return null;
+  if (url.pathname.startsWith("/assets/")) return null;
+
+  const slug = tournamentSlugForHost(hostname);
+  if (!slug) return unknownHostPage(hostname);
+
+  const instance = await getInstanceBySlug(slug);
+  if (!instance) return unknownHostPage(hostname, slug);
+
+  const segment = firstSegment(url.pathname);
+  // `/auth` is Lintel's own sign-in page and must work on a tournament host,
+  // because that is where a private tournament's visitors sign in.
+  if (segment === "auth") return null;
+  if (DASHBOARD_PREFIXES.has(segment)) {
+    // A dashboard link typed on a tournament host must not open the dashboard
+    // there, where the primary site's session cookie is not sent.
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `${config.baseUrl}${url.pathname}${url.search}`,
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+
+  // Work out the path inside the `/t/<slug>/` space the tournament already
+  // uses. Tabbycat's own root-level pages (login, summernote) and assets are
+  // folded into that space too, so one host never reaches another tournament.
+  let innerPath: string;
+  if (url.pathname === "/" || url.pathname === "") {
+    innerPath = `/t/${slug}/`;
+  } else if (url.pathname === "/t" || url.pathname === "/t/") {
+    innerPath = `/t/${slug}/`;
+  } else if (url.pathname.startsWith("/t/")) {
+    const stripped = url.pathname.slice(3);
+    const named = stripped.split("/")[0] ?? "";
+    if (named === slug) {
+      innerPath = url.pathname;
+    } else if (isAppLevelPath(stripped)) {
+      innerPath = `/t/${slug}/${stripped}`;
+    } else if (/^[a-z0-9][a-z0-9-]*$/.test(named)) {
+      return crossTournamentPage(hostname);
+    } else {
+      return unknownHostPage(hostname, slug);
+    }
+  } else {
+    innerPath = `/t/${slug}${url.pathname.startsWith("/") ? url.pathname : `/${url.pathname}`}`;
+  }
+
+  const inner = new URL(url.toString());
+  inner.pathname = innerPath;
+  // The instance is already resolved from the hostname; passing it in also
+  // stops a lookup from disagreeing with the host under a race.
+  const response = await handleTournamentRequest(req, inner, { instance });
+  if (response) return response;
+  return unknownHostPage(hostname, slug);
 }
 
 export async function handleTournamentRequest(
@@ -290,10 +391,16 @@ export function proxyToInstance(req: Request, instance: InstanceRow, upstreamPat
     // for a form; keep it. Responses are still streamed without one.
     const declaredLength = req.headers.get("content-length");
     if (declaredLength) headers["content-length"] = declaredLength;
-    const host = req.headers.get("host") ?? `127.0.0.1:${instance.port}`;
+    // Django builds redirects, form addresses and canonical links from the
+    // host it sees. Behind the front proxy that must be the public hostname
+    // (the tournament subdomain), never the upstream `onrender.com` address,
+    // or a redirect would take the browser off the tournament.
+    const publicHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim()
+      || req.headers.get("host")
+      || `127.0.0.1:${instance.port}`;
     const proto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || (config.baseUrl.startsWith("https") ? "https" : "http");
-    headers["host"] = host;
-    headers["x-forwarded-host"] = req.headers.get("x-forwarded-host") ?? host;
+    headers["host"] = publicHost;
+    headers["x-forwarded-host"] = publicHost;
     headers["x-forwarded-proto"] = proto;
     headers["x-forwarded-prefix"] = `/t/${instance.slug}`;
     // Preserve the original origin so Django's CSRF origin check passes.
@@ -463,6 +570,25 @@ function escapeHtml(value: string): string {
  * Tabbycat page apart from a proxy error page.
  */
 export const PROXY_ERROR_MARKER = 'data-lintel-proxy-error="true"';
+
+function unknownHostPage(hostname: string, slug?: string): Response {
+  const domain = tournamentDomain();
+  const detail =
+    slug === undefined
+      ? `Tournament addresses look like <span class="mono">name.${escapeHtml(domain)}</span>. Use the Lintel app to open a tournament.`
+      : `Check the address, or open the tournament from the Lintel app.`;
+  return new Response(
+    `<!doctype html><html><body ${PROXY_ERROR_MARKER} style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center;max-width:34rem;padding:1rem"><h1 style="font-size:20px">No tournament is hosted at ${escapeHtml(hostname)}</h1><p style="opacity:.7">${detail}</p><p><a style="color:#f2a950" href="${escapeHtml(config.baseUrl)}/hosting">Open Lintel</a></p></div></body></html>`,
+    { status: 404, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
+  );
+}
+
+function crossTournamentPage(hostname: string): Response {
+  return new Response(
+    `<!doctype html><html><body ${PROXY_ERROR_MARKER} style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center;max-width:34rem;padding:1rem"><h1 style="font-size:20px">That tournament is not on this address</h1><p style="opacity:.7">${escapeHtml(hostname)} serves one tournament. Open the other tournament from the Lintel app.</p><p><a style="color:#f2a950" href="${escapeHtml(config.baseUrl)}/hosting">Open Lintel</a></p></div></body></html>`,
+    { status: 404, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
+  );
+}
 
 function proxyErrorPage(status: number, title: string, detail?: string): Response {
   return new Response(

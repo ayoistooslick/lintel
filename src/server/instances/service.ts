@@ -7,6 +7,7 @@ import { canRebuildInstance, readDeployStage } from "./stages";
 import type { HealthStatus, InstanceDto, InstanceStatus } from "../../shared/types";
 import { validateTournamentName } from "../../shared/preferences";
 import { APP_LEVEL_PATHS } from "../http/appLevelPaths";
+import { tournamentUrlForSlug } from "../http/hosts";
 
 const log = createLogger("instances");
 
@@ -291,6 +292,7 @@ export function toInstanceDto(row: InstanceRow): InstanceDto {
     updatedAt: row.updated_at,
     urlPath: `/t/${row.slug}/`,
     url: `${config.baseUrl}/t/${row.slug}/`,
+    domainUrl: tournamentUrlForSlug(row.slug),
     /** Whether the tournament has an administrator account Lintel can sign you into. */
     hasAdminAccount: Boolean(row.admin_username),
     adminAccount: row.admin_username || null,

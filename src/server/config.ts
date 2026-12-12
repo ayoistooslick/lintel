@@ -11,6 +11,47 @@ function intEnv(name: string, fallback: number): number {
   return n;
 }
 
+/** A lower-case hostname without scheme, port, path or leading dots. */
+function normalizeHostname(value: string): string {
+  let host = value.trim().toLowerCase();
+  host = host.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  host = host.split(":")[0] ?? "";
+  host = host.replace(/^\*\./, "").replace(/^\^?\.+/, "").replace(/\$?$/, "");
+  return host.replace(/^\.+|\.+$/g, "");
+}
+
+/**
+ * Accept only a Discord invitation on an approved Discord domain. The value is
+ * rejected when it points anywhere else, so a typo or a hostile configuration
+ * cannot turn the community link into a redirect to an unknown site.
+ */
+export function approvedDiscordInvite(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed === "") return "";
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    createLogger("config").warn("ignored LINTEL_DISCORD_INVITE_URL: not a URL", { value: trimmed });
+    return "";
+  }
+  if (url.protocol !== "https:") {
+    createLogger("config").warn("ignored LINTEL_DISCORD_INVITE_URL: it must use HTTPS");
+    return "";
+  }
+  const host = url.hostname.toLowerCase();
+  const approved = host === "discord.gg" || host === "discord.com" || host === "www.discord.com";
+  const pathOk = host === "discord.gg" ? url.pathname.length > 1 : url.pathname.startsWith("/invite/");
+  if (!approved || !pathOk) {
+    createLogger("config").warn("ignored LINTEL_DISCORD_INVITE_URL: not an approved Discord invitation", {
+      host,
+      path: url.pathname,
+    });
+    return "";
+  }
+  return url.toString();
+}
+
 function boolEnv(name: string, fallback: boolean): boolean {
   const raw = process.env[name];
   if (raw === undefined || raw === "") return fallback;
@@ -180,6 +221,20 @@ export const config = {
    */
   supportUrl: (process.env.LINTEL_SUPPORT_URL ?? "").trim(),
   /**
+   * The wildcard domain for tournament addresses, for example
+   * `lintel.goldens.dev`. A tournament at slug `regent-open` is then reachable
+   * at `regent-open.lintel.goldens.dev` as well as `/t/regent-open/`.
+   */
+  tournamentDomain: normalizeHostname(process.env.LINTEL_TOURNAMENT_DOMAIN ?? "lintel.goldens.dev"),
+  /**
+   * The Discord invitation shown on the home page, footer and support page.
+   * Only an approved Discord invitation address is accepted; anything else is
+   * ignored with a warning rather than shown to visitors.
+   */
+  discordInviteUrl: approvedDiscordInvite(
+    process.env.LINTEL_DISCORD_INVITE_URL ?? "https://discord.gg/wCGzg6dBP",
+  ),
+  /**
    * Storage driver: "local" (default, LINTEL_DATA_DIR) or "s3" (any
    * S3-compatible bucket, including Neon Object Storage). The store itself is
    * built in src/server/storage so credentials never reach config logging.
@@ -245,6 +300,12 @@ if (config.backupRetention < 1) {
 if (config.storageDriver && !["local", "s3"].includes(config.storageDriver)) {
   throw new Error(`LINTEL_STORAGE_DRIVER must be "local" or "s3", got ${JSON.stringify(config.storageDriver)}.`);
 }
+if (config.tournamentDomain !== "" && !/^[a-z0-9.-]+$/.test(config.tournamentDomain)) {
+  throw new Error(
+    `LINTEL_TOURNAMENT_DOMAIN must be a hostname such as lintel.example.com, got ${JSON.stringify(config.tournamentDomain)}.`,
+  );
+}
+
 if (config.supportUrl) {
   let url: URL | null = null;
   try {

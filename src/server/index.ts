@@ -4,7 +4,7 @@ import { config } from "./config";
 import { createLogger } from "./lib/logger";
 import { runMigrations } from "./db/migrate";
 import { createApp, securityHeaders } from "./http/app";
-import { handleTournamentRequest } from "./http/proxy";
+import { handleTournamentHostRequest, handleTournamentRequest } from "./http/proxy";
 import { startWorker, stopWorkerAndDrain } from "./jobs/worker";
 import { reconcileInstances } from "./boot";
 import { purgeExpiredSessions } from "./auth/sessions";
@@ -90,6 +90,12 @@ async function main() {
       // The real socket address is passed through to the app so rate limits key
       // on something a caller cannot forge with an X-Forwarded-For header.
       const peerAddress = server.requestIP(req)?.address ?? "";
+      // A tournament's own hostname is a front door to that one tournament.
+      // This is checked before the path, so `<slug>.lintel.goldens.dev/` serves
+      // the tournament while `/api/*` and the app bundle keep working there.
+      const hosted = await handleTournamentHostRequest(req, url);
+      if (hosted) return hosted;
+
       // Every /t path belongs to a hosted tournament. It must never fall
       // through to the Lintel single-page app: serving the dashboard at a
       // tournament address is what made Tabbycat look unreachable.

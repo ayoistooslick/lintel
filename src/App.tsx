@@ -5,6 +5,7 @@ import { AuthPage } from "./pages/Auth";
 import { HomePage } from "./pages/Home";
 import { HostingPage } from "./pages/Hosting";
 import { InstanceDetailPage } from "./pages/InstanceDetail";
+import { ManagePage } from "./pages/Manage";
 import { SetupPage } from "./pages/Setup";
 import { MaintenancePage } from "./pages/Maintenance";
 import { DepositPage } from "./pages/Deposit";
@@ -28,6 +29,7 @@ export function App() {
         <Route path="/assistant" element={<AssistantPage />} />
         <Route path="/hosting" element={<HostingPage />} />
         <Route path="/hosting/:id" element={<InstanceDetailPage />} />
+        <Route path="/hosting/:id/manage" element={<ManagePage />} />
         <Route path="/setup" element={<SetupPage />} />
         <Route path="/maintenance" element={<MaintenancePage />} />
         <Route path="/deposit" element={<DepositPage />} />

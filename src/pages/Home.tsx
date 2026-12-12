@@ -37,7 +37,7 @@ export function HomePage() {
             {user?.name ? `Hello, ${user.name.split(" ")[0]}` : "Your tournaments"}
           </h1>
           <p className="mt-1 break-words text-sm text-haze">
-            {user?.email} · {user?.role === "admin" ? "administrator" : "organiser"}
+            {user?.role === "admin" ? "Administrator" : "Organiser"}
           </p>
         </div>
         <Link
@@ -54,14 +54,9 @@ export function HomePage() {
           <div className="flex items-start gap-3">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
             <div className="min-w-0">
-              <div className="text-sm font-medium text-mist">New tournaments are paused</div>
-              <p className="mt-1 break-words text-sm leading-relaxed text-haze">
-                Lintel cannot reach its database right now, so it cannot create or start tournaments. Your account,
-                your settings and your existing tournament records are safe. Tournament creation works again as soon
-                as the database is reachable.
-              </p>
-              <p className="mt-2 break-words text-xs text-haze">
-                If you run Lintel yourself: start PostgreSQL, or check the database connection settings.
+              <div className="text-sm font-medium text-mist">Database unavailable. Tournament creation is paused.</div>
+              <p className="mt-1 break-words text-sm text-haze">
+                Your account and existing tournaments are safe. Creation resumes when the database is reachable.
               </p>
             </div>
           </div>
@@ -105,10 +100,7 @@ export function HomePage() {
             </div>
             <div className="min-w-0 flex-1">
               <h2 className="text-sm font-semibold text-mist">Create your first tournament</h2>
-              <p className="mt-1 text-sm leading-relaxed text-haze">
-                Lintel creates a real Tabbycat tournament for you — its own database, its own address, and a safe way
-                to open it. It starts empty, ready for your teams, speakers and rounds.
-              </p>
+              <p className="mt-1 text-sm text-haze">A real Tabbycat site with its own address. It starts empty.</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <Link
@@ -174,7 +166,7 @@ export function HomePage() {
             ))}
             {activity.data && activity.data.jobs.length === 0 && (
               <div className="text-sm text-haze">
-                Nothing yet. Creating a tournament, importing data and backups all appear here with live progress.
+                Nothing yet. Actions appear here as they run.
               </div>
             )}
           </div>

@@ -56,7 +56,7 @@ describe("primary navigation", () => {
     restoreFetch = undefined;
   });
 
-  it("contains the six required pages", async () => {
+  it("contains the five primary pages and keeps payments in the account menu", async () => {
     render(
       <MemoryRouter initialEntries={["/"]}>
         <AuthProvider>
@@ -65,13 +65,17 @@ describe("primary navigation", () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByText("Home")).toBeInTheDocument());
-    const labels = ["Home", "Assistant", "Tournaments", "Setup", "Maintenance", "Deposit"];
+    const labels = ["Home", "Assistant", "Tournaments", "Setup", "Health & backups"];
     for (const label of labels) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     }
-    const hrefs = ["/", "/assistant", "/hosting", "/setup", "/maintenance", "/deposit"];
+    const hrefs = ["/", "/assistant", "/hosting", "/setup", "/maintenance"];
     const links = screen.getAllByRole("link").filter((a) => hrefs.includes(a.getAttribute("href") ?? ""));
-    expect(new Set(links.map((a) => a.getAttribute("href"))).size).toBe(6);
+    expect(new Set(links.map((a) => a.getAttribute("href"))).size).toBe(5);
+
+    // Payments are still reachable, from the account menu rather than the bar.
+    fireEvent.click(screen.getByLabelText("Account menu"));
+    expect(screen.getByRole("menuitem", { name: /payments/i })).toHaveAttribute("href", "/deposit");
   });
 
   it("keeps the account menu and the mobile navigation independent", async () => {

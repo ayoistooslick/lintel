@@ -19,7 +19,10 @@ authenticated reverse proxy at `/t/<slug>/`.
 - **Manage a tournament from Lintel.** Change the settings and the name a
   tournament actually uses, read straight from the running instance (real
   labels, real choices, real values), validated inside Tabbycat itself before
-  anything is written and verified afterwards in one transaction.
+  anything is written and verified afterwards in one transaction. The
+  **Run tournament** page adds rounds, motions with info slides, availability,
+  draft draws, published draws and standings. See
+  [docs/tournament-operations.md](docs/tournament-operations.md).
 - **Verified backups.** `pg_dump -Fc` of the tournament database plus a media
   tarball, checked by restoring into a scratch database and comparing row
   counts. Restores keep a pre-restore copy and roll back if the instance does
@@ -28,6 +31,9 @@ authenticated reverse proxy at `/t/<slug>/`.
   manage users, quotas and the instance fleet. No default credentials ship.
 - **Job queue.** Long operations (deploy, update, backup, restore) run as
   background jobs with live progress events streamed to the UI.
+- **Tournament operations.** Rounds, motions and info slides, availability,
+  draws and standings use Tabbycat's own models and draw engine, and every
+  result is read back before it is reported.
 - **AI Tournament Assistant.** An optional chat assistant that can create
   tournaments, import CSV data you paste or attach, change settings, run
   health checks, take backups, and start tournaments — end to end, using the
@@ -270,27 +276,40 @@ settings, health checks, backups and the assistant around it.
 ## The AI assistant
 
 Open the **Assistant** page and describe what you want in ordinary language:
-"list my tournaments", "create a five-round tournament called Delta Regional
-Open", "add these teams", "change the minimum speaker score to 70", "why is my
-tournament not opening?", "make a backup". The assistant can:
+"prepare everything for Round 1", "add this motion and its info slide", "why is
+the public motions page not opening?", "show me the standings", "create a
+five-round tournament called Delta Regional Open", "make a backup". The
+assistant can:
 
 - list your tournaments, their status, health and addresses;
+- read a tournament's real state: institutions, teams, speakers, adjudicators,
+  venues, rounds, motions, debates, ballots and each round's draw status;
 - create and start a new tournament end to end;
 - import teams, speakers, adjudicators, institutions, venues, rounds, motions
   and related data — from a pasted table or an attached file;
-- read and change settings (score boundaries, motion text, tournament name and
-  more), always validated by the tournament itself before anything is written
-  and verified afterwards;
-- run a read-only health check covering the process, local port, public
-  address, PostgreSQL, the tournament database, the last setup operation, files,
-  disk space and recent log errors;
-- create and test backups, list backups, and start a stopped tournament.
+- read and change settings (score boundaries, tournament name and more), always
+  validated by the tournament itself before anything is written and verified
+  afterwards;
+- create or update rounds, and mark everyone available for a round;
+- add, edit and delete motions with info slides, choose their rounds, and
+  publish or hide them on the public page;
+- generate a draft draw with Tabbycat's own draw engine, publish it, and read
+  team standings from confirmed ballots;
+- check the tournament's own public pages (welcome, motions and info slides,
+  standings, draw) and report the real HTTP status and error;
+- run a read-only health check covering the process, local port, public pages,
+  PostgreSQL, the tournament database, the last setup operation, files, disk
+  space and recent log errors;
+- create and test backups, list backups, add a venue, and start a stopped
+  tournament.
 
-It cannot delete tournaments, restore backups or upgrade Tabbycat versions;
-those stay manual on the Hosting and Maintenance pages because they are
-irreversible. Every tool call is checked against the signed-in account, so the
-assistant can never touch a tournament that is not yours, and names that match
-more than one tournament are clarified instead of guessed.
+Before deleting a motion, publishing motions, or making or publishing a draw,
+the assistant asks the person and waits. It cannot delete tournaments, restore
+backups or upgrade Tabbycat versions; those stay manual on the Hosting and
+Maintenance pages because they are irreversible. Every tool call is checked
+against the signed-in account, so the assistant can never touch a tournament
+that is not yours, and names that match more than one tournament are clarified
+instead of guessed.
 
 ### Attachments are imported, not retyped
 

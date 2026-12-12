@@ -24,8 +24,7 @@ const NAV = [
   { to: "/assistant", label: "Assistant", icon: Sparkles },
   { to: "/hosting", label: "Tournaments", icon: Boxes },
   { to: "/setup", label: "Setup", icon: Hammer },
-  { to: "/maintenance", label: "Maintenance", icon: LifeBuoy },
-  { to: "/deposit", label: "Deposit", icon: PiggyBank },
+  { to: "/maintenance", label: "Health & backups", icon: LifeBuoy },
 ];
 
 function useTheme() {
@@ -153,6 +152,9 @@ export function AppShell() {
                   <MenuLink to="/account" icon={Settings} onClick={() => setAccountOpen(false)}>
                     Your account
                   </MenuLink>
+                  <MenuLink to="/deposit" icon={PiggyBank} onClick={() => setAccountOpen(false)}>
+                    Payments
+                  </MenuLink>
                   <MenuLink to="/support" icon={Heart} onClick={() => setAccountOpen(false)}>
                     Support the developer
                   </MenuLink>
@@ -225,7 +227,7 @@ export function AppShell() {
       </main>
       {!isAssistant && (
         <footer className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-3 pb-8 pt-4 text-xs text-faint sm:px-4">
-          <p>Lintel hosts real Tabbycat tournaments, and helps you set up, check and back them up.</p>
+          <p>Real Tabbycat tournaments, hosted for you.</p>
           <NavLink
             to="/support"
             className="inline-flex items-center gap-1.5 rounded-md border border-line-strong px-2.5 py-1 font-medium text-haze hover:border-signal hover:text-mist"

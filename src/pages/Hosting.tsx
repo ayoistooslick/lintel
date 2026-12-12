@@ -49,9 +49,7 @@ export function HostingPage() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight">Your tournaments</h1>
-          <p className="mt-1 text-sm text-haze">
-            Each tournament is a real Tabbycat site with its own address, data and backups.
-          </p>
+          <p className="mt-1 text-sm text-haze">Each one is a real Tabbycat site with its own address and data.</p>
         </div>
         <Button onClick={() => setShowCreate((v) => !v)}>
           <Plus className="h-4 w-4" />
@@ -65,10 +63,10 @@ export function HostingPage() {
             <div className="sm:col-span-2">
               <ErrorBanner message={formError} />
             </div>
-            <Field label="Tournament name" hint="Shown inside Tabbycat, e.g. “Northern Open 2026”. Up to 25 characters.">
+            <Field label="Tournament name" hint="Up to 25 characters.">
               <Input value={name} onChange={(e) => setName(e.target.value)} required placeholder="Northern Open 2026" maxLength={25} />
             </Field>
-            <Field label="Web address" hint="Short and memorable. Leave it blank and Lintel picks one from the name.">
+            <Field label="Web address" hint="Leave blank to make one from the name.">
               <Input
                 value={slug}
                 onChange={(e) => setSlug(e.target.value.toLowerCase())}
@@ -76,10 +74,10 @@ export function HostingPage() {
                 pattern="[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?"
               />
             </Field>
-            <Field label="Preliminary rounds" hint="You can change this later inside Tabbycat.">
+            <Field label="Preliminary rounds" hint="You can change this later.">
               <Input type="number" min={1} max={30} value={rounds} onChange={(e) => setRounds(Number(e.target.value))} />
             </Field>
-            <Field label="Tabbycat version" hint="Most people can leave this as it is.">
+            <Field label="Tabbycat version" hint="Usually leave this alone.">
               <Select value={version} onChange={(e) => setVersion(e.target.value)} disabled={versions.loading}>
                 <option value="">{versions.data?.default ?? "latest available"}</option>
                 {(versions.data?.versions ?? []).map((v) => (
@@ -117,7 +115,7 @@ export function HostingPage() {
       {!loading && instances.length === 0 && !deployJob && (
         <EmptyState
           title="No tournaments yet"
-          body="Create one whenever you are ready. The first one takes a few extra minutes because Lintel prepares Tabbycat. Nothing else on Lintel is affected while that happens."
+          body="The first one takes a few minutes while Tabbycat is prepared."
           action={
             <Button onClick={() => setShowCreate(true)}>
               <Plus className="h-4 w-4" />
@@ -168,7 +166,7 @@ export function HostingPage() {
 
       {deploying.length > 0 && (
         <p className="text-xs text-haze">
-          Tournaments being created or deleted finish in the background. This page updates on its own.
+          Creation and deletion continue in the background. This page updates itself.
         </p>
       )}
     </div>

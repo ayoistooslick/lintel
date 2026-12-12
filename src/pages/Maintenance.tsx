@@ -169,10 +169,8 @@ export function MaintenancePage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-mist">Maintenance</h1>
-          <p className="mt-1 text-sm text-haze">
-            Find out what is working, keep tested backups, restore safely, and update Tabbycat with an automatic rollback.
-          </p>
+          <h1 className="text-xl font-semibold tracking-tight text-mist">Health & backups</h1>
+          <p className="mt-1 text-sm text-haze">Check what works, keep tested backups and update safely.</p>
         </div>
         {list.length > 0 && (
           <div className="w-full sm:w-64">
@@ -190,7 +188,7 @@ export function MaintenancePage() {
       {list.length === 0 && (
         <EmptyState
           title="No tournaments yet"
-          body="Create a tournament first. Health checks and daily backups then run automatically for it."
+          body="Create a tournament first. Health checks and backups then run automatically."
         />
       )}
 

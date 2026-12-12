@@ -63,13 +63,13 @@ describe("Deposit page", () => {
     restoreFetch = undefined;
   });
 
-  it("states that deposits are unavailable", async () => {
+  it("states that payments are not open", async () => {
     render(
       <MemoryRouter initialEntries={["/deposit"]}>
         <DepositPage />
       </MemoryRouter>,
     );
-    await waitFor(() => expect(screen.getByText("Deposits are unavailable")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Payments are not open")).toBeInTheDocument());
     expect(screen.getByText(/free for all tournament hosts/i)).toBeInTheDocument();
   });
 
@@ -79,7 +79,7 @@ describe("Deposit page", () => {
         <DepositPage />
       </MemoryRouter>,
     );
-    await waitFor(() => expect(screen.getByText("Deposits are unavailable")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Payments are not open")).toBeInTheDocument());
     expect(container.querySelector("input")).toBeNull();
     expect(container.querySelector("form")).toBeNull();
     expect(screen.queryByText(/card number|cvv|billing|pay now|deposit funds/i)).toBeNull();

@@ -49,10 +49,7 @@ export function SetupPage() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight text-mist">Setup</h1>
-          <p className="mt-1 text-sm text-haze">
-            Change how your tournament works, or add teams, speakers and motions from a CSV file. You can also do all
-            of this inside Tabbycat.
-          </p>
+          <p className="mt-1 text-sm text-haze">Change settings, or add people from a file.</p>
         </div>
         {list.length > 0 && (
           <div className="w-full sm:w-64">
@@ -79,8 +76,8 @@ export function SetupPage() {
 
       {!instances.loading && list.length === 0 && (
         <EmptyState
-          title="No tournament is ready for setup yet"
-          body="Create a tournament first. When it finishes starting, you can change its settings and add data from here."
+          title="No tournament is ready yet"
+          body="Create a tournament first. Settings open when it finishes starting."
           action={
             <Link
               to="/hosting"
@@ -135,7 +132,7 @@ export function SetupPage() {
               ))}
               {requests.data && requests.data.requests.length === 0 && (
                 <div className="text-sm text-haze">
-                  Nothing yet. Changes you check or imports you run will be listed here.
+                  Nothing yet. Checks and imports appear here.
                 </div>
               )}
             </div>
@@ -339,15 +336,12 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
           <ErrorBanner message={error} />
           {notice && <div className="break-words rounded-md border border-moss-600/40 bg-moss-600/10 px-3 py-2 text-sm text-moss-500">{notice}</div>}
 
-          <p className="text-sm leading-relaxed text-haze">
-            Add your tournament's information one file at a time. A file needs a first row of column headings; Lintel
-            recognises institutions, teams, speakers, adjudicators, venues, rounds and motions from those headings, and
-            you can also name the file after its data (for example <span className="mono text-xs">teams.csv</span>).
+          <p className="text-sm text-haze">
+            One CSV per data type. Lintel reads the column headings to tell what the file holds.
           </p>
-          <p className="text-xs leading-relaxed text-haze">
-            Nothing is written until you have checked the file and pressed import. If a row is wrong, Lintel shows the
-            row number and nothing at all is imported. You do not have to use files: Tabbycat lets you add people by
-            hand too, and an empty tournament is normal until you do.
+          <p className="text-xs text-haze">
+            Nothing is saved until you check the file and press import. A bad row stops the whole import and shows its row
+            number. You can also add people by hand in Tabbycat.
           </p>
           <details className="rounded-md border border-line bg-ink-900/40 px-3 py-2 text-xs text-haze">
             <summary className="cursor-pointer text-mist">Files Tabbycat accepts</summary>
@@ -356,7 +350,7 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
               <span className="mono">
                 {(catalogue.data?.items ?? []).map((item) => `${item}.csv`).join(", ")}
               </span>
-              . Tabbycat imports them in dependency order, so institutions before teams, rounds before motions.
+              . Order matters: institutions before teams, rounds before motions.
             </p>
             {Object.entries(catalogue.data?.notes ?? {}).map(([key, note]) => (
               <p key={key} className="mt-1">

@@ -85,10 +85,11 @@ const MAX_HISTORY = 20;
 const HISTORY_KEY_PREFIX = "lintel-chat:";
 
 const SUGGESTIONS = [
-  "Show me the tournaments I currently have.",
-  "Create a five-round tournament called Regent Debate Championship.",
-  "Here is my teams and speakers list. Add it to my tournament.",
-  "Set the minimum speaker score to 70 and show me what changed.",
+  "Prepare everything for Round 1.",
+  "Add the motion and its info slide for this round.",
+  "What is missing before we can make the draw?",
+  "Show me the current standings.",
+  "Why is the public motions page not opening?",
 ];
 
 function storageKey(userId: string | undefined): string {
@@ -533,8 +534,8 @@ export function AssistantPage() {
         <div className="mx-auto flex max-w-3xl flex-col gap-2 sm:flex-row sm:items-center">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <Sparkles className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-            <h1 className="text-sm font-semibold text-mist">Tournament Assistant</h1>
-            <Badge tone="info">plain-language help</Badge>
+            <h1 className="text-sm font-semibold text-mist">Tournament assistant</h1>
+            <Badge tone="info">ask in plain words</Badge>
           </div>
           <div className="flex w-full min-w-0 flex-col gap-1 sm:ml-auto sm:max-w-[260px]">
             <label className="sr-only" htmlFor="assistant-instance">
@@ -584,9 +585,8 @@ export function AssistantPage() {
                 <Bot className="h-4 w-4 text-accent" aria-hidden="true" /> Tell me what you want to do
               </div>
               <p className="mt-2 text-[15px] leading-relaxed text-haze">
-                I can create tournaments, find them by name, add teams and speakers from a file, change settings,
-                check whether a tournament is working, and make backups. A new tournament starts empty — that is
-                normal. You can also add people and rounds inside Tabbycat itself.
+                I can set up rounds, motions, draws and results, add people from a file, change settings, check problems
+                and make backups. Ask in your own words.
               </p>
               <div className="mt-3 flex flex-col gap-2">
                 {SUGGESTIONS.map((s) => (

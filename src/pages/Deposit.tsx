@@ -20,20 +20,16 @@ export function DepositPage() {
             <Construction className="h-6 w-6 text-accent" />
           </div>
           <div>
-            <h2 className="text-lg font-semibold text-mist">Deposits are unavailable</h2>
-            <p className="mt-2 max-w-md text-sm leading-relaxed text-haze">
-              {data?.message ??
-                "Deposits are not available yet. Hosting, setup and maintenance are free for all tournament hosts."}
+            <h2 className="text-lg font-semibold text-mist">Payments are not open</h2>
+            <p className="mt-2 max-w-md text-sm text-haze">
+              {data?.message ?? "Hosting, setup and maintenance are free for now."}
             </p>
           </div>
           <div className="mt-2 flex items-center gap-2 rounded-md border border-line bg-ink-900/60 px-3 py-2 text-xs text-haze">
             <Lock className="h-3.5 w-3.5 text-accent" />
             Lintel keeps no payment details and charges nothing.
           </div>
-          <p className="max-w-md text-xs leading-relaxed text-faint">
-            This page holds its place in the navigation so payments have somewhere to live when they arrive. Until then every
-            service on Lintel stays free.
-          </p>
+          <p className="max-w-md text-xs text-faint">Every service stays free until payments open.</p>
           <Link
             to="/hosting"
             className="mt-2 rounded-md border border-primary bg-primary px-3.5 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover"

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Eye, EyeOff, KeyRound, LogIn, Power, RotateCw, Settings2, Trash2 } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, KeyRound, LayoutDashboard, LogIn, Power, RotateCw, Settings2, Trash2 } from "lucide-react";
 import { api, ApiError, useApi } from "../lib/api";
 import { Button, Card, ConfirmDialog, ErrorBanner, KeyValue, Spinner, StatusPill, timeAgo } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
@@ -176,9 +176,18 @@ export function InstanceDetailPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {(instance.status === "running" || instance.status === "stopped") && (
+            <Link
+              to={`/hosting/${instance.id}/manage`}
+              className="inline-flex items-center gap-1.5 rounded-md border border-primary bg-primary px-3.5 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover"
+            >
+              <LayoutDashboard className="h-4 w-4" />
+              Run tournament
+            </Link>
+          )}
           {instance.status === "running" && (
             <>
-              <Button onClick={openTabbycat} disabled={busyAction !== null}>
+              <Button variant="secondary" onClick={openTabbycat} disabled={busyAction !== null}>
                 <LogIn className="h-4 w-4" />
                 Open Tabbycat
               </Button>
@@ -247,33 +256,33 @@ export function InstanceDetailPage() {
 
       {instance.status === "running" && (
         <Card title="Getting started" className="border-signal/30">
-          <p className="text-sm leading-relaxed text-haze">
-            Your tournament has been created. It starts empty — no teams, speakers or venues yet. That is normal, not
-            a failed setup. Use whichever way suits you: Tabbycat itself, the Setup page, or the assistant.
+          <p className="text-sm text-haze">
+            Ready to run. It starts empty — add people, then rounds and motions. Nothing is broken.
           </p>
           <ol className="mt-4 space-y-3 text-sm">
-            <Step n={1} title="Add your tournament information and participants">
-              Use <Link className="text-accent hover:text-accent-hover" to={`/setup?instance=${instance.id}`}>Setup → Import data</Link>{" "}
-              to add teams, speakers, adjudicators, institutions and venues from a file. You can also add them by
-              hand in Tabbycat, or ask the{" "}
-              <Link className="text-accent hover:text-accent-hover" to="/assistant">assistant</Link> to import a file you attach.
+            <Step n={1} title="Add teams, speakers and adjudicators">
+              Import a file in <Link className="text-accent hover:text-accent-hover" to={`/setup?instance=${instance.id}`}>Setup</Link>, add them
+              by hand in Tabbycat, or ask the <Link className="text-accent hover:text-accent-hover" to="/assistant">assistant</Link>.
             </Step>
-            <Step n={2} title="Configure how the tournament works">
-              Choose rounds, scoring and other options on{" "}
-              <Link className="text-accent hover:text-accent-hover" to={`/setup?instance=${instance.id}`}>Setup → Tournament settings</Link>.
-              Every change is checked against this tournament before it is saved.
+            <Step n={2} title="Set the tournament options">
+              Choose scoring, rounds and public pages in{" "}
+              <Link className="text-accent hover:text-accent-hover" to={`/setup?instance=${instance.id}`}>Setup</Link>. Each change is
+              checked by Tabbycat before it is saved.
             </Step>
-            <Step n={3} title="Open Tabbycat for the full management interface">
-              Press <strong>Open Tabbycat</strong>. Lintel signs you in safely, and you can create rounds, run draws
-              and enter results in Tabbycat's own screens.
-            </Step>
-            <Step n={4} title="Start organising">
-              Use Tabbycat to run rounds, publish draws and record results. Come back here any time to check health,
-              make a backup or change settings.
+            <Step n={3} title="Run rounds here or in Tabbycat">
+              Use <Link className="text-accent hover:text-accent-hover" to={`/hosting/${instance.id}/manage`}>Run tournament</Link> for rounds,
+              motions, draws and results. Open Tabbycat for everything else.
             </Step>
           </ol>
           <div className="mt-4 flex flex-wrap gap-2">
-            <Button onClick={openTabbycat} disabled={busyAction !== null}>
+            <Link
+              to={`/hosting/${instance.id}/manage`}
+              className="inline-flex items-center gap-1.5 rounded-md border border-primary bg-primary px-3.5 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover"
+            >
+              <LayoutDashboard className="h-4 w-4" />
+              Run tournament
+            </Link>
+            <Button variant="secondary" onClick={openTabbycat} disabled={busyAction !== null}>
               <LogIn className="h-4 w-4" />
               Open Tabbycat
             </Button>
@@ -347,9 +356,8 @@ export function InstanceDetailPage() {
                 </a>
               ))}
             </div>
-            <p className="text-xs leading-relaxed text-haze">
-              These open Tabbycat's own pages. If you are not signed in, use <strong>Open Tabbycat</strong> first; the
-              Admin and Assistant pages need that sign-in.
+            <p className="text-xs text-haze">
+              These are Tabbycat's own pages. Admin and Assistant need the sign-in from <strong>Open Tabbycat</strong>.
             </p>
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
               <span>
@@ -372,33 +380,27 @@ export function InstanceDetailPage() {
                 {instance.isPublic ? "Make private" : "Make public"}
               </button>
             </div>
-            <p className="text-xs leading-relaxed text-haze">
-              <strong className="text-mist">Public</strong> means anyone with the address can look at the tournament.
-              <br />
-              <strong className="text-mist">Private</strong> means someone must sign in to Lintel and have access to
-              this tournament before it opens. Either way, <em>changing</em> anything needs a Lintel account plus the
-              Tabbycat administrator sign-in. Making a tournament public never gives anyone administrator rights.
+            <p className="text-xs text-haze">
+              <strong className="text-mist">Public</strong>: anyone with the link can look.{" "}
+              <strong className="text-mist">Private</strong>: a Lintel sign-in is required. Public never means editable.
             </p>
           </div>
         </Card>
 
         <Card title="Tabbycat account">
           <div className="space-y-3">
-            <p className="text-sm leading-relaxed text-haze">
+            <p className="text-sm text-haze">
               {instance.hasAdminAccount ? (
                 <>
-                  Lintel signs you in to Tabbycat as{" "}
-                  <span className="mono text-mist">{instance.adminAccount ?? "admin"}</span>, the built-in administrator
-                  account for this tournament. There is no password to copy or store.
+                  Lintel signs you in as <span className="mono text-mist">{instance.adminAccount ?? "admin"}</span>. There is
+                  no password to copy.
                   <span className="mt-2 block text-xs">
-                    Your Lintel account and this Tabbycat account are different things: Lintel manages the tournament
-                    container, while Tabbycat manages teams, rounds and results. If other people need their own
-                    Tabbycat login, create their accounts in Tabbycat's own Admin console after opening it through
-                    Lintel. Lintel does not send invitations or share ownership between Lintel accounts.
+                    Your Lintel account and this Tabbycat account are separate. Add other Tabbycat users in Tabbycat's own
+                    Admin console.
                   </span>
                 </>
               ) : (
-                <>This tournament does not have an administrator account yet. Rebuild it and Lintel will create one.</>
+                <>No administrator account yet. Rebuild the tournament to create one.</>
               )}
             </p>
             <div className="flex flex-wrap gap-2">

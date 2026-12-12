@@ -18,6 +18,8 @@ export function App() {
   return (
     <Routes>
       <Route path="/auth" element={<AuthPage />} />
+      {/* The support page is public: a supporter should not need an account. */}
+      <Route path="/support" element={<SupportPage />} />
       <Route
         element={
           <RequireAuth>
@@ -35,7 +37,6 @@ export function App() {
         <Route path="/deposit" element={<DepositPage />} />
         <Route path="/account" element={<AccountPage />} />
         <Route path="/admin" element={<AdminPage />} />
-        <Route path="/support" element={<SupportPage />} />
       </Route>
       <Route path="*" element={<HomePage />} />
     </Routes>

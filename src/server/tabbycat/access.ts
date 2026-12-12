@@ -3,7 +3,7 @@ import type { InstanceRow } from "../instances/service";
 import { PROXY_ERROR_MARKER, handleTournamentRequest } from "../http/proxy";
 import { isProcessAlive } from "./exec";
 import { probeInstance } from "./runtime";
-import { createTabbycatSignIn } from "./admin";
+import { createTabbycatSignIn, type SignInResult } from "./admin";
 import { InstanceScriptError } from "./python";
 
 /**
@@ -139,10 +139,13 @@ export async function probePublicRoute(instance: InstanceRow): Promise<AccessLay
  * Sign-in through the created session cookie. This is what "Open Tabbycat"
  * relies on, so it is checked separately from the public page.
  */
-export async function probeAuthenticatedAccess(instance: InstanceRow): Promise<AccessLayer> {
-  let signIn;
+export async function probeAuthenticatedAccess(
+  instance: InstanceRow,
+  existing?: SignInResult,
+): Promise<AccessLayer> {
+  let signIn: SignInResult;
   try {
-    signIn = await createTabbycatSignIn(instance);
+    signIn = existing ?? (await createTabbycatSignIn(instance));
   } catch (err) {
     return {
       status: "failing",
@@ -194,11 +197,12 @@ export type AreaName = "public" | "assistant" | "admin";
 
 export async function probeTabbycatAreas(
   instance: InstanceRow,
+  existing?: SignInResult,
 ): Promise<{ public: AccessLayer; assistant: AccessLayer; admin: AccessLayer }> {
   const unavailable = (detail: string): AccessLayer => ({ status: "failing", detail });
-  let signIn;
+  let signIn: SignInResult;
   try {
-    signIn = await createTabbycatSignIn(instance);
+    signIn = existing ?? (await createTabbycatSignIn(instance));
   } catch (err) {
     const detail = `Lintel could not sign in to check the areas: ${err instanceof Error ? err.message : String(err)}`;
     return { public: unavailable(detail), assistant: unavailable(detail), admin: unavailable(detail) };
@@ -253,7 +257,18 @@ export async function probeTabbycatAreas(
   return { public: publicArea, assistant, admin };
 }
 
-export async function probeTournamentAccess(instance: InstanceRow): Promise<TournamentAccessReport> {
+/**
+ * Check every layer of the tournament interface.
+ *
+ * `signIn` can be supplied by the caller. A deployment mints one session
+ * *before* gunicorn starts and reuses it here: each Django invocation costs a
+ * Python process, and on the free plan the extra process alongside gunicorn is
+ * enough to get the whole service killed for running out of memory.
+ */
+export async function probeTournamentAccess(
+  instance: InstanceRow,
+  opts: { signIn?: SignInResult } = {},
+): Promise<TournamentAccessReport> {
   const processAlive = Boolean(instance.pid) && (await isProcessAlive(instance.pid!));
   const process: AccessLayer = processAlive
     ? { status: "ok", detail: `Process ${instance.pid} is running.` }
@@ -272,12 +287,12 @@ export async function probeTournamentAccess(instance: InstanceRow): Promise<Tour
 
   const authenticated: AccessLayer =
     processAlive && publicRoute.status !== "failing"
-      ? await probeAuthenticatedAccess(instance)
+      ? await probeAuthenticatedAccess(instance, opts.signIn)
       : { status: "unknown", detail: "Not checked because the tournament interface is not answering." };
 
   const areas =
     processAlive && publicRoute.status !== "failing"
-      ? await probeTabbycatAreas(instance)
+      ? await probeTabbycatAreas(instance, opts.signIn)
       : undefined;
 
   const layers = { process, local, publicRoute, authenticated };

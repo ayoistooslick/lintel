@@ -17,6 +17,7 @@ import { getInstance, updateInstance, type InstanceRow } from "../instances/serv
 import { dropInstanceDatabase, ensureInstanceDatabase, ensurePostgresReady, postgresAcceptingConnectionsLocal } from "../tabbycat/postgres";
 import { ensureTabbycatAdmin } from "../tabbycat/admin";
 import { probeTournamentAccess } from "../tabbycat/access";
+import { createTabbycatSignIn } from "../tabbycat/admin";
 import { tabbycatShortName } from "../../shared/preferences";
 
 const GIT_ENV = {
@@ -267,6 +268,20 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
       "tournament",
     );
 
+    // Mint the verification session while gunicorn is still stopped. Each
+    // Django call is a separate Python process; on the free plan one spawned
+    // alongside gunicorn can exhaust the service's memory and get it killed
+    // mid-deploy, which then looks like "interrupted by a server restart".
+    emit("Checking that Lintel can sign in to the tournament", { step: "verify" });
+    let verifySignIn;
+    try {
+      verifySignIn = await createTabbycatSignIn(instance);
+    } catch (err) {
+      throw new Error(
+        `The tournament was created, but Lintel cannot sign in to it: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
     await recordDeployStage(instanceId, "start");
     emit("Starting the application server", { step: "start" });
     const pid = await startInstanceProcess(instance);
@@ -282,7 +297,7 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
     // A listening gunicorn is not enough: the browser must receive Tabbycat
     // through /t/<slug>/ and Lintel must be able to sign in to it. Fail the
     // deployment here rather than report a healthy tournament nobody can open.
-    const access = await probeTournamentAccess({ ...instance, pid, status: "running" });
+    const access = await probeTournamentAccess({ ...instance, pid, status: "running" }, { signIn: verifySignIn });
     emit(access.summary, { step: "verify", level: access.layers.publicRoute.status === "failing" ? "error" : "info" });
     if (access.layers.publicRoute.status === "failing") {
       throw new Error(`The tournament started but its address is not serving Tabbycat: ${access.layers.publicRoute.detail}`);

@@ -4,17 +4,11 @@
   "installCommand": "bun install",
   "buildCommand": "bun run build",
   "outputDirectory": "dist",
+  "proxy": {
+    "entrypoint": "proxy.ts",
+    "matcher": ["/"]
+  },
   "rewrites": [
-    {
-      "source": "/__hostcheck",
-      "has": [{ "type": "host", "value": "^[a-z0-9-]+\\.lintel\\.goldens\\.dev$" }],
-      "destination": "https://lintel-api-m9iw.onrender.com/api/health"
-    },
-    {
-      "source": "/(.*)",
-      "has": [{ "type": "host", "value": "^[a-z0-9-]+\\.lintel\\.goldens\\.dev$" }],
-      "destination": "https://lintel-api-m9iw.onrender.com/$1"
-    },
     {
       "source": "/api/:path*",
       "destination": "https://lintel-api-m9iw.onrender.com/api/:path*"

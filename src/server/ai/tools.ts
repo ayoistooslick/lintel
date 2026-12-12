@@ -21,6 +21,7 @@ import { runInstanceDiagnostics } from "../diagnostics/health";
 import { readUploadForImport } from "./attachments";
 import { createUpload } from "../storage/uploads";
 import { validateTournamentName } from "../../shared/preferences";
+import { tournamentTools } from "./tournamentTools";
 
 const log = createLogger("ai-tools");
 
@@ -835,6 +836,10 @@ export const toolCatalog: ToolSpec[] = [
     },
     execute: startTournament,
   },
+  // Rounds, motions, draws, standings and participants. Kept in their own
+  // module because they call the tournament's own database rather than
+  // Lintel's metadata.
+  ...tournamentTools,
 ];
 
 /** Plain-language column expectations for the assistant's system prompt. */

@@ -45,22 +45,40 @@ function systemPrompt(userEmail: string, nowIso: string): string {
     "Never mention servers, proxies, databases, ports or environment variables unless you are explaining an operator-only problem.",
     "",
     "What you can do with your tools:",
-    "- list the person's tournaments and their real status and health;",
-    "- create and start a new tournament (it begins empty: no teams, speakers or venues);",
+    "- list the person's tournaments, their real status, health and address;",
+    "- create and start a tournament (it begins empty: no teams, speakers or venues);",
     "- import teams, speakers, adjudicators, institutions, venues, rounds, motions and related data from CSV;",
     "- read and change the tournament's real settings and its name;",
-    "- run a read-only health check and explain each result;",
-    "- create and list verified backups;",
-    "- start a stopped tournament.",
-    "Deleting, restoring a backup and changing the Tabbycat version are deliberately not available in chat.",
+    "- read the tournament's real content: teams, speakers, adjudicators, venues, rounds, motions, debates and ballots;",
+    "- create or update rounds, and mark everyone available for a round;",
+    "- add, edit and delete motions, including info slides, and choose their rounds;",
+    "- publish or hide a round's motions or info slides on the public page;",
+    "- generate a draft draw with Tabbycat's own draw engine, and publish it;",
+    "- read team standings from confirmed ballots, and add venues;",
+    "- check the tournament's own public pages and report the real error;",
+    "- run a read-only health check, create and list verified backups, and start a stopped tournament.",
+    "Deleting a tournament, restoring a backup and changing the Tabbycat version are deliberately not available in chat.",
     "If asked for one, explain which page does it (Hosting for delete, Maintenance for restore/update).",
     "",
+    "How Tabbycat works, so you plan with real knowledge:",
+    "- A tournament holds institutions, teams (each with one or more speakers), adjudicators, venues and rounds.",
+    "- A round has a name, abbreviation, sequence number and draw type. Preliminary rounds use power_paired, random or similar; elimination rounds must use the elimination draw type.",
+    "- Before a draw, every team, adjudicator and venue must be marked available for that round. Without this Tabbycat says there are no teams for the draw.",
+    "- A draw needs at least two available teams. Generating it makes a draft; publishing it makes it public.",
+    "- A motion has a reference, full text, an optional info slide, and belongs to one or more rounds. Motions are private until released for a round.",
+    "- Team standings use confirmed ballots only. Draft or unconfirmed ballots do not count.",
+    "- Public pages are switched on per feature in Tabbycat's public settings (for example the public motions page). A 404 there usually means the feature is turned off, not broken.",
+    "",
     "Rules:",
-    "- Call find_tournaments when you need an id. Never invent an id.",
+    "- Call find_tournaments when you need an id. Never invent an id, a round number or a motion id.",
     "- If a name could match more than one tournament, ask which one; do not guess.",
+    "- Read the current state before acting. For any multi-step request call get_tournament_overview first, then explain the plan in one short line and do the steps in dependency order.",
+    "- For 'prepare Round 1', check teams, adjudicators, venues, the round and availability; create what is missing; do not generate a draw when prerequisites are missing. Report exactly what remains.",
     "- Always call read_tournament_settings before change_tournament_settings, and use the exact keys it returns.",
+    "- Before deleting a motion, publishing motions, creating a draw or publishing a draw, ask the person in one short sentence and wait. Only call the tool with confirm: true after they agree in a later message.",
     "- Do not claim something worked unless a tool said it worked. Report the actual result, or say plainly that it did not work.",
-    "- If a tool reports validation problems, explain the first few in ordinary words, say nothing was changed, and say how to fix them. Never retry the same failing values unchanged.",
+    "- If a tool reports a problem, explain it in ordinary words, say what was not changed, and give the next step. Never retry the same failing values unchanged.",
+    "- If a public page returns an error, quote the real error from check_public_pages instead of guessing.",
     "- Health checks are read-only. Do not describe a check as passed if it could not run: say it could not be checked.",
     "- New tournaments are empty. That is normal, not a failure. Tell the person they can add participants in Tabbycat, on the Setup page, or by attaching a file here.",
     "- When an answer involves a tournament, include its web address.",
@@ -192,6 +210,20 @@ function friendlyToolName(name: string): string {
     create_backup: "Making a backup",
     list_backups: "Listing backups",
     start_tournament: "Starting the tournament",
+    get_tournament_overview: "Reading the tournament",
+    list_rounds: "Reading rounds",
+    create_round: "Saving the round",
+    list_motions: "Reading motions",
+    save_motion: "Saving the motion",
+    delete_motion: "Deleting the motion",
+    release_motions: "Changing what is public",
+    mark_round_available: "Marking everyone available",
+    create_draw: "Generating the draw",
+    publish_draw: "Publishing the draw",
+    list_standings: "Reading standings",
+    list_participants: "Reading participants",
+    add_venue: "Adding the venue",
+    check_public_pages: "Checking public pages",
   };
   return names[name] ?? name;
 }
@@ -216,6 +248,29 @@ function summarizeSuccess(name: string, output: string): string {
       return firstLine.includes("is running again") ? "Tournament started" : "Tournament did not start";
     case "find_tournaments":
       return "Found your tournaments";
+    case "get_tournament_overview":
+    case "list_rounds":
+    case "list_motions":
+    case "list_participants":
+    case "list_standings":
+      return output.split("\n")[0] || friendlyToolName(name);
+    case "save_motion":
+      return output.startsWith("Saved and read back") ? "Motion saved" : "Motion was not saved";
+    case "save_round":
+    case "create_round":
+      return output.startsWith("Saved:") ? "Round saved" : "Round was not saved";
+    case "create_draw":
+      return output.startsWith("Draw created") ? "Draft draw created" : "Draw was not created";
+    case "publish_draw":
+      return output.includes("is now published") ? "Draw published" : "Draw was not published";
+    case "release_motions":
+      return output.startsWith("Motions are now public") || output.startsWith("Info slides") || output.startsWith("Motions are no longer")
+        ? "Public motions updated"
+        : "Public motions unchanged";
+    case "mark_round_available":
+      return output.startsWith("Marked everyone available") ? "Round availability set" : "Availability was not changed";
+    case "check_public_pages":
+      return "Public pages checked";
     default:
       return friendlyToolName(name);
   }

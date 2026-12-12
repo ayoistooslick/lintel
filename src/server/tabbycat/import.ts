@@ -211,6 +211,16 @@ def main():
     try:
         with transaction.atomic():
             try:
+                # importtournament recreates Tabbycat's built-in permission
+                # groups even with --keep-existing. The real import removes
+                # those groups first; mirror that operation in this rollback
+                # transaction or every existing tournament fails its dry run on
+                # the already-present Equity group before uploaded rows run.
+                from django.utils.translation import gettext as _t
+                from users.groups import all_groups
+                from users.models import Group
+                names = [_t(group.name) for group in all_groups()]
+                Group.objects.filter(tournament__slug=slug, name__in=names).delete()
                 call_command(
                     "importtournament",
                     payload["dir"],

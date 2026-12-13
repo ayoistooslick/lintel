@@ -8,6 +8,7 @@ import {
   canonicalDomainsEnabled,
   handleTournamentHostRequest,
   handleTournamentRequest,
+  rewriteCanonicalHtml,
   rewriteLocationForCanonicalHost,
 } from "../../src/server/http/proxy";
 import { isTournamentHost, tournamentSlugForHost } from "../../src/server/http/hosts";
@@ -160,6 +161,70 @@ describe("tournament hostnames", () => {
     );
     expect(res?.status).toBe(200);
     expect(a.seen.at(-1)?.path).toBe("/accounts/login/");
+  });
+
+  test("rendered links on a tournament host drop the shared mount", async () => {
+    const html = [
+      `<a href="/t/${SLUG_A}/admin/">Admin</a>`,
+      `<form action="/t/${SLUG_A}/admin/participants/team/add/"><input name="csrfmiddlewaretoken"></form>`,
+      `<link rel="stylesheet" href="/t/${SLUG_A}/static/styles/base.css">`,
+      `<img src="/t/${SLUG_A}/media/logo.png">`,
+      `<a href="/t/${SLUG_A}/">Home</a>`,
+      `<a href="/t/another-tournament/round/1/">Other</a>`,
+      `<a href="/t/accounts/login/?next=/t/${SLUG_A}/admin/">Sign in</a>`,
+      `<script>fetch("/t/${SLUG_A}/admin/participants/search/")</script>`,
+    ].join("\n");
+    const a = startTabbycat(html);
+    servers.push(a.server);
+    await makeInstance(SLUG_A, a.port);
+    createdSlugs.push(SLUG_A);
+
+    const res = await handleTournamentHostRequest(
+      request(`${SLUG_A}.${DOMAIN}`, "/admin/"),
+      new URL(`https://${SLUG_A}.${DOMAIN}/admin/`),
+    );
+    expect(res?.status).toBe(200);
+    const body = await res!.text();
+    expect(body).toContain('href="/admin/"');
+    expect(body).toContain('action="/admin/participants/team/add/"');
+    expect(body).toContain('href="/static/styles/base.css"');
+    expect(body).toContain('src="/media/logo.png"');
+    expect(body).toContain('href="/"');
+    expect(body).toContain('href="/accounts/login/?next=/admin/"');
+    expect(body).toContain('fetch("/admin/participants/search/")');
+    // A link to a different tournament is not this tournament's mount.
+    expect(body).toContain('href="/t/another-tournament/round/1/"');
+    expect(body).not.toContain(`/t/${SLUG_A}`);
+  });
+
+  test("the mount is removed from every generated link, but not other tournaments", () => {
+    const html =
+      `<a href="/t/${SLUG_A}/admin/">a</a>` +
+      `<a href="/t/${SLUG_A}-other/">b</a>` +
+      `<a href="/t/${SLUG_A}?x=1">c</a>` +
+      `<a href="https://primary.test/t/${SLUG_A}/draw/">d</a>` +
+      `<a href="/t/summernote/editor/">e</a>`;
+    const rewritten = rewriteCanonicalHtml(html, SLUG_A);
+    expect(rewritten).toContain('href="/admin/"');
+    expect(rewritten).toContain(`href="/t/${SLUG_A}-other/"`);
+    expect(rewritten).toContain('href="?x=1"');
+    expect(rewritten).toContain('href="https://primary.test/draw/"');
+    expect(rewritten).toContain('href="/summernote/editor/"');
+  });
+
+  test("a hostname path that repeats the tournament slug is canonicalised", async () => {
+    const a = startTabbycat("<html><body>round</body></html>");
+    servers.push(a.server);
+    await makeInstance(SLUG_A, a.port);
+    createdSlugs.push(SLUG_A);
+
+    const res = await handleTournamentHostRequest(
+      request(`${SLUG_A}.${DOMAIN}`, `/${SLUG_A}/round/1/?x=1`),
+      new URL(`https://${SLUG_A}.${DOMAIN}/${SLUG_A}/round/1/?x=1`),
+    );
+    expect(res?.status).toBe(301);
+    expect(res?.headers.get("location")).toBe(`https://${SLUG_A}.${DOMAIN}/round/1/?x=1`);
+    expect(a.seen.length).toBe(0);
   });
 
   test("Tabbycat's admin and assistant pages are served on the tournament host", async () => {
@@ -344,6 +409,9 @@ describe("tournament hostnames", () => {
     expect(
       rewriteLocationForCanonicalHost(`https://${SLUG_A}.${DOMAIN}/t/${SLUG_A}/admin/`, SLUG_A),
     ).toBe(`https://${SLUG_A}.${DOMAIN}/admin/`);
+    const login = rewriteLocationForCanonicalHost(`/accounts/login/?next=/t/${SLUG_A}/admin/`, SLUG_A);
+    expect(new URL(login, "https://host.invalid").searchParams.get("next")).toBe("/admin/");
+    expect(login).not.toContain(`/t/${SLUG_A}`);
   });
 
   test("ordinary hosts are not treated as tournaments", async () => {

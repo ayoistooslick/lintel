@@ -5,15 +5,17 @@ Each hosted tournament answers on two addresses:
 - `https://lintel.goldens.dev/t/<slug>/` — the address Lintel has always used;
 - `https://<slug>.lintel.goldens.dev/` — the tournament's own hostname.
 
-Both reach the same Tabbycat process. Links Tabbycat writes keep the
-`/t/<slug>/` path, so a tournament page never depends on the hostname it was
-opened with. The dashboard stays on the primary site.
+Both reach the same Tabbycat process. On the tournament's own hostname,
+Tabbycat's generated links, forms, redirects and static addresses have the
+shared `/t/<slug>` mount removed, so the browser stays on that hostname. Old
+`/t/<slug>/` addresses redirect there permanently, keeping the deep path and
+query string. The dashboard stays on the primary site.
 
 ## How a request is routed
 
 1. The wildcard `*.lintel.goldens.dev` points at the Vercel project.
-2. `vercel.json` rewrites `/` on those hosts to the API service. `/t/*` and
-   `/api/*` are already rewritten there for every host.
+2. The Vercel routing middleware forwards every path on those hosts to the API
+   service, not only `/`; `/api/*` and assets are handled by the same service.
 3. `src/server/http/hosts.ts` reads the hostname (from `X-Forwarded-Host` when a
    proxy supplies it, otherwise `Host`) and takes its first label as the slug.
 4. `src/server/http/proxy.ts` resolves that slug to one instance and serves it.
@@ -27,9 +29,10 @@ dashboard path typed on a tournament host redirects to the primary site.
 ## Cookies and sign-in
 
 Tabbycat cookies keep their per-tournament names (`sessionid_<slug>`,
-`csrftoken_<slug>`) and their `Path=/t` scope, so they are never sent to the
-dashboard. They carry no `Domain` attribute, so a browser keeps each hostname's
-cookies separate.
+`csrftoken_<slug>`). On the primary site their `Path` is `/t`, so they are never
+sent to the dashboard. On a tournament hostname they are rewritten to
+`Path=/`, because the admin pages live at that host's root. They carry no
+`Domain` attribute, so a browser keeps each hostname's cookies separate.
 
 The Lintel session cookie is also host-only. A private tournament asks for a
 sign-in on its own hostname (`/auth` is served there), and only the owner or an
@@ -55,7 +58,9 @@ application's configuration.
 
 ```bash
 curl -sI https://regent-open.lintel.goldens.dev/
+curl -sI https://lintel.goldens.dev/t/regent-open/admin/   # 301 to the hostname
 curl -s  https://regent-open.lintel.goldens.dev/t/another-slug/ | head
+curl -s  https://regent-open.lintel.goldens.dev/admin/ | grep -o '/t/regent-open' | head
 ```
 
 The first should return the tournament or a clear "This tournament is stopped"

@@ -1,12 +1,13 @@
 import http from "node:http";
 import path from "node:path";
 import { createReadStream, existsSync, statSync } from "node:fs";
+import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import { config } from "../config";
 import { getInstanceBySlug, listAllInstances, type InstanceRow } from "../instances/service";
 import { parseCookies, SESSION_COOKIE, getUserByToken } from "../auth/sessions";
 import { createLogger } from "../lib/logger";
 import { scopeCookieToTournament, tabbycatCookieNames } from "./cookies";
-import { isAppLevelPath } from "./appLevelPaths";
+import { APP_LEVEL_PATHS, isAppLevelPath } from "./appLevelPaths";
 import {
   isTournamentHost,
   requestHostname,
@@ -113,6 +114,20 @@ export async function handleTournamentHostRequest(
   // Work out the path inside the `/t/<slug>/` space the tournament already
   // uses. Tabbycat's own root-level pages (login, summernote) and assets are
   // folded into that space too, so one host never reaches another tournament.
+  // Links and bookmarks sometimes carry the tournament's own slug after the
+  // hostname, because Tabbycat's URLconf includes it. On the tournament's own
+  // host that segment is redundant, so send it to the same page without it.
+  const ownPrefix = `/${slug}`;
+  if (url.pathname === ownPrefix || url.pathname.startsWith(`${ownPrefix}/`)) {
+    const strippedPath = url.pathname.slice(ownPrefix.length) || "/";
+    const target = new URL(url.toString());
+    target.pathname = strippedPath;
+    return new Response(null, {
+      status: req.method === "GET" || req.method === "HEAD" ? 301 : 308,
+      headers: { Location: target.toString(), "Cache-Control": "no-store" },
+    });
+  }
+
   let innerPath: string;
   if (url.pathname === "/" || url.pathname === "") {
     innerPath = `/t/${slug}/`;
@@ -299,7 +314,13 @@ function canonicalRedirect(
 
   const suffix = rest === "/" ? "/" : rest;
   const target = new URL(url.toString());
-  target.protocol = "https:";
+  // Use the public site's scheme, not a hard-coded HTTPS: a local or staging
+  // install on HTTP must still be able to follow its own canonical address.
+  try {
+    target.protocol = new URL(config.baseUrl).protocol;
+  } catch {
+    target.protocol = "https:";
+  }
   target.host = targetHost;
   target.pathname = suffix;
   return new Response(null, {
@@ -379,15 +400,20 @@ async function handleAppLevelRequest(
   }
 
   if (isSignOutPath(stripped)) {
-    const headers = new Headers({ Location: `/t/${instance.slug}/`, "Cache-Control": "no-store" });
+    const mount = opts.canonicalHost ? "/" : `/t/${instance.slug}/`;
+    const headers = new Headers({ Location: mount, "Cache-Control": "no-store" });
     const names = tabbycatCookieNames(instance.slug);
     for (const name of [names.session, names.csrf]) {
-      headers.append("Set-Cookie", `${name}=; Path=/t; Max-Age=0; HttpOnly; SameSite=Lax`);
+      const cookiePath = opts.canonicalHost ? "/" : "/t";
+      headers.append("Set-Cookie", `${name}=; Path=${cookiePath}; Max-Age=0; HttpOnly; SameSite=Lax`);
     }
     return new Response(null, { status: 303, headers });
   }
 
-  if (req.method === "GET" || req.method === "HEAD") {
+  // On a tournament hostname these pages already live at the root, so serve
+  // them there instead of bouncing the browser through `/t/<slug>/`. That
+  // bounce is what made a login form leave the tournament address.
+  if ((req.method === "GET" || req.method === "HEAD") && !opts.canonicalHost) {
     return new Response(null, {
       status: 302,
       headers: {
@@ -397,7 +423,7 @@ async function handleAppLevelRequest(
     });
   }
 
-  return proxyToInstance(req, instance, `/${stripped}`);
+  return proxyToInstance(req, instance, `/${stripped}`, { canonicalHost: opts.canonicalHost });
 }
 
 /* ------------------------------------------------------------------------- */
@@ -470,14 +496,55 @@ export function rewriteLocationForCanonicalHost(location: string, slug: string):
     }
   }
   const rawPath = parsed ? parsed.pathname : (location.split(/[?#]/)[0] ?? "");
-  if (rawPath !== prefix && !rawPath.startsWith(`${prefix}/`)) return location;
-  const stripped = rawPath === prefix ? "/" : rawPath.slice(prefix.length);
+  const pathMatches = rawPath === prefix || rawPath.startsWith(`${prefix}/`);
   if (parsed) {
-    parsed.pathname = stripped;
+    if (pathMatches) parsed.pathname = rawPath === prefix ? "/" : rawPath.slice(prefix.length);
+    const search = canonicalizeQuery(parsed.search, prefix);
+    if (!pathMatches && search === parsed.search) return location;
+    parsed.search = search;
     return parsed.toString();
   }
   const suffix = location.slice(rawPath.length);
-  return `${stripped}${suffix}`;
+  const [beforeHash = "", afterHash = ""] = suffix.split("#");
+  const query = beforeHash.includes("?") ? beforeHash.slice(beforeHash.indexOf("?")) : "";
+  const rewrittenQuery = canonicalizeQuery(query, prefix);
+  if (!pathMatches && rewrittenQuery === query) return location;
+  const path = pathMatches ? (rawPath === prefix ? "/" : rawPath.slice(prefix.length)) : rawPath;
+  return `${path}${rewrittenQuery}${suffix.includes("#") ? `#${afterHash}` : ""}`;
+}
+
+/**
+ * Rewrite `next`-style query values that still name the shared mount.
+ *
+ * Django puts the page to return to in the query string, not only in the path.
+ * After a canonical login the browser would otherwise be sent back to
+ * `/t/<slug>/admin/`, which is a working but non-canonical address.
+ */
+function canonicalizeQuery(search: string, prefix: string): string {
+  if (search === "") return search;
+  const params = new URLSearchParams(search);
+  let changed = false;
+  for (const [key, value] of params) {
+    let next = value;
+    if (value === prefix) next = "/";
+    else if (value.startsWith(`${prefix}/`)) next = value.slice(prefix.length);
+    else if (/^https?:\/\//i.test(value)) {
+      try {
+        const url = new URL(value);
+        if (url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)) {
+          url.pathname = url.pathname === prefix ? "/" : url.pathname.slice(prefix.length);
+          next = url.toString();
+        }
+      } catch {
+        /* leave a value that is not a URL alone */
+      }
+    }
+    if (next !== value) {
+      params.set(key, next);
+      changed = true;
+    }
+  }
+  return changed ? `?${params.toString()}` : search;
 }
 
 function parseBase(baseUrl: string): string {
@@ -501,6 +568,29 @@ const HOP_BY_HOP = new Set([
   "host",
   "content-length",
 ]);
+
+/**
+ * Remove the shared `/t/<slug>` mount from links in a rendered page.
+ *
+ * Tabbycat writes every address from its script prefix, so on a tournament's
+ * own hostname an anchor, form action, redirect target or script URL arrives as
+ * `/t/<slug>/admin/`. The page is served at `/admin/` there, so leaving the
+ * prefix in place makes every click take the browser to the primary site. Only
+ * the leading mount is removed; a link to a different tournament, whose slug
+ * may start with the same letters, is not touched.
+ */
+export function rewriteCanonicalHtml(html: string, slug: string): string {
+  const escaped = slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const boundary = `(?=[\\/"'?#&<>\\s]|$)`;
+  const plain = new RegExp(`/t/${escaped}${boundary}`, "g");
+  // Django sometimes escapes slashes when it writes JSON into a page.
+  const json = new RegExp(`\\\\/t\\\\/${escaped}${boundary}`, "g");
+  const appLevel = new RegExp(
+    `/t/(?=(?:${[...APP_LEVEL_PATHS].map((name) => name.replace(/-/g, "\\-")).join("|")})${boundary})`,
+    "g",
+  );
+  return html.replace(json, "").replace(plain, "").replace(appLevel, "/");
+}
 
 export function proxyToInstance(
   req: Request,
@@ -531,6 +621,9 @@ export function proxyToInstance(
     headers["x-forwarded-host"] = publicHost;
     headers["x-forwarded-proto"] = proto;
     headers["x-forwarded-prefix"] = `/t/${instance.slug}`;
+    // The response body is rewritten below on a tournament hostname, so ask
+    // Django for plain HTML rather than a compressed stream.
+    if (opts.canonicalHost) delete headers["accept-encoding"];
     // Preserve the original origin so Django's CSRF origin check passes.
     if (req.headers.get("origin")) headers["origin"] = req.headers.get("origin")!;
 
@@ -581,6 +674,34 @@ export function proxyToInstance(
         // would corrupt every cookie but the first.
         for (const cookie of cookies) outHeaders.append("set-cookie", cookie);
 
+        const status = pres.statusCode ?? 502;
+        const contentType = (pres.headers["content-type"] ?? "").toLowerCase();
+        if (opts.canonicalHost && contentType.includes("text/html")) {
+          const chunks: Buffer[] = [];
+          pres.on("data", (chunk) => chunks.push(Buffer.from(chunk as Buffer)));
+          pres.on("end", () => {
+            let raw = Buffer.concat(chunks);
+            const encoding = (pres.headers["content-encoding"] ?? "").toLowerCase();
+            try {
+              if (encoding === "gzip") raw = gunzipSync(raw);
+              else if (encoding === "br") raw = brotliDecompressSync(raw);
+              else if (encoding === "deflate") raw = inflateSync(raw);
+            } catch {
+              /* leave the bytes alone; a broken body is reported by its page */
+            }
+            const rewritten = rewriteCanonicalHtml(raw.toString("utf8"), instance.slug);
+            outHeaders.delete("content-length");
+            outHeaders.delete("content-encoding");
+            outHeaders.delete("etag");
+            outHeaders.set("content-length", String(Buffer.byteLength(rewritten)));
+            resolve(new Response(rewritten, { status, headers: outHeaders }));
+          });
+          pres.on("error", (err) => resolve(
+            proxyErrorPage(502, "The tournament server is not responding", escapeHtml(err.message)),
+          ));
+          return;
+        }
+
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
             pres.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk as Buffer)));
@@ -588,7 +709,7 @@ export function proxyToInstance(
             pres.on("error", (err) => controller.error(err));
           },
         });
-        resolve(new Response(stream, { status: pres.statusCode ?? 502, headers: outHeaders }));
+        resolve(new Response(stream, { status, headers: outHeaders }));
       },
     );
 

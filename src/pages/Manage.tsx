@@ -16,6 +16,7 @@ import { api, ApiError, useApi } from "../lib/api";
 import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorBanner, Field, Input, Spinner, StatusPill, TextArea } from "../components/ui";
 import type { InstanceDto } from "../shared/types";
 import { TournamentSetup } from "../components/TournamentSetup";
+import { toast } from "../components/Toast";
 
 interface RoundInfo {
   id: number;
@@ -81,21 +82,17 @@ export function ManagePage() {
     { pollMs: 60000 },
   );
   const [tab, setTab] = useState<Tab>("motions");
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const data = overview.data?.overview;
 
   const run = async (key: string, call: () => Promise<string>) => {
     setBusy(key);
-    setError(null);
-    setNotice(null);
     try {
-      setNotice(await call());
+      toast.success(await call());
       overview.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "That action did not finish. Try again.");
+      toast.error(err instanceof ApiError ? err.message : "That action did not finish. Try again.");
     } finally {
       setBusy(null);
     }
@@ -107,13 +104,12 @@ export function ManagePage() {
 
   const start = async () => {
     setBusy("start");
-    setError(null);
     try {
       await api.post(`/api/instances/${info.id}/actions`, { action: "start" });
       instance.refresh();
-      setNotice("Starting the tournament. This page updates when it is ready.");
+      toast.success("Starting the tournament. This page updates when it is ready.");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "The tournament could not start. Try again.");
+      toast.error(err instanceof ApiError ? err.message : "The tournament could not start. Try again.");
     } finally {
       setBusy(null);
     }
@@ -160,11 +156,6 @@ export function ManagePage() {
               : "This tournament is stopped. Start it to manage rounds, motions and results."
           }
         />
-      )}
-
-      {error && <ErrorBanner message={error} />}
-      {notice && (
-        <div className="rounded-md border border-moss-600/40 bg-moss-600/10 px-3 py-2 text-sm text-moss-500">{notice}</div>
       )}
 
       {overview.loading && !data && <Spinner label="Reading the tournament…" />}

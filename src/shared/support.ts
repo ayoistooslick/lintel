@@ -1,17 +1,8 @@
 /**
- * The public support details.
+ * The permanent support payment link.
  *
- * These are intentionally public: they are the account a well-wisher sends a
- * voluntary contribution to, shown on a page anyone can open. They are kept in
- * one place so the page cannot drift from what is printed, and they are not
- * environment configuration — changing them is a code change, reviewed like
- * any other.
+ * This is intentionally hardcoded in source code: it is not environment
+ * configuration. It is a voluntary contribution link and does not purchase or
+ * extend a subscription.
  */
-export const SUPPORT_PAYMENT = {
-  provider: "OPay",
-  accountName: "David",
-  accountNumber: "9012834275",
-} as const;
-
-/** The details exactly as a person would type them into their bank app. */
-export const SUPPORT_DETAILS_TEXT = `${SUPPORT_PAYMENT.provider}\n${SUPPORT_PAYMENT.accountName}\n${SUPPORT_PAYMENT.accountNumber}`;
+export const SUPPORT_PAYMENT_URL = "https://paystack.shop/pay/supp-lintel";

@@ -8,15 +8,14 @@ import {
   Card,
   ConfirmDialog,
   EmptyState,
-  ErrorBanner,
   formatBytes,
   Select,
   Spinner,
   StatusPill,
-  SuccessBanner,
   timeAgo,
 } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
+import { toast } from "../components/Toast";
 import type { BackupDto, HealthCheckItem, HealthReport, InstanceDto, JobDto, MaintenanceTaskDto, ScheduleDto } from "../shared/types";
 
 /** Plain-English names for background operations, so the log is readable. */
@@ -81,8 +80,6 @@ export function MaintenancePage() {
   );
 
   const [activeJob, setActiveJob] = useState<JobDto | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<BackupDto | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BackupDto | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
@@ -113,15 +110,14 @@ export function MaintenancePage() {
   const runDiagnostics = async () => {
     if (!selectedId || checking) return;
     setChecking(true);
-    setError(null);
     try {
       const res = await api.post<{ report: HealthReport }>(`/api/instances/${selectedId}/diagnostics`);
       setReport(res.report);
-      setNotice(`Health check finished: ${res.report.summary}`);
+      toast.success(`Health check finished: ${res.report.summary}`);
       instances.refresh();
       tasks.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "The health check could not run. Try again.");
+      toast.error(err instanceof ApiError ? err.message : "The health check could not run. Try again.");
     } finally {
       setChecking(false);
     }
@@ -142,8 +138,6 @@ export function MaintenancePage() {
    * reports success, so the page never claims something worked before it did.
    */
   const runJob = (path: string, body: unknown, success: string) => {
-    setError(null);
-    setNotice(null);
     setBusy(true);
     pendingSuccess.current = success;
     api
@@ -151,7 +145,7 @@ export function MaintenancePage() {
       .then((res) => setActiveJob(res.job))
       .catch((err) => {
         pendingSuccess.current = null;
-        setError(
+        toast.error(
           err instanceof ApiError
             ? err.message
             : "That action could not be started. Check your connection, then try again.",
@@ -194,17 +188,15 @@ export function MaintenancePage() {
 
       {instance && (
         <>
-          <ErrorBanner message={error} />
-          <SuccessBanner message={notice} />
           {activeJob && (
             <JobProgress
               jobId={activeJob.id}
               title={jobTitle(activeJob.type)}
               onDone={(job) => {
                 if (job.status === "succeeded") {
-                  setNotice(pendingSuccess.current ?? "Done.");
+                  toast.success(pendingSuccess.current ?? "Done.");
                 } else {
-                  setError(
+                  toast.error(
                     job.error ??
                       "That operation did not finish successfully. Read the log above, then try again — if it keeps failing, make a backup and redeploy the tournament.",
                   );
@@ -308,16 +300,14 @@ export function MaintenancePage() {
                           className="text-accent hover:text-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
                           disabled={busy || backup.status !== "available"}
                           onClick={() => {
-                            setError(null);
-                            setNotice(null);
                             api
                               .post(`/api/backups/${backup.id}/verify`)
                               .then(() => {
-                                setNotice("Backup tested — it opened cleanly and the expected data is in it.");
+                                toast.success("Backup tested — it opened cleanly and the expected data is in it.");
                                 backups.refresh();
                               })
                               .catch((err) =>
-                                setError(
+                                toast.error(
                                   err instanceof ApiError
                                     ? err.message
                                     : "That backup could not be tested. Try again, and make a fresh backup if it keeps failing.",
@@ -430,17 +420,15 @@ export function MaintenancePage() {
                       variant="ghost"
                       disabled={busy}
                       onClick={() => {
-                        setError(null);
-                        setNotice(null);
                         const label = schedule.kind === "health_check" ? "Health checks" : "Daily backups";
                         api
                           .patch(`/api/schedules/${schedule.id}`, { enabled: !schedule.enabled })
                           .then(() => {
-                            setNotice(`${label} ${schedule.enabled ? "turned off" : "turned on"} for this tournament.`);
+                            toast.success(`${label} ${schedule.enabled ? "turned off" : "turned on"} for this tournament.`);
                             schedules.refresh();
                           })
                           .catch((err) =>
-                            setError(
+                            toast.error(
                               err instanceof ApiError
                                 ? err.message
                                 : "That automatic task could not be changed. Try again.",
@@ -484,7 +472,7 @@ export function MaintenancePage() {
               title="Restore from this backup?"
               danger
               busy={busy}
-              error={error}
+              error={null}
               phrase={instance.slug}
               phraseLabel={`Type "${instance.slug}" to confirm`}
               confirmLabel="Restore now"
@@ -511,14 +499,13 @@ export function MaintenancePage() {
                   ? `${target.label} (${timeAgo(target.createdAt)})`
                   : timeAgo(target.createdAt);
                 setBusy(true);
-                setError(null);
                 pendingSuccess.current = `Restored the backup from ${taken}. Your tournament is running on it now.`;
                 api
                   .post<{ job: JobDto }>(`/api/backups/${target.id}/restore`, { confirm: instance.slug })
                   .then((res) => setActiveJob(res.job))
                   .catch((err) => {
                     pendingSuccess.current = null;
-                    setError(
+                    toast.error(
                       err instanceof ApiError
                         ? err.message
                         : "The restore could not be started. Your tournament is unchanged — try again.",
@@ -537,22 +524,21 @@ export function MaintenancePage() {
               title="Delete this backup?"
               danger
               busy={busy}
-              error={error}
+              error={null}
               confirmLabel="Delete it"
               body="This backup is gone for good. Keep at least one backup you have tested before making big changes."
               onCancel={() => setDeleteTarget(null)}
               onConfirm={() => {
                 const target = deleteTarget;
                 setBusy(true);
-                setError(null);
                 api
                   .del(`/api/backups/${target.id}`)
                   .then(() => {
-                    setNotice("Backup deleted.");
+                    toast.success("Backup deleted.");
                     backups.refresh();
                   })
                   .catch((err) =>
-                    setError(
+                    toast.error(
                       err instanceof ApiError
                         ? err.message
                         : "That backup could not be deleted. Reload the page and try again.",
@@ -570,7 +556,7 @@ export function MaintenancePage() {
             <ConfirmDialog
               title={`Update to ${updateVersion || updateTargets[0]?.tag || "the new version"}?`}
               busy={busy}
-              error={error}
+              error={null}
               phrase={instance.slug}
               phraseLabel={`Type "${instance.slug}" to confirm`}
               confirmLabel="Update tournament"
@@ -592,7 +578,7 @@ export function MaintenancePage() {
               onConfirm={() => {
                 const target = updateVersion || updateTargets[0]?.tag;
                 if (!target) {
-                  setError("Choose the version you want to update to.");
+                  toast.error("Choose the version you want to update to.");
                   return;
                 }
                 setUpdateOpen(false);

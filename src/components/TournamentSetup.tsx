@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, Plus, Settings2, Trash2 } from "lucide-react";
 import { api, ApiError, useApi } from "../lib/api";
+import { toast } from "../components/Toast";
 import {
   Badge,
   Button,
@@ -132,22 +133,18 @@ export function TournamentSetup({
     pollMs: 60_000,
   });
   const [section, setSection] = useState<Section>("institutions");
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const data = request.data?.participants ?? null;
 
   const run = async (key: string, call: () => Promise<string>) => {
     setBusy(key);
-    setError(null);
-    setNotice(null);
     try {
-      setNotice(await call());
+      toast.success(await call());
       request.refresh();
       onChanged?.();
     } catch (err) {
-      setError(
+      toast.error(
         err instanceof ApiError || err instanceof Error
           ? err.message
           : "That change did not finish. Try again.",
@@ -175,14 +172,6 @@ export function TournamentSetup({
 
   return (
     <div className="space-y-4">
-      {error && <ErrorBanner message={error} />}
-      {notice && (
-        <div className="flex items-start gap-2 rounded-md border border-moss-600/40 bg-moss-600/10 px-3 py-2 text-sm text-moss-500">
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{notice}</span>
-        </div>
-      )}
-
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
         <Stat label="Institutions" value={data.counts.institutions} />
         <Stat label="Teams" value={data.counts.teams} />

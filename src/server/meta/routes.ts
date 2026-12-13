@@ -73,17 +73,9 @@ export function registerMetaRoutes(app: Hono<AppEnv>) {
    * public link on purpose; credentials never live here.
    */
   app.get("/api/support", (c) => {
-    return c.json({ configured: config.supportUrl !== "", link: config.supportUrl || null });
+    return c.json({ configured: true, link: "https://paystack.shop/pay/supp-lintel" });
   });
 
-  app.get("/api/deposit", (c) => {
-    // Deposits are not part of this version. The endpoint exists so the UI can
-    // state the unavailable status truthfully; nothing is collected anywhere.
-    return c.json({
-      available: false,
-      message: "Deposits are not available yet. Lintel is currently free for all tournament hosts.",
-    });
-  });
 
   app.get("/api/hosting/status", async (c) => {
     currentUser(c);

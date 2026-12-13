@@ -214,12 +214,9 @@ export const config = {
   pythonVersion: process.env.LINTEL_PYTHON_VERSION ?? "3.11",
   nodeMaxWorkers: intEnv("LINTEL_TABBYCAT_WORKERS", 2),
   logLineLimit: intEnv("LINTEL_LOG_LINE_LIMIT", 2000),
-  /**
-   * Where contributions are actually sent, if the developer has a verified
-   * payment link. Lintel never invents one: without this the support page
-   * states clearly that contributions cannot be accepted yet.
-   */
-  supportUrl: (process.env.LINTEL_SUPPORT_URL ?? "").trim(),
+  paystackSecretKey: (process.env.PAYSTACK_SECRET_KEY ?? "").trim(),
+  paystackPublicKey: (process.env.PAYSTACK_PUBLIC_KEY ?? "").trim(),
+  paystackWebhookSecret: (process.env.PAYSTACK_WEBHOOK_SECRET ?? "").trim(),
   /**
    * The wildcard domain for tournament addresses, for example
    * `lintel.goldens.dev`. A tournament at slug `regent-open` is then reachable
@@ -306,17 +303,6 @@ if (config.tournamentDomain !== "" && !/^[a-z0-9.-]+$/.test(config.tournamentDom
   );
 }
 
-if (config.supportUrl) {
-  let url: URL | null = null;
-  try {
-    url = new URL(config.supportUrl);
-  } catch {
-    url = null;
-  }
-  if (!url || !["http:", "https:"].includes(url.protocol)) {
-    throw new Error("LINTEL_SUPPORT_URL must be an http(s) link, for example a payment page URL.");
-  }
-}
 
 for (const dir of [
   config.instancesDir,

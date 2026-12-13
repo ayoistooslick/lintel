@@ -14,6 +14,7 @@ import {
   timeAgo,
 } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
+import { toast } from "../components/Toast";
 import { TournamentSettings } from "../components/TournamentSettings";
 import type { InstanceDto, JobDto, SetupRequestDto, ValidationReport } from "../shared/types";
 
@@ -221,8 +222,6 @@ interface UploadInfo {
 
 function ImportPanel({ instance }: { instance: InstanceDto }) {
   const [uploads, setUploads] = useState<UploadInfo[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [requestId, setRequestId] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
@@ -233,8 +232,6 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
 
   const uploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    setError(null);
-    setNotice(null);
     setBusy(true);
     const rejected: string[] = [];
     try {
@@ -252,27 +249,24 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
           rejected.push(`${file.name}: ${err instanceof ApiError ? err.message : "upload failed"}`);
         }
       }
-      if (rejected.length > 0) setError(rejected.join(" "));
+      if (rejected.length > 0) toast.error(rejected.join(" "));
     } finally {
       setBusy(false);
     }
   };
 
   const removeUpload = async (upload: UploadInfo) => {
-    setError(null);
     setUploads((previous) => previous.filter((item) => item.id !== upload.id));
     try {
       await api.del(`/api/uploads/${upload.id}`);
     } catch (err) {
-      setError(
+      toast.error(
         `Could not delete ${upload.filename}: ${err instanceof ApiError ? err.message : "unknown error"}`,
       );
     }
   };
 
   const validate = async () => {
-    setError(null);
-    setNotice(null);
     setReport(null);
     try {
       const created = await api.post<{ request: SetupRequestDto }>(
@@ -284,7 +278,7 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
       setJobId(started.job.id);
       setPhase("validating");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not start the check.");
+      toast.error(err instanceof ApiError ? err.message : "Could not start the check.");
     }
   };
 
@@ -296,7 +290,7 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
         setReport(res.request.validationReport);
         setPhase("validated");
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : "Could not load the check results.");
+        toast.error(err instanceof ApiError ? err.message : "Could not load the check results.");
         setPhase("idle");
       }
     })();
@@ -304,13 +298,12 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
 
   const apply = async () => {
     if (!requestId) return;
-    setError(null);
     try {
       const started = await api.post<{ job: JobDto }>(`/api/setup/requests/${requestId}/apply`);
       setJobId(started.job.id);
       setPhase("applying");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not start the import.");
+      toast.error(err instanceof ApiError ? err.message : "Could not start the import.");
       setPhase("validated");
     }
   };
@@ -318,13 +311,13 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
   useEffect(() => {
     if (phase !== "applying" || !job.done) return;
     if (job.job?.status === "succeeded") {
-      setNotice("Imported. Your tournament now has this data.");
+      toast.success("Imported. Your tournament now has this data.");
       setPhase("idle");
       setUploads([]);
       setReport(null);
       setRequestId(null);
     } else {
-      setError(job.job?.error ?? "The import did not finish. Your existing data is unchanged.");
+      toast.error(job.job?.error ?? "The import did not finish. Your existing data is unchanged.");
       setPhase("validated");
     }
   }, [phase, job.done, job.job?.status, job.job?.error]);
@@ -333,9 +326,6 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
     <div className="space-y-4">
       <Card title="Add data from a CSV file">
         <div className="space-y-4">
-          <ErrorBanner message={error} />
-          {notice && <div className="break-words rounded-md border border-moss-600/40 bg-moss-600/10 px-3 py-2 text-sm text-moss-500">{notice}</div>}
-
           <p className="text-sm text-haze">
             One CSV per data type. Lintel reads the column headings to tell what the file holds.
           </p>

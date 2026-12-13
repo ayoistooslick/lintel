@@ -1,16 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { config } from "../../src/server/config";
 import { freshDb, makeApp } from "./helpers";
 
-const originalSupportUrl = config.supportUrl;
-
 beforeEach(async () => {
   await freshDb();
-  config.supportUrl = "";
-});
-
-afterEach(() => {
-  config.supportUrl = originalSupportUrl;
 });
 
 describe("health endpoints", () => {
@@ -73,32 +66,9 @@ describe("public settings", () => {
 });
 
 describe("support link", () => {
-  test("is reported as unavailable when no operator link is configured", async () => {
+  test("exposes the hardcoded Paystack support link", async () => {
     const res = await makeApp().request("/api/support");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ configured: false, link: null });
-  });
-
-  test("exposes exactly the configured link and nothing else", async () => {
-    config.supportUrl = "https://example.test/support-the-dev";
-    const res = await makeApp().request("/api/support");
-    expect(await res.json()).toEqual({
-      configured: true,
-      link: "https://example.test/support-the-dev",
-    });
-  });
-
-  test("a non-http support link is refused at startup rather than shipped to browsers", async () => {
-    // config.ts validates LINTEL_SUPPORT_URL when the module loads; simulate
-    // the same rule here so a javascript: link can never reach the page.
-    const value = "javascript:alert(1)";
-    const parsed = (() => {
-      try {
-        return new URL(value);
-      } catch {
-        return null;
-      }
-    })();
-    expect(parsed && ["http:", "https:"].includes(parsed.protocol)).toBeFalsy();
+    expect(await res.json()).toEqual({ configured: true, link: "https://paystack.shop/pay/supp-lintel" });
   });
 });

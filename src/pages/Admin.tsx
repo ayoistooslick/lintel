@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, useApi, type AuditEventDto, type InstanceDto, type JobDto, type SystemStatusDto } from "../lib/api";
 import { Badge, Card, ErrorBanner, Spinner, StatusPill, timeAgo } from "../components/ui";
+import { toast } from "../components/Toast";
 
 interface Overview {
   counts: { users: number; instances: number; instancesByStatus: Record<string, number>; jobsByStatus: Record<string, number> };
@@ -279,24 +280,21 @@ function AuditTable({ events }: { events: AuditEventDto[] }) {
 }
 
 function UsersPanel({ users, loading, onChanged }: { users: AdminUser[]; loading: boolean; onChanged: () => void }) {
-  const [error, setError] = useState<string | null>(null);
   const { data: meta } = useMe();
   const me = meta?.user ?? null;
 
   const update = async (u: AdminUser, patch: { role?: "user" | "admin"; disabled?: boolean }) => {
-    setError(null);
     try {
       await api.patch(`/api/admin/users/${u.id}`, patch);
       onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "That change could not be saved.");
+      toast.error(err instanceof Error ? err.message : "That change could not be saved.");
     }
   };
 
   return (
     <Card title="Users">
       {loading && <Spinner />}
-      <ErrorBanner message={error} />
       <div className="space-y-2 md:hidden">
         {users.map((u) => (
           <div key={u.id} className="min-w-0 rounded-md border border-line bg-ink-900/50 p-3 text-sm">

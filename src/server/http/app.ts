@@ -20,6 +20,7 @@ import { registerMaintenanceRoutes } from "../maintenance/routes";
 import { registerAdminRoutes } from "../admin/routes";
 import { registerMetaRoutes } from "../meta/routes";
 import { registerAiRoutes } from "../ai/routes";
+import { registerBillingRoutes } from "../billing/routes";
 
 const log = createLogger("http");
 
@@ -148,6 +149,7 @@ export function createApp(): Hono<AppEnv> {
   registerMaintenanceRoutes(app);
   registerAdminRoutes(app);
   registerAiRoutes(app);
+  registerBillingRoutes(app);
 
   return app;
 }

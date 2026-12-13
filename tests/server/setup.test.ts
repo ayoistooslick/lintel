@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import path from "node:path";
 import { writeFileSync, mkdirSync } from "node:fs";
-import { api, createUser, freshDb, makeApp } from "./helpers";
+import { activateSubscription, api, createUser, freshDb, makeApp } from "./helpers";
 import { config } from "../../src/server/config";
 import { createInstanceRow, getInstance, updateInstance } from "../../src/server/instances/service";
 import { handlers } from "../../src/server/jobs/handlers";
@@ -27,6 +27,7 @@ describe("setup engine", () => {
   test("import requests require uploads that belong to the instance", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await setupInstance(user.id);
     const bad = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
       user,
@@ -38,6 +39,7 @@ describe("setup engine", () => {
   test("apply is blocked until validation passes", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await setupInstance(user.id);
     const created = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
       user,
@@ -55,6 +57,7 @@ describe("setup engine", () => {
     // act on, rather than crashing the job or claiming success.
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await setupInstance(user.id);
     const created = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
       user,
@@ -81,6 +84,7 @@ describe("setup engine", () => {
   test("validation handler validates uploaded CSV content for imports", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await setupInstance(user.id);
     const uploadDir = path.join(config.uploadsDir, instance.id);
     mkdirSync(uploadDir, { recursive: true });
@@ -116,6 +120,7 @@ describe("setup engine", () => {
   test("a validated import request can be applied and failures are recorded", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await setupInstance(user.id);
     const uploadDir = path.join(config.uploadsDir, instance.id);
     mkdirSync(uploadDir, { recursive: true });
@@ -162,6 +167,7 @@ describe("setup engine", () => {
   test("malformed setup requests are rejected before anything is stored", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await setupInstance(user.id);
 
     const noKind = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {
@@ -229,6 +235,7 @@ describe("setup engine", () => {
   test("upload endpoint only accepts supported csv names", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await setupInstance(user.id);
     const form = new FormData();
     form.append("file", new Blob(["code,name\nA,B\n\n"], { type: "text/csv" }), "institutions.csv");

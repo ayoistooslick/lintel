@@ -96,12 +96,4 @@ describe("authentication", () => {
     expect(login.status).toBe(200);
   });
 
-  test("deposit endpoint truthfully reports unavailability", async () => {
-    const app = makeApp();
-    const res = await api(app, "GET", "/api/deposit");
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { available: boolean; message: string };
-    expect(body.available).toBe(false);
-    expect(body.message.toLowerCase()).toContain("not available");
-  });
 });

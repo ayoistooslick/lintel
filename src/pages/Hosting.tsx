@@ -4,6 +4,7 @@ import { ExternalLink, Plus } from "lucide-react";
 import { api, ApiError, useApi } from "../lib/api";
 import { Button, Card, EmptyState, ErrorBanner, Field, Input, Select, Spinner, StatusPill, timeAgo } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
+import { toast } from "../components/Toast";
 import type { InstanceDto, JobDto } from "../shared/types";
 
 export function HostingPage() {
@@ -14,7 +15,6 @@ export function HostingPage() {
   const [slug, setSlug] = useState("");
   const [rounds, setRounds] = useState(5);
   const [version, setVersion] = useState("");
-  const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [deployJob, setDeployJob] = useState<JobDto | null>(null);
 
@@ -24,7 +24,6 @@ export function HostingPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    setFormError(null);
     try {
       const res = await api.post<{ instance: InstanceDto; job: JobDto }>("/api/instances", {
         name,
@@ -38,7 +37,7 @@ export function HostingPage() {
       setSlug("");
       refresh();
     } catch (err) {
-      setFormError(err instanceof ApiError ? err.message : "The tournament could not be created. Check your connection and try again.");
+      toast.error(err instanceof ApiError ? err.message : "The tournament could not be created. Check your connection and try again.");
     } finally {
       setBusy(false);
     }
@@ -60,9 +59,6 @@ export function HostingPage() {
       {showCreate && (
         <Card title="Create a tournament">
           <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
-            <div className="sm:col-span-2">
-              <ErrorBanner message={formError} />
-            </div>
             <Field label="Tournament name" hint="Up to 25 characters.">
               <Input value={name} onChange={(e) => setName(e.target.value)} required placeholder="Northern Open 2026" maxLength={25} />
             </Field>

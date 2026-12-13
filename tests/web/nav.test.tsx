@@ -75,7 +75,7 @@ describe("primary navigation", () => {
 
     // Payments are still reachable, from the account menu rather than the bar.
     fireEvent.click(screen.getByLabelText("Account menu"));
-    expect(screen.getByRole("menuitem", { name: /payments/i })).toHaveAttribute("href", "/deposit");
+    expect(screen.getByRole("menuitem", { name: /billing/i })).toHaveAttribute("href", "/billing");
   });
 
   it("keeps the account menu and the mobile navigation independent", async () => {

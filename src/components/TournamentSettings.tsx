@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
-  Info,
   RotateCcw,
   Search,
   Settings2,
@@ -19,10 +18,10 @@ import {
   Input,
   Select,
   Spinner,
-  SuccessBanner,
   TextArea,
 } from "./ui";
 import { JobProgress } from "./JobProgress";
+import { toast } from "../components/Toast";
 import {
   coercePreferenceValue,
   formatPreferenceValue,
@@ -193,7 +192,6 @@ export function TournamentSettings({ instance }: { instance: InstanceDto }) {
   const [requestId, setRequestId] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [report, setReport] = useState<ValidationReport | null>(null);
-  const [notice, setNotice] = useState<{ tone: "error" | "success" | "info"; message: string } | null>(null);
   const job = useJob(jobId);
 
   const applyLoadedConfig = (loaded: TournamentConfig) => {
@@ -218,16 +216,10 @@ export function TournamentSettings({ instance }: { instance: InstanceDto }) {
         setReport(res.request.validationReport);
         setPhase("reviewed");
         if (!res.request.validationReport?.ok) {
-          setNotice({
-            tone: "error",
-            message: "Some values need fixing before this can be saved. The details are below each setting.",
-          });
+          toast.error("Some values need fixing before this can be saved. The details are below each setting.");
         }
       } catch (err) {
-        setNotice({
-          tone: "error",
-          message: err instanceof ApiError ? err.message : "Could not load the check results.",
-        });
+        toast.error(err instanceof ApiError ? err.message : "Could not load the check results.");
         setPhase("idle");
       }
     })();
@@ -237,16 +229,14 @@ export function TournamentSettings({ instance }: { instance: InstanceDto }) {
   useEffect(() => {
     if (phase !== "saving" || !job.done) return;
     if (job.job?.status === "succeeded") {
-      setNotice({ tone: "success", message: "Saved. The tournament is using the new settings now." });
+      toast.success("Saved. The tournament is using the new settings now.");
       setPhase("idle");
       settings.refresh();
     } else {
-      setNotice({
-        tone: "error",
-        message:
-          job.job?.error ??
+      toast.error(
+        job.job?.error ??
           "The changes were not saved. Nothing was altered; fix the reported problems and try again.",
-      });
+      );
       setPhase("reviewed");
     }
   }, [phase, job.done, job.job?.status, job.job?.error]);
@@ -305,16 +295,13 @@ export function TournamentSettings({ instance }: { instance: InstanceDto }) {
     });
     setReport(null);
     setPhase("idle");
-    setNotice(null);
   };
 
   const discard = () => {
     if (config) applyLoadedConfig(config);
-    setNotice(null);
   };
 
   const review = async () => {
-    setNotice(null);
     setReport(null);
     setPhase("reviewing");
     try {
@@ -333,17 +320,13 @@ export function TournamentSettings({ instance }: { instance: InstanceDto }) {
       );
       setJobId(started.job.id);
     } catch (err) {
-      setNotice({
-        tone: "error",
-        message: err instanceof ApiError ? err.message : "Could not start the check.",
-      });
+      toast.error(err instanceof ApiError ? err.message : "Could not start the check.");
       setPhase("idle");
     }
   };
 
   const save = async () => {
     if (!requestId) return;
-    setNotice(null);
     setPhase("saving");
     try {
       const started = await api.post<{ job: { id: string } }>(
@@ -351,10 +334,7 @@ export function TournamentSettings({ instance }: { instance: InstanceDto }) {
       );
       setJobId(started.job.id);
     } catch (err) {
-      setNotice({
-        tone: "error",
-        message: err instanceof ApiError ? err.message : "Could not save the changes.",
-      });
+      toast.error(err instanceof ApiError ? err.message : "Could not save the changes.");
       setPhase("reviewed");
     }
   };
@@ -403,21 +383,6 @@ export function TournamentSettings({ instance }: { instance: InstanceDto }) {
 
   return (
     <div className="space-y-4">
-      {notice && (
-        <div>
-          {notice.tone === "error" ? (
-            <ErrorBanner message={notice.message} />
-          ) : notice.tone === "success" ? (
-            <SuccessBanner message={notice.message} />
-          ) : (
-            <div className="flex items-start gap-2 rounded-md border border-info/30 bg-info/10 px-3 py-2 text-sm text-info">
-              <Info className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{notice.message}</span>
-            </div>
-          )}
-        </div>
-      )}
-
       <Card
         title="Tournament details"
         actions={

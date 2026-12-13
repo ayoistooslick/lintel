@@ -153,8 +153,8 @@ export function AppShell() {
                   <MenuLink to="/account" icon={Settings} onClick={() => setAccountOpen(false)}>
                     Your account
                   </MenuLink>
-                  <MenuLink to="/deposit" icon={PiggyBank} onClick={() => setAccountOpen(false)}>
-                    Payments
+                  <MenuLink to="/billing" icon={PiggyBank} onClick={() => setAccountOpen(false)}>
+                    Billing
                   </MenuLink>
                   <MenuLink to="/support" icon={Heart} onClick={() => setAccountOpen(false)}>
                     Support the developer

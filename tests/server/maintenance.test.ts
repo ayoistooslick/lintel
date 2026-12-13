@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import path from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { api, createUser, freshDb, makeApp } from "./helpers";
+import { activateSubscription, api, createUser, freshDb, makeApp } from "./helpers";
 import { config } from "../../src/server/config";
 import { createInstanceRow, getInstance, updateInstance } from "../../src/server/instances/service";
 import { getDb, now } from "../../src/server/db";
@@ -46,6 +46,7 @@ describe("maintenance operation guards", () => {
   test("an update requires both a real version and the identifier typed back", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await runningInstance(user.id, "update-tourn");
     // A second release has to be configured for an update to be possible at all.
     const extra = "v9.9.9-test";
@@ -95,6 +96,7 @@ describe("maintenance operation guards", () => {
   test("repeated clicks do not queue the same maintenance job twice", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await runningInstance(user.id, "dupe-tourn");
 
     const firstCheck = await api(app, "POST", `/api/instances/${instance.id}/health-check`, { user });
@@ -113,6 +115,7 @@ describe("maintenance operation guards", () => {
   test("a restore needs the identifier and refuses a second concurrent one", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await runningInstance(user.id, "restore-tourn");
     const backupId = await insertBackup({ instanceId: instance.id, userId: user.id });
 
@@ -140,7 +143,9 @@ describe("maintenance operation guards", () => {
   test("another user's backup cannot be downloaded, verified or deleted", async () => {
     const app = makeApp();
     const alice = await createUser(app, { email: "owner-backup@example.test" });
+    await activateSubscription(alice);
     const bob = await createUser(app, { email: "other-backup@example.test" });
+    await activateSubscription(bob);
     const instance = await runningInstance(alice.id, "private-backup");
     const backupId = await insertBackup({ instanceId: instance.id, userId: alice.id });
 
@@ -162,6 +167,7 @@ describe("maintenance operation guards", () => {
   test("a rename the tournament cannot confirm is refused instead of diverging", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await runningInstance(user.id, "rename-tourn");
     // A code tree with no working environment: renaming has to go through the
     // tournament, so this must fail loudly and leave Lintel's own record alone.
@@ -179,6 +185,7 @@ describe("maintenance operation guards", () => {
   test("an instance that is not deployed yet can still be renamed", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await runningInstance(user.id, "early-rename");
     const res = await api(app, "PATCH", `/api/instances/${instance.id}`, {
       user,
@@ -191,6 +198,7 @@ describe("maintenance operation guards", () => {
   test("visibility can be switched and is reported back", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     const instance = await runningInstance(user.id, "public-tourn");
     const madePublic = await api(app, "PATCH", `/api/instances/${instance.id}`, {
       user,

@@ -1,4 +1,4 @@
-import { Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { RequireAuth } from "./lib/auth";
 import { AuthPage } from "./pages/Auth";
@@ -8,7 +8,7 @@ import { InstanceDetailPage } from "./pages/InstanceDetail";
 import { ManagePage } from "./pages/Manage";
 import { SetupPage } from "./pages/Setup";
 import { MaintenancePage } from "./pages/Maintenance";
-import { DepositPage } from "./pages/Deposit";
+import { BillingPage } from "./pages/Billing";
 import { AccountPage } from "./pages/Account";
 import { AdminPage } from "./pages/Admin";
 import { AssistantPage } from "./pages/Assistant";
@@ -34,7 +34,8 @@ export function App() {
         <Route path="/hosting/:id/manage" element={<ManagePage />} />
         <Route path="/setup" element={<SetupPage />} />
         <Route path="/maintenance" element={<MaintenancePage />} />
-        <Route path="/deposit" element={<DepositPage />} />
+        <Route path="/billing" element={<BillingPage />} />
+        <Route path="/deposit" element={<Navigate to="/billing" replace />} />
         <Route path="/account" element={<AccountPage />} />
         <Route path="/admin" element={<AdminPage />} />
       </Route>

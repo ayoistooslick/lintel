@@ -12,7 +12,7 @@ import {
   releaseInstancePort,
   toInstanceDto,
 } from "../../src/server/instances/service";
-import { api, createUser, freshDb, insertUserDirect, makeApp } from "./helpers";
+import { activateSubscription, api, createUser, freshDb, insertUserDirect, makeApp } from "./helpers";
 
 describe("instances service", () => {
   beforeEach(async () => await freshDb());
@@ -66,6 +66,7 @@ describe("instances service", () => {
   test("the create API trims the name and rejects 26 characters before storing anything", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
 
     const rejected = await api(app, "POST", "/api/instances", {
       user,
@@ -91,6 +92,7 @@ describe("instances service", () => {
   test("a failed tournament can be renamed in Lintel, then rebuilt", async () => {
     const app = makeApp();
     const user = await createUser(app);
+    await activateSubscription(user);
     // Simulate a row created before the length limit: 26 characters, with a
     // deployment that never finished, so Tabbycat has no tournament to rename.
     const instance = await createInstanceRow({

@@ -267,4 +267,70 @@ CREATE TABLE IF NOT EXISTS ai_operation_calls (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_operation_calls_key ON ai_operation_calls(operation_id, call_key);
 `,
   },
+  {
+    version: 2,
+    name: "billing_paystack",
+    sql: `
+CREATE TABLE IF NOT EXISTS billing_plans (
+  id                 TEXT PRIMARY KEY,
+  currency           TEXT NOT NULL,
+  amount_minor       BIGINT NOT NULL,
+  interval           TEXT NOT NULL DEFAULT 'monthly',
+  name               TEXT NOT NULL,
+  paystack_plan_code TEXT,
+  paystack_plan_id   TEXT,
+  created_at         BIGINT NOT NULL,
+  updated_at         BIGINT NOT NULL,
+  UNIQUE (currency, amount_minor, interval)
+);
+
+CREATE TABLE IF NOT EXISTS billing_subscriptions (
+  id                       TEXT PRIMARY KEY,
+  user_id                  TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+  plan_id                  TEXT REFERENCES billing_plans(id),
+  currency                 TEXT NOT NULL,
+  amount_minor             BIGINT NOT NULL,
+  checkout_reference       TEXT,
+  paystack_customer_code   TEXT,
+  paystack_subscription_code TEXT,
+  paystack_email_token     TEXT,
+  status                   TEXT NOT NULL CHECK (status IN ('active','pending','past_due','cancelled','expired','unpaid')),
+  current_period_start     BIGINT,
+  current_period_end       BIGINT,
+  next_payment_date        BIGINT,
+  cancel_at_period_end     SMALLINT NOT NULL DEFAULT 0,
+  canceled_at              BIGINT,
+  grace_until              BIGINT,
+  created_at               BIGINT NOT NULL,
+  updated_at               BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_billing_subscriptions_status ON billing_subscriptions(status);
+CREATE INDEX IF NOT EXISTS idx_billing_subscriptions_customer ON billing_subscriptions(paystack_customer_code);
+
+CREATE TABLE IF NOT EXISTS billing_payments (
+  id                      TEXT PRIMARY KEY,
+  user_id                 TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  subscription_id         TEXT REFERENCES billing_subscriptions(id) ON DELETE SET NULL,
+  paystack_reference       TEXT NOT NULL UNIQUE,
+  paystack_transaction_id TEXT,
+  amount_minor            BIGINT NOT NULL,
+  currency                TEXT NOT NULL,
+  status                  TEXT NOT NULL CHECK (status IN ('pending','success','failed')),
+  failure_reason          TEXT NOT NULL DEFAULT '',
+  paid_at                 BIGINT,
+  created_at              BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_billing_payments_user ON billing_payments(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_billing_payments_subscription ON billing_payments(subscription_id, created_at);
+
+CREATE TABLE IF NOT EXISTS billing_webhook_events (
+  id             TEXT PRIMARY KEY,
+  event_type     TEXT NOT NULL,
+  paystack_reference TEXT,
+  processed_at   BIGINT NOT NULL,
+  payload        TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_billing_webhook_events_type ON billing_webhook_events(event_type, processed_at);
+`,
+  },
 ];

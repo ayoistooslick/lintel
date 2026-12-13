@@ -10,6 +10,7 @@ import { newId } from "../lib/ids";
 import { currentUser, parseBody } from "../lib/guards";
 import { clientIp, type AppEnv } from "../http/app";
 import { getInstance, type InstanceRow } from "../instances/service";
+import { requireActiveSubscription } from "../billing/service";
 import { enqueueJob, getJob, toJobDto } from "../jobs/queue";
 import { IMPORT_ITEM_KINDS, UNSUPPORTED_NOTES, detectKind, detectKindFromHeader, parseCsv } from "./csv";
 import { createUpload, deleteUploadObject, getUpload } from "../storage/uploads";
@@ -158,6 +159,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/setup/requests", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (!["running", "stopped", "error"].includes(instance.status)) {
       throw conflict("The instance must finish deploying before setup operations can run");
@@ -211,6 +213,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/setup/requests/:id/validate", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const request = await ownedRequest(c, user.id, user.role === "admin");
     if (!["draft", "invalid", "validated"].includes(request.status)) {
       throw conflict(`Cannot validate a request in status ${request.status}`);
@@ -234,6 +237,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/setup/requests/:id/apply", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const request = await ownedRequest(c, user.id, user.role === "admin");
     if (request.status !== "validated") {
       throw conflict("Validate the request first; only validated requests can be applied");
@@ -294,6 +298,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/uploads", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = await c.req.parseBody().catch(() => null);
     if (!body) throw badRequest("Expected multipart form data");

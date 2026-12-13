@@ -2,7 +2,8 @@ import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { Button, Card, ErrorBanner, Field, Input, Select, SuccessBanner } from "../components/ui";
+import { Button, Card, Field, Input, Select } from "../components/ui";
+import { toast } from "../components/Toast";
 
 function browserTimezone(): string {
   try {
@@ -39,41 +40,33 @@ export function AccountPage() {
   const navigate = useNavigate();
   const [name, setName] = useState(user?.name ?? "");
   const [timezone, setTimezone] = useState(user?.timezone || browserTimezone());
-  const [savedProfile, setSavedProfile] = useState(false);
-  const [profileError, setProfileError] = useState<string | null>(null);
 
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const [pwMessage, setPwMessage] = useState<string | null>(null);
-  const [pwError, setPwError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const saveProfile = async (e: FormEvent) => {
     e.preventDefault();
-    setProfileError(null);
-    setSavedProfile(false);
     try {
       const res = await api.patch<{ user: typeof user }>("/api/account", { name, timezone });
       setUser(res.user);
-      setSavedProfile(true);
+      toast.success("Profile saved.");
     } catch (err) {
-      setProfileError(err instanceof ApiError ? err.message : "Your profile could not be saved. Check your connection and try again.");
+      toast.error(err instanceof ApiError ? err.message : "Your profile could not be saved. Check your connection and try again.");
     }
   };
 
   const changePassword = async (e: FormEvent) => {
     e.preventDefault();
-    setPwError(null);
-    setPwMessage(null);
     setBusy(true);
     try {
       await api.post("/api/account/password", { currentPassword, newPassword });
-      setPwMessage("Password updated. Other sessions were signed out.");
+      toast.success("Password updated. Other sessions were signed out.");
       setCurrentPassword("");
       setNewPassword("");
       await refresh();
     } catch (err) {
-      setPwError(err instanceof ApiError ? err.message : "Your password could not be changed. Check your current password and try again.");
+      toast.error(err instanceof ApiError ? err.message : "Your password could not be changed. Check your current password and try again.");
     } finally {
       setBusy(false);
     }
@@ -90,8 +83,6 @@ export function AccountPage() {
 
       <Card title="Profile">
         <form onSubmit={saveProfile} className="space-y-4">
-          <ErrorBanner message={profileError} />
-          <SuccessBanner message={savedProfile ? "Profile saved." : null} />
           <Field label="Display name">
             <Input value={name} onChange={(e) => setName(e.target.value)} required maxLength={120} />
           </Field>
@@ -124,8 +115,6 @@ export function AccountPage() {
 
       <Card title="Password">
         <form onSubmit={changePassword} className="space-y-4">
-          <ErrorBanner message={pwError} />
-          <SuccessBanner message={pwMessage} />
           <Field label="Current password">
             <Input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required />
           </Field>

@@ -16,6 +16,7 @@ import {
 import { api, useApi, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Badge, ErrorBanner } from "../components/ui";
+import { toast } from "../components/Toast";
 import type { AiErrorKind, AiOperationDto, AiUsageDto, InstanceDto } from "../shared/types";
 
 interface Step {
@@ -202,10 +203,8 @@ export function AssistantPage() {
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
   const [operation, setOperation] = useState<AiOperationDto | null>(null);
-  const [fileError, setFileError] = useState<string | null>(null);
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [lastUsage, setLastUsage] = useState<AiUsageDto | null>(null);
-  const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const timezoneSynced = useRef(false);
@@ -273,7 +272,6 @@ export function AssistantPage() {
 
   const addFiles = (list: FileList | null) => {
     if (!list) return;
-    setFileError(null);
     const next: PendingFile[] = [];
     let error: string | null = null;
     for (const file of Array.from(list)) {
@@ -303,7 +301,7 @@ export function AssistantPage() {
       }
       next.push({ file, id: newId() });
     }
-    if (error) setFileError(error);
+    if (error) toast.error(error);
     if (next.length > 0) setFiles((prev) => [...prev, ...next]);
   };
 
@@ -419,8 +417,6 @@ export function AssistantPage() {
   const send = async () => {
     const text = input.trim();
     if ((!text && files.length === 0) || pending || outOfMessages || aiUnavailable) return;
-    setFileError(null);
-    setFeedbackError(null);
     const sentFiles = files;
     const attachmentNames = sentFiles.map((f) => f.file.name);
 
@@ -430,7 +426,7 @@ export function AssistantPage() {
     for (const pendingFile of sentFiles) {
       const body = await pendingFile.file.text().catch(() => null);
       if (body === null) {
-        setFileError(`"${pendingFile.file.name}" could not be read. Attach it again.`);
+        toast.error(`"${pendingFile.file.name}" could not be read. Attach it again.`);
         setInput(text);
         return;
       }
@@ -513,7 +509,6 @@ export function AssistantPage() {
 
   const rate = async (message: ChatMessage, rating: "up" | "down") => {
     if (!message.requestId) return;
-    setFeedbackError(null);
     const nextRating = message.rating === rating ? null : rating;
     setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, rating: nextRating } : m)));
     try {
@@ -524,7 +519,7 @@ export function AssistantPage() {
       });
     } catch (err) {
       setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, rating: message.rating } : m)));
-      setFeedbackError(err instanceof ApiError ? err.message : "Your rating could not be saved.");
+      toast.error(err instanceof ApiError ? err.message : "Your rating could not be saved.");
     }
   };
 
@@ -577,7 +572,6 @@ export function AssistantPage() {
               Everything else in Lintel still works.
             </div>
           ) : null}
-          {feedbackError ? <ErrorBanner message={feedbackError} /> : null}
 
           {messages.length === 0 ? (
             <div className="panel p-4 sm:p-5">
@@ -621,7 +615,6 @@ export function AssistantPage() {
             </div>
           ) : null}
 
-          {fileError ? <ErrorBanner message={fileError} /> : null}
         </div>
       </div>
 

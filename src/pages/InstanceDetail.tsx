@@ -4,6 +4,7 @@ import { ArrowLeft, Eye, EyeOff, KeyRound, LayoutDashboard, LogIn, Power, Rotate
 import { api, ApiError, useApi } from "../lib/api";
 import { Button, Card, ConfirmDialog, ErrorBanner, KeyValue, Spinner, StatusPill, timeAgo } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
+import { toast } from "../components/Toast";
 import type { InstanceDto, JobDto } from "../shared/types";
 
 function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
@@ -33,28 +34,25 @@ export function InstanceDetailPage() {
   });
   const versions = useApi<{ versions: string[]; default: string }>("/api/versions");
 
-  const [actionError, setActionError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [showDelete, setShowDelete] = useState(false);
   const [showUpdate, setShowUpdate] = useState(false);
   const [showReset, setShowReset] = useState(false);
   const [updateVersion, setUpdateVersion] = useState("");
-  const [accessNotice, setAccessNotice] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const instance = data?.instance;
 
   const runAction = async (action: "start" | "stop" | "restart" | "redeploy") => {
     if (!id) return;
-    setActionError(null);
     setBusyAction(action);
     try {
       const res = await api.post<{ job: JobDto }>(`/api/instances/${id}/actions`, { action });
       setActiveJobId(res.job.id);
       refresh();
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : "That action could not be started.");
+      toast.error(err instanceof ApiError ? err.message : "That action could not be started.");
     } finally {
       setBusyAction(null);
     }
@@ -62,13 +60,12 @@ export function InstanceDetailPage() {
 
   const togglePublic = async () => {
     if (!instance || busyAction !== null) return;
-    setActionError(null);
     setBusyAction("visibility");
     try {
       await api.patch(`/api/instances/${instance.id}`, { isPublic: !instance.isPublic });
       refresh();
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : "Could not change who can view this tournament.");
+      toast.error(err instanceof ApiError ? err.message : "Could not change who can view this tournament.");
     } finally {
       setBusyAction(null);
     }
@@ -86,8 +83,6 @@ export function InstanceDetailPage() {
    */
   const openTabbycat = () => {
     if (!instance) return;
-    setActionError(null);
-    setAccessNotice(null);
     const form = document.createElement("form");
     form.method = "POST";
     form.action = `/api/instances/${instance.id}/tabbycat-open`;
@@ -100,16 +95,15 @@ export function InstanceDetailPage() {
 
   const resetAdminPassword = async () => {
     if (!id) return;
-    setActionError(null);
     setBusyAction("reset");
     try {
       const res = await api.post<{ account: string; message: string }>(
         `/api/instances/${id}/reset-admin-password`,
       );
-      setAccessNotice(res.message);
+      toast.success(res.message);
       setShowReset(false);
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : "Could not reset the administrator password.");
+      toast.error(err instanceof ApiError ? err.message : "Could not reset the administrator password.");
     } finally {
       setBusyAction(null);
     }
@@ -118,7 +112,6 @@ export function InstanceDetailPage() {
   const confirmDelete = async () => {
     if (!instance) return;
     setBusyAction("delete");
-    setActionError(null);
     try {
       const res = await api.del<{ job: JobDto }>(`/api/instances/${instance.id}`, {
         confirm: instance.slug,
@@ -128,7 +121,7 @@ export function InstanceDetailPage() {
       setDeleting(true);
     } catch (err) {
       setShowDelete(false);
-      setActionError(err instanceof ApiError ? err.message : "The tournament could not be deleted.");
+      toast.error(err instanceof ApiError ? err.message : "The tournament could not be deleted.");
     } finally {
       setBusyAction(null);
     }
@@ -223,12 +216,6 @@ export function InstanceDetailPage() {
         </div>
       </div>
 
-      {actionError && <ErrorBanner message={actionError} />}
-      {accessNotice && (
-        <div className="rounded-md border border-moss-600/40 bg-moss-600/10 px-3 py-2 text-sm text-moss-500">
-          {accessNotice}
-        </div>
-      )}
       {instance.lastError && instance.status !== "running" && (
         <div className="space-y-2">
           <ErrorBanner message={instance.lastError} />
@@ -312,7 +299,7 @@ export function InstanceDetailPage() {
               navigate("/hosting");
               return;
             }
-            setActionError(
+            toast.error(
               job.error ??
                 "The tournament could not be fully deleted. It is still listed here; try deleting it again.",
             );
@@ -558,7 +545,7 @@ export function InstanceDetailPage() {
           phrase={instance.slug}
           phraseLabel={`Type "${instance.slug}" to confirm`}
           confirmLabel="Update"
-          error={actionError}
+          error={null}
           body={
             <div className="space-y-3">
               <p>
@@ -594,11 +581,10 @@ export function InstanceDetailPage() {
           onCancel={() => setShowUpdate(false)}
           onConfirm={() => {
             if (!updateVersion) {
-              setActionError("Choose the version you want to update to.");
+              toast.error("Choose the version you want to update to.");
               return;
             }
-            setActionError(null);
-            setBusyAction("update");
+                    setBusyAction("update");
             void api
               .post<{ job: JobDto }>(`/api/instances/${instance.id}/update`, {
                 targetVersion: updateVersion,
@@ -609,7 +595,7 @@ export function InstanceDetailPage() {
                 setShowUpdate(false);
               })
               .catch((err) =>
-                setActionError(err instanceof ApiError ? err.message : "The update could not be started."),
+                toast.error(err instanceof ApiError ? err.message : "The update could not be started."),
               )
               .finally(() => setBusyAction(null));
           }}

@@ -30,6 +30,7 @@ import { describeInstanceFailure, InstanceScriptError } from "../tabbycat/python
 import { applyTournamentChanges, summarizeIssues } from "../tabbycat/config";
 import { AppError } from "../lib/errors";
 import { tournamentUrlForSlug } from "../http/hosts";
+import { requireActiveSubscription } from "../billing/service";
 
 async function ownedInstance(
   c: { req: { param: (k: string) => string } },
@@ -91,6 +92,7 @@ async function pendingOperation(instanceId: string): Promise<unknown> {
 export function registerInstanceRoutes(app: Hono<AppEnv>) {
   app.post("/api/instances", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const body = parseBody(createSchema, await c.req.json().catch(() => ({})));
     const slug = body.slug ?? newId("").slice(1).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 16);
     assertValidSlug(slug);
@@ -255,6 +257,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
   app.patch("/api/instances/:id", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(patchSchema, await c.req.json().catch(() => ({})));
     const patch: Partial<InstanceRow> = {};
@@ -296,6 +299,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/actions", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(actionSchema, await c.req.json().catch(() => ({})));
 
@@ -333,6 +337,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/redeploy", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (instance.status === "running") throw conflict("Stop the instance before redeploying");
     if (await pendingOperation(instance.id)) {
@@ -360,6 +365,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/start", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (await pendingOperation(instance.id)) {
       throw conflict("Another operation is already in progress for this instance");
@@ -392,6 +398,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/stop", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (await pendingOperation(instance.id)) {
       throw conflict("Another operation is already in progress for this instance");
@@ -417,6 +424,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/restart", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (await pendingOperation(instance.id)) {
       throw conflict("Another operation is already in progress for this instance");
@@ -449,6 +457,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
 
   app.delete("/api/instances/:id", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(deleteSchema, await c.req.json().catch(() => ({})));
     if (body.confirm !== instance.slug) {
@@ -542,6 +551,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
    */
   app.post("/api/instances/:id/tabbycat-session", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (instance.status !== "running") {
       throw conflict("Start this tournament before signing in to it.");
@@ -593,6 +603,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
    */
   app.post("/api/instances/:id/tabbycat-open", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     let instance: InstanceRow;
     try {
       instance = await ownedInstance(c, user.id, user.role === "admin");
@@ -647,6 +658,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
    */
   app.post("/api/instances/:id/reset-admin-password", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (!["running", "stopped", "error"].includes(instance.status)) {
       throw conflict("Deploy this tournament before resetting its administrator password.");

@@ -1,5 +1,6 @@
 import { getDb } from "../../src/server/db";
 import { runMigrations } from "../../src/server/db/migrate";
+import { ensurePlans, getPlan } from "../../src/server/billing/service";
 import { hashPassword } from "../../src/server/lib/crypto";
 import { newId } from "../../src/server/lib/ids";
 import { createApp } from "../../src/server/http/app";
@@ -29,6 +30,10 @@ export async function freshDb(): Promise<void> {
     "ai_usage",
     "ai_replies",
     "instances",
+    "billing_payments",
+    "billing_webhook_events",
+    "billing_subscriptions",
+    "billing_plans",
     "users",
   ]) {
     await db.run(`DELETE FROM ${table}`);
@@ -173,6 +178,40 @@ export async function chatAndWait(
     errorKind: operation.errorKind,
     body: payload,
   };
+}
+
+export async function activateSubscription(
+  user: TestUser,
+  currency: "USD" | "NGN" = "USD",
+): Promise<void> {
+  await ensurePlans();
+  const plan = await getPlan(currency);
+  const ts = Date.now();
+  const periodEnd = ts + 30 * 24 * 60 * 60 * 1000;
+  await getDb().run(
+    `INSERT INTO billing_subscriptions
+      (id, user_id, plan_id, currency, amount_minor, status, current_period_start, current_period_end, next_payment_date, cancel_at_period_end, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, 0, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET
+       plan_id = excluded.plan_id,
+       currency = excluded.currency,
+       amount_minor = excluded.amount_minor,
+       status = 'active',
+       current_period_start = excluded.current_period_start,
+       current_period_end = excluded.current_period_end,
+       next_payment_date = excluded.next_payment_date,
+       updated_at = excluded.updated_at`,
+    `sub_${user.id}`,
+    user.id,
+    plan.id,
+    currency,
+    plan.amount_minor,
+    ts,
+    periodEnd,
+    periodEnd,
+    ts,
+    ts,
+  );
 }
 
 export async function insertUserDirect(email: string, role: "user" | "admin" = "user"): Promise<string> {

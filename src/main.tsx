@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import "./index.css";
 import { App } from "./App";
 import { AuthProvider } from "./lib/auth";
+import { Toaster } from "./components/Toast";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Root element missing");
@@ -13,6 +14,7 @@ createRoot(root).render(
     <BrowserRouter>
       <AuthProvider>
         <App />
+        <Toaster />
       </AuthProvider>
     </BrowserRouter>
   </StrictMode>,

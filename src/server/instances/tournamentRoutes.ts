@@ -8,17 +8,29 @@ import { getInstance } from "./service";
 import type { InstanceRow } from "./service";
 import {
   TournamentOperationError,
-  addVenue,
   createDraw,
+  deleteAdjudicator,
+  deleteInstitution,
   deleteMotion,
-  listParticipants,
+  deleteTeam,
+  deleteVenue,
+  deleteVenueCategory,
+  deleteVenueConstraint,
   publishDraw,
   readMotions,
+  readParticipants,
   readStandings,
   readTournamentOverview,
   releaseMotions,
+  saveAdjudicators,
+  saveInstitutions,
   saveMotion,
   saveRound,
+  saveTeams,
+  saveVenueCategories,
+  saveVenueConstraints,
+  saveVenues,
+  setAdjudicatorConflicts,
   setRoundAvailability,
 } from "../tabbycat/operations";
 
@@ -80,10 +92,82 @@ const drawSchema = z.object({
   action: z.enum(["create", "publish"]),
 });
 
-const venueSchema = z.object({
-  name: z.string().trim().min(1, "A venue needs a name.").max(100),
-  priority: z.number().int().min(0).max(100).default(10),
+const institutionItemSchema = z.object({
+  id: z.number().int().positive().optional(),
+  name: z.string().trim().min(1, "An institution needs a name.").max(100),
+  code: z.string().trim().min(1, "An institution needs a short code.").max(20),
 });
+
+const speakerItemSchema = z.object({
+  id: z.number().int().positive().optional(),
+  name: z.string().trim().min(1, "A speaker needs a name.").max(70),
+  email: z.string().trim().max(254).default(""),
+});
+
+const teamItemSchema = z.object({
+  id: z.number().int().positive().optional(),
+  reference: z.string().trim().min(1, "A team needs a name.").max(150),
+  institutionId: z.number().int().positive().nullable().optional(),
+  useInstitutionPrefix: z.boolean().default(false),
+  seed: z.number().int().min(0).nullable().optional(),
+  speakers: z.array(speakerItemSchema).max(10).default([]),
+});
+
+const adjudicatorItemSchema = z.object({
+  id: z.number().int().positive().optional(),
+  name: z.string().trim().min(1, "An adjudicator needs a name.").max(70),
+  institutionId: z.number().int().positive().nullable().optional(),
+  email: z.string().trim().max(254).default(""),
+  baseScore: z.number().min(0).max(100).optional(),
+  trainee: z.boolean().default(false),
+  independent: z.boolean().default(false),
+  adjCore: z.boolean().default(false),
+});
+
+const conflictsSchema = z.object({
+  institutionIds: z.array(z.number().int().positive()).max(200).default([]),
+  teamIds: z.array(z.number().int().positive()).max(500).default([]),
+  adjudicatorIds: z.array(z.number().int().positive()).max(500).default([]),
+});
+
+const venueItemSchema = z.object({
+  id: z.number().int().positive().optional(),
+  name: z.string().trim().min(1, "A room needs a name.").max(40),
+  priority: z.number().int().min(0).max(10_000).default(100),
+  url: z.string().trim().max(500).default(""),
+});
+
+const venueCategoryItemSchema = z.object({
+  id: z.number().int().positive().optional(),
+  name: z.string().trim().min(1, "A room category needs a name.").max(80),
+  description: z.string().trim().max(200).default(""),
+  displayInVenueName: z.enum(["-", "P", "S"]).default("-"),
+  displayInPublicTooltip: z.boolean().default(false),
+  venueIds: z.array(z.number().int().positive()).max(500).default([]),
+});
+
+const venueConstraintItemSchema = z.object({
+  id: z.number().int().positive().optional(),
+  categoryId: z.number().int().positive(),
+  subjectType: z.enum(["team", "adjudicator", "institution"]),
+  subjectId: z.number().int().positive(),
+  priority: z.number().int().min(0).max(10_000).default(1),
+});
+
+const institutionsSchema = z.object({
+  items: z.array(institutionItemSchema).min(1, "Add at least one institution.").max(50),
+});
+const teamsSchema = z.object({ items: z.array(teamItemSchema).min(1).max(60) });
+const adjudicatorsSchema = z.object({ items: z.array(adjudicatorItemSchema).min(1).max(60) });
+const venuesSchema = z.object({ items: z.array(venueItemSchema).min(1).max(100) });
+const venueCategoriesSchema = z.object({ items: z.array(venueCategoryItemSchema).min(1).max(100) });
+const venueConstraintsSchema = z.object({ items: z.array(venueConstraintItemSchema).min(1).max(200) });
+
+function entityId(raw: string): number {
+  const id = Number.parseInt(raw, 10);
+  if (!Number.isInteger(id) || id < 1) throw badRequest("Choose an item to change.");
+  return id;
+}
 
 export function registerTournamentRoutes(app: Hono<AppEnv>) {
   app.get("/api/instances/:id/tournament", async (c) => {
@@ -230,7 +314,83 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
     const user = currentUser(c);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     try {
-      return c.json(await listParticipants(instance));
+      return c.json(await readParticipants(instance));
+    } catch (err) {
+      operationError(err);
+    }
+  });
+
+  // ---- Visual setup: every write goes through the instance itself ---------
+
+  app.post("/api/instances/:id/institutions", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    const body = parseBody(institutionsSchema, await c.req.json().catch(() => ({})));
+    try {
+      return c.json(await saveInstitutions(instance, body.items));
+    } catch (err) {
+      operationError(err);
+    }
+  });
+
+  app.delete("/api/instances/:id/institutions/:entityId", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    try {
+      return c.json(await deleteInstitution(instance, entityId(c.req.param("entityId"))));
+    } catch (err) {
+      operationError(err);
+    }
+  });
+
+  app.post("/api/instances/:id/teams", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    const body = parseBody(teamsSchema, await c.req.json().catch(() => ({})));
+    try {
+      return c.json(await saveTeams(instance, body.items));
+    } catch (err) {
+      operationError(err);
+    }
+  });
+
+  app.delete("/api/instances/:id/teams/:entityId", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    try {
+      return c.json(await deleteTeam(instance, entityId(c.req.param("entityId"))));
+    } catch (err) {
+      operationError(err);
+    }
+  });
+
+  app.post("/api/instances/:id/adjudicators", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    const body = parseBody(adjudicatorsSchema, await c.req.json().catch(() => ({})));
+    try {
+      return c.json(await saveAdjudicators(instance, body.items));
+    } catch (err) {
+      operationError(err);
+    }
+  });
+
+  app.delete("/api/instances/:id/adjudicators/:entityId", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    try {
+      return c.json(await deleteAdjudicator(instance, entityId(c.req.param("entityId"))));
+    } catch (err) {
+      operationError(err);
+    }
+  });
+
+  app.post("/api/instances/:id/adjudicators/:entityId/conflicts", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    const body = parseBody(conflictsSchema, await c.req.json().catch(() => ({})));
+    try {
+      return c.json(await setAdjudicatorConflicts(instance, entityId(c.req.param("entityId")), body));
     } catch (err) {
       operationError(err);
     }
@@ -239,9 +399,61 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
   app.post("/api/instances/:id/venues", async (c) => {
     const user = currentUser(c);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
-    const body = parseBody(venueSchema, await c.req.json().catch(() => ({})));
+    const body = parseBody(venuesSchema, await c.req.json().catch(() => ({})));
     try {
-      return c.json(await addVenue(instance, body.name, body.priority));
+      return c.json(await saveVenues(instance, body.items));
+    } catch (err) {
+      operationError(err);
+    }
+  });
+
+  app.delete("/api/instances/:id/venues/:entityId", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    try {
+      return c.json(await deleteVenue(instance, entityId(c.req.param("entityId"))));
+    } catch (err) {
+      operationError(err);
+    }
+  });
+
+  app.post("/api/instances/:id/venue-categories", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    const body = parseBody(venueCategoriesSchema, await c.req.json().catch(() => ({})));
+    try {
+      return c.json(await saveVenueCategories(instance, body.items));
+    } catch (err) {
+      operationError(err);
+    }
+  });
+
+  app.delete("/api/instances/:id/venue-categories/:entityId", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    try {
+      return c.json(await deleteVenueCategory(instance, entityId(c.req.param("entityId"))));
+    } catch (err) {
+      operationError(err);
+    }
+  });
+
+  app.post("/api/instances/:id/venue-constraints", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    const body = parseBody(venueConstraintsSchema, await c.req.json().catch(() => ({})));
+    try {
+      return c.json(await saveVenueConstraints(instance, body.items));
+    } catch (err) {
+      operationError(err);
+    }
+  });
+
+  app.delete("/api/instances/:id/venue-constraints/:entityId", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    try {
+      return c.json(await deleteVenueConstraint(instance, entityId(c.req.param("entityId"))));
     } catch (err) {
       operationError(err);
     }

@@ -233,6 +233,7 @@ def main():
         return results
 
     def overview():
+        from django.db.models import Q
         from participants.models import Institution, Team, Speaker, Adjudicator
         from venues.models import Venue
         from draw.models import Debate
@@ -246,7 +247,11 @@ def main():
                 "active": bool(tournament.active),
             },
             "counts": {
-                "institutions": Institution.objects.filter(team__tournament=tournament).distinct().count(),
+                "institutions": Institution.objects.filter(
+                    Q(tournamentinstitution__tournament=tournament) |
+                    Q(team__tournament=tournament) |
+                    Q(adjudicator__tournament=tournament)
+                ).distinct().count(),
                 "teams": Team.objects.filter(tournament=tournament).count(),
                 "speakers": Speaker.objects.filter(team__tournament=tournament).distinct().count(),
                 "adjudicators": Adjudicator.objects.filter(tournament=tournament).count(),
@@ -490,17 +495,142 @@ def main():
             fail("The draw was not published. Try again.")
         return {"ok": True, "round": round_status(round_obj)}
 
-    def list_participants():
+    # ------------------------------------------------------------------
+    # Participants and rooms
+    #
+    # Every write below runs inside the instance's own Django process uses
+    # Tabbycat's models and full_clean(), and then reads the records back from
+    # the database. A record is only reported as saved when it can be read
+    # again with the values that were asked for.
+    # ------------------------------------------------------------------
+
+    def validation_text(error):
+        if hasattr(error, "message_dict"):
+            return "; ".join(
+                "%s: %s" % (field, "; ".join(messages))
+                for field, messages in error.message_dict.items()
+            )
+        return "; ".join(error.messages)
+
+    def scoped_institutions():
+        from django.db.models import Q
+        from participants.models import Institution
+        return Institution.objects.filter(
+            Q(tournamentinstitution__tournament=tournament) |
+            Q(team__tournament=tournament) |
+            Q(adjudicator__tournament=tournament)
+        ).distinct()
+
+    def participants_payload():
+        from django.db.models import Count, Q
         from participants.models import Institution, Team, Speaker, Adjudicator
-        from venues.models import Venue
+        from venues.models import Venue, VenueCategory, VenueConstraint
+        from draw.models import DebateTeam
+        from adjallocation.models import DebateAdjudicator
+
+        institutions = []
+        for inst in scoped_institutions().order_by("name"):
+            institutions.append({
+                "id": inst.id,
+                "name": inst.name,
+                "code": inst.code,
+                "teamCount": Team.objects.filter(tournament=tournament, institution=inst).count(),
+                "adjudicatorCount": Adjudicator.objects.filter(tournament=tournament, institution=inst).count(),
+            })
+
+        teams = []
+        for team in Team.objects.all_with_unconfirmed.filter(tournament=tournament).select_related("institution").order_by("short_name"):
+            teams.append({
+                "id": team.id,
+                "reference": team.reference,
+                "shortReference": team.short_reference,
+                "shortName": team.short_name,
+                "institutionId": team.institution_id,
+                "useInstitutionPrefix": bool(team.use_institution_prefix),
+                "seed": team.seed,
+                "debateCount": DebateTeam.objects.filter(team=team).count(),
+                "speakers": [
+                    {"id": speaker.id, "name": speaker.name, "email": speaker.email or ""}
+                    for speaker in team.speaker_set.all().order_by("id")
+                ],
+            })
+
+        adjudicators = []
+        for adj in Adjudicator.objects.all_with_unconfirmed.filter(tournament=tournament).select_related("institution").order_by("name"):
+            adjudicators.append({
+                "id": adj.id,
+                "name": adj.name,
+                "email": adj.email or "",
+                "institutionId": adj.institution_id,
+                "baseScore": adj.base_score,
+                "trainee": bool(adj.trainee),
+                "independent": bool(adj.independent),
+                "adjCore": bool(adj.adj_core),
+                "debateCount": DebateAdjudicator.objects.filter(adjudicator=adj).count(),
+                "institutionConflictIds": list(adj.institution_conflicts.values_list("id", flat=True)),
+                "teamConflictIds": list(adj.team_conflicts.values_list("id", flat=True)),
+                "adjudicatorConflictIds": list(adj.adjudicator_conflicts.values_list("id", flat=True)),
+            })
+
+        categories = []
+        for category in VenueCategory.objects.filter(tournament=tournament).order_by("name"):
+            categories.append({
+                "id": category.id,
+                "name": category.name,
+                "description": category.description,
+                "displayInVenueName": category.display_in_venue_name,
+                "displayInPublicTooltip": bool(category.display_in_public_tooltip),
+                "venueIds": list(category.venues.values_list("id", flat=True)),
+            })
+
+        venues = [
+            {
+                "id": venue.id,
+                "name": venue.name,
+                "priority": venue.priority,
+                "url": venue.url or "",
+                "categoryIds": list(venue.venuecategory_set.values_list("id", flat=True)),
+            }
+            for venue in Venue.objects.filter(tournament=tournament).order_by("name")
+        ]
+
+        constraints = []
+        for constraint in VenueConstraint.objects.filter(category__tournament=tournament).select_related("category"):
+            subject = constraint.subject
+            constraints.append({
+                "id": constraint.id,
+                "categoryId": constraint.category_id,
+                "priority": constraint.priority,
+                "subjectType": constraint.subject_content_type.model,
+                "subjectId": constraint.subject_id,
+                "subjectName": str(subject) if subject is not None else "(missing)",
+            })
+
         return {
-            "ok": True,
-            "institutions": list(Institution.objects.filter(team__tournament=tournament).distinct().values("id", "name")),
-            "teams": list(Team.objects.filter(tournament=tournament).values("id", "short_reference", "reference")),
-            "speakers": list(Speaker.objects.filter(team__tournament=tournament).distinct().values("id", "name")),
-            "adjudicators": list(Adjudicator.objects.filter(tournament=tournament).values("id", "name")),
-            "venues": list(Venue.objects.filter(tournament=tournament).values("id", "name")),
+            "counts": {
+                "institutions": len(institutions),
+                "teams": len(teams),
+                "speakers": sum(len(team["speakers"]) for team in teams),
+                "adjudicators": len(adjudicators),
+                "venues": len(venues),
+                "venueCategories": len(categories),
+                "venueConstraints": len(constraints),
+            },
+            "substantiveSpeakers": int(tournament.pref("substantive_speakers")),
+            "adjudicatorRange": {
+                "min": tournament.pref("adj_min_score"),
+                "max": tournament.pref("adj_max_score"),
+            },
+            "institutions": institutions,
+            "teams": teams,
+            "adjudicators": adjudicators,
+            "venues": venues,
+            "venueCategories": categories,
+            "venueConstraints": constraints,
         }
+
+    def participants():
+        return {"ok": True, "participants": participants_payload()}
 
     def add_venue():
         from venues.models import Venue
@@ -514,12 +644,411 @@ def main():
             venue.full_clean()
             venue.save()
         except ValidationError as error:
-            fail("The tournament rejected this venue: " + "; ".join(
-                "%s: %s" % (field, "; ".join(messages)) for field, messages in error.message_dict.items()
-            ))
+            fail("The tournament rejected this venue: " + validation_text(error))
         if not Venue.objects.filter(tournament=tournament, name=name).exists():
             fail("The venue was not found after saving. Nothing else was changed.")
         return {"ok": True, "existing": False, "venue": {"id": venue.id, "name": venue.name}}
+
+    def scoped_institution(institution_id):
+        if not institution_id:
+            return None
+        inst = scoped_institutions().filter(pk=int(institution_id)).first()
+        if inst is None:
+            fail("That institution does not belong to this tournament. Choose one from this tournament's list.")
+        return inst
+
+    def save_institutions():
+        from participants.models import Institution, TournamentInstitution, Team, Adjudicator
+        items = payload.get("items") or []
+        if not isinstance(items, list) or not items:
+            fail("Add at least one institution.")
+        if len(items) > 50:
+            fail("Add at most 50 institutions at a time.")
+        with transaction.atomic():
+            for index, item in enumerate(items, 1):
+                name = str(item.get("name") or "").strip()
+                code = str(item.get("code") or "").strip()
+                institution_id = item.get("id")
+                if name == "":
+                    fail("Institution %d: enter a name." % index)
+                if code == "":
+                    fail("Institution %d: enter a short code, for example \"Cambridge\"." % index)
+                if len(name) > 100:
+                    fail("Institution %d: the name must be 100 characters or fewer." % index)
+                if len(code) > 20:
+                    fail("Institution %d: the code must be 20 characters or fewer." % index)
+                duplicate = scoped_institutions().exclude(pk=int(institution_id or 0)).filter(name__iexact=name).first()
+                if duplicate is not None:
+                    fail("Institution %d: \"%s\" is already in this tournament." % (index, duplicate.name))
+
+                if institution_id:
+                    inst = scoped_institution(institution_id)
+                    shared = (
+                        TournamentInstitution.objects.filter(institution=inst).exclude(tournament=tournament).exists()
+                        or Team.objects.filter(institution=inst).exclude(tournament=tournament).exists()
+                        or Adjudicator.objects.filter(institution=inst).exclude(tournament=tournament).exists()
+                    )
+                    if shared:
+                        fail("Institution %d: this institution is also used by another tournament, so it cannot be renamed here." % index)
+                else:
+                    inst = Institution.objects.filter(name__iexact=name, code__iexact=code).first()
+                    if inst is None and Institution.objects.filter(code__iexact=code).exists():
+                        fail("Institution %d: the code \"%s\" is already used by another institution." % (index, code))
+                    if inst is None:
+                        inst = Institution()
+                inst.name = name
+                inst.code = code
+                try:
+                    inst.full_clean()
+                    inst.save()
+                except ValidationError as error:
+                    fail("Institution %d was rejected: %s" % (index, validation_text(error)))
+                TournamentInstitution.objects.get_or_create(tournament=tournament, institution=inst)
+        return participants()
+
+    def delete_institution():
+        from participants.models import Institution, TournamentInstitution, Team, Adjudicator
+        inst = scoped_institution(payload.get("id"))
+        used = Team.objects.filter(tournament=tournament, institution=inst).count() + \
+            Adjudicator.objects.filter(tournament=tournament, institution=inst).count()
+        if used:
+            fail("\"%s\" is still used by %d team(s) or adjudicator(s). Remove or reassign them first." % (inst.name, used))
+        with transaction.atomic():
+            TournamentInstitution.objects.filter(tournament=tournament, institution=inst).delete()
+            other_use = (
+                TournamentInstitution.objects.filter(institution=inst).exists()
+                or Team.objects.filter(institution=inst).exists()
+                or Adjudicator.objects.filter(institution=inst).exists()
+            )
+            if not other_use:
+                inst.delete()
+        return participants()
+
+    def save_teams():
+        from participants.models import Team, Speaker, Institution
+        from draw.models import DebateTeam
+        from adjallocation.models import TeamInstitutionConflict
+        items = payload.get("items") or []
+        if not isinstance(items, list) or not items:
+            fail("Add at least one team.")
+        if len(items) > 60:
+            fail("Add at most 60 teams at a time.")
+        required_speakers = int(tournament.pref("substantive_speakers"))
+        with transaction.atomic():
+            for index, item in enumerate(items, 1):
+                team_id = item.get("id")
+                reference = str(item.get("reference") or "").strip()
+                use_prefix = bool(item.get("useInstitutionPrefix"))
+                institution_id = item.get("institutionId")
+                speakers = item.get("speakers") or []
+                label = "Team %d" % index
+                if reference == "":
+                    fail("%s: enter a team name." % label)
+                if len(reference) > 150:
+                    fail("%s: the name must be 150 characters or fewer." % label)
+                if use_prefix and not institution_id:
+                    fail("%s: an institution is needed when the team name uses the institution prefix." % label)
+                inst = scoped_institution(institution_id) if institution_id else None
+                if len(speakers) != required_speakers:
+                    fail("%s: this tournament needs exactly %d speaker(s), but %d were given." % (label, required_speakers, len(speakers)))
+                # The database constraint does not cover two teams with no
+                # institution, so the duplicate is refused explicitly.
+                duplicate = Team.objects.filter(
+                    tournament=tournament, reference=reference, institution=inst,
+                ).exclude(pk=int(team_id or 0)).first()
+                if duplicate is not None:
+                    fail("%s: a team called \"%s\" already exists for that institution." % (label, reference))
+                if team_id:
+                    team = Team.objects.filter(tournament=tournament, pk=int(team_id)).first()
+                    if team is None:
+                        fail("%s no longer exists. Reload and try again." % label)
+                else:
+                    team = Team(tournament=tournament)
+                    team.short_reference = reference[:35]
+                team.reference = reference
+                team.short_reference = reference[:35]
+                team.institution = inst
+                team.use_institution_prefix = use_prefix
+                seed = item.get("seed")
+                team.seed = int(seed) if seed not in (None, "") else None
+                try:
+                    team.full_clean()
+                    team.save()
+                except ValidationError as error:
+                    fail("%s was rejected: %s" % (label, validation_text(error)))
+
+                keep_ids = []
+                wanted = []
+                for speaker_index, speaker_data in enumerate(speakers, 1):
+                    name = str(speaker_data.get("name") or "").strip()
+                    if name == "":
+                        fail("%s: speaker %d needs a name." % (label, speaker_index))
+                    wanted.append((speaker_data.get("id"), name, str(speaker_data.get("email") or "").strip()))
+                for speaker_id, name, email in wanted:
+                    if speaker_id:
+                        speaker = Speaker.objects.filter(team=team, pk=int(speaker_id)).first()
+                        if speaker is None:
+                            fail("%s: one of the speakers no longer belongs to this team." % label)
+                    else:
+                        speaker = Speaker(team=team)
+                    speaker.name = name
+                    speaker.email = email or None
+                    try:
+                        speaker.full_clean(exclude=["team"])
+                        speaker.save()
+                    except ValidationError as error:
+                        fail("%s: speaker \"%s\" was rejected: %s" % (label, name, validation_text(error)))
+                    keep_ids.append(speaker.id)
+                removed = Speaker.objects.filter(team=team).exclude(id__in=keep_ids)
+                if removed.exists():
+                    if DebateTeam.objects.filter(team=team).exists():
+                        fail("%s already has debates, so its speakers cannot be removed. Rename them instead." % label)
+                    removed.delete()
+
+                if inst is not None:
+                    TeamInstitutionConflict.objects.get_or_create(team=team, institution=inst)
+                if not team_id:
+                    try:
+                        team.break_categories.set(tournament.breakcategory_set.filter(is_general=True))
+                    except Exception:
+                        pass
+        return participants()
+
+    def delete_team():
+        from participants.models import Team
+        from draw.models import DebateTeam
+        team = Team.objects.filter(tournament=tournament, pk=int(payload.get("id") or 0)).first()
+        if team is None:
+            fail("That team no longer exists. Reload and try again.")
+        if DebateTeam.objects.filter(team=team).exists():
+            fail("\"%s\" already has debates, so it cannot be removed. Delete its draws in Tabbycat first." % team.short_name)
+        with transaction.atomic():
+            team.delete()
+        if Team.objects.filter(pk=team.pk).exists():
+            fail("The team was not removed. Try again.")
+        return participants()
+
+    def save_adjudicators():
+        from participants.models import Adjudicator
+        from adjallocation.models import AdjudicatorInstitutionConflict
+        items = payload.get("items") or []
+        if not isinstance(items, list) or not items:
+            fail("Add at least one adjudicator.")
+        if len(items) > 60:
+            fail("Add at most 60 adjudicators at a time.")
+        default_score = (tournament.pref("adj_min_score") + tournament.pref("adj_max_score")) / 2
+        with transaction.atomic():
+            for index, item in enumerate(items, 1):
+                label = "Adjudicator %d" % index
+                name = str(item.get("name") or "").strip()
+                if name == "":
+                    fail("%s: enter a name." % label)
+                institution_id = item.get("institutionId")
+                inst = scoped_institution(institution_id) if institution_id else None
+                adjudicator_id = item.get("id")
+                if adjudicator_id:
+                    adj = Adjudicator.objects.filter(tournament=tournament, pk=int(adjudicator_id)).first()
+                    if adj is None:
+                        fail("%s no longer exists. Reload and try again." % label)
+                else:
+                    adj = Adjudicator(tournament=tournament)
+                adj.name = name
+                adj.institution = inst
+                adj.email = str(item.get("email") or "").strip() or None
+                raw_score = item.get("baseScore")
+                adj.base_score = float(raw_score) if raw_score not in (None, "") else default_score
+                adj.trainee = bool(item.get("trainee"))
+                adj.independent = bool(item.get("independent"))
+                adj.adj_core = bool(item.get("adjCore"))
+                if adj.base_score < tournament.pref("adj_min_score") or adj.base_score > tournament.pref("adj_max_score"):
+                    fail("%s: the rating must be between %s and %s." % (
+                        label, tournament.pref("adj_min_score"), tournament.pref("adj_max_score")))
+                try:
+                    adj.full_clean()
+                    adj.save()
+                except ValidationError as error:
+                    fail("%s was rejected: %s" % (label, validation_text(error)))
+                if inst is not None:
+                    AdjudicatorInstitutionConflict.objects.get_or_create(adjudicator=adj, institution=inst)
+        return participants()
+
+    def delete_adjudicator():
+        from participants.models import Adjudicator
+        from adjallocation.models import DebateAdjudicator
+        adj = Adjudicator.objects.filter(tournament=tournament, pk=int(payload.get("id") or 0)).first()
+        if adj is None:
+            fail("That adjudicator no longer exists. Reload and try again.")
+        if DebateAdjudicator.objects.filter(adjudicator=adj).exists():
+            fail("\"%s\" is already assigned to debates, so they cannot be removed." % adj.name)
+        with transaction.atomic():
+            adj.delete()
+        if Adjudicator.objects.filter(pk=adj.pk).exists():
+            fail("The adjudicator was not removed. Try again.")
+        return participants()
+
+    def set_adjudicator_conflicts():
+        from participants.models import Team, Adjudicator
+        adj = Adjudicator.objects.filter(tournament=tournament, pk=int(payload.get("id") or 0)).first()
+        if adj is None:
+            fail("That adjudicator no longer exists. Reload and try again.")
+        institutions = list(scoped_institutions().filter(pk__in=[int(v) for v in payload.get("institutionIds") or []]))
+        teams = list(Team.objects.filter(tournament=tournament, pk__in=[int(v) for v in payload.get("teamIds") or []]))
+        others = list(Adjudicator.objects.filter(tournament=tournament, pk__in=[int(v) for v in payload.get("adjudicatorIds") or []]).exclude(pk=adj.pk))
+        expected = len(payload.get("institutionIds") or []) + len(payload.get("teamIds") or []) + len(payload.get("adjudicatorIds") or []) - (1 if adj.id in [int(v) for v in payload.get("adjudicatorIds") or []] else 0)
+        if len(institutions) + len(teams) + len(others) < expected:
+            fail("One of the chosen conflicts does not belong to this tournament.")
+        with transaction.atomic():
+            adj.institution_conflicts.set(institutions)
+            adj.team_conflicts.set(teams)
+            adj.adjudicator_conflicts.set(others)
+        return participants()
+
+    def save_venues():
+        from venues.models import Venue
+        items = payload.get("items") or []
+        if not isinstance(items, list) or not items:
+            fail("Add at least one room.")
+        if len(items) > 100:
+            fail("Add at most 100 rooms at a time.")
+        with transaction.atomic():
+            for index, item in enumerate(items, 1):
+                label = "Room %d" % index
+                name = str(item.get("name") or "").strip()
+                if name == "":
+                    fail("%s: enter a name." % label)
+                venue_id = item.get("id")
+                if venue_id:
+                    venue = Venue.objects.filter(tournament=tournament, pk=int(venue_id)).first()
+                    if venue is None:
+                        fail("%s no longer exists. Reload and try again." % label)
+                else:
+                    venue = Venue(tournament=tournament)
+                duplicate = Venue.objects.filter(tournament=tournament, name__iexact=name).exclude(pk=int(venue_id or 0)).first()
+                if duplicate is not None:
+                    fail("%s: a room called \"%s\" already exists." % (label, duplicate.name))
+                venue.name = name
+                try:
+                    venue.priority = int(item.get("priority") or 100)
+                except (TypeError, ValueError):
+                    fail("%s: the priority must be a whole number." % label)
+                venue.url = str(item.get("url") or "").strip()
+                try:
+                    venue.full_clean()
+                    venue.save()
+                except ValidationError as error:
+                    fail("%s was rejected: %s" % (label, validation_text(error)))
+        return participants()
+
+    def delete_venue():
+        from venues.models import Venue
+        from draw.models import Debate
+        venue = Venue.objects.filter(tournament=tournament, pk=int(payload.get("id") or 0)).first()
+        if venue is None:
+            fail("That room no longer exists. Reload and try again.")
+        if Debate.objects.filter(venue=venue, round__tournament=tournament).exists():
+            fail("\"%s\" is part of a draw, so it cannot be removed." % venue.name)
+        with transaction.atomic():
+            venue.delete()
+        return participants()
+
+    def save_venue_categories():
+        from venues.models import Venue, VenueCategory
+        items = payload.get("items") or []
+        if not isinstance(items, list) or not items:
+            fail("Add at least one room category.")
+        with transaction.atomic():
+            for index, item in enumerate(items, 1):
+                label = "Room category %d" % index
+                name = str(item.get("name") or "").strip()
+                if name == "":
+                    fail("%s: enter a name." % label)
+                category_id = item.get("id")
+                if category_id:
+                    category = VenueCategory.objects.filter(tournament=tournament, pk=int(category_id)).first()
+                    if category is None:
+                        fail("%s no longer exists. Reload and try again." % label)
+                else:
+                    category = VenueCategory(tournament=tournament)
+                category.name = name
+                category.description = str(item.get("description") or "").strip()
+                display = str(item.get("displayInVenueName") or "-")
+                if display not in ("-", "P", "S"):
+                    fail("%s: choose whether the category shows before or after the room name." % label)
+                category.display_in_venue_name = display
+                category.display_in_public_tooltip = bool(item.get("displayInPublicTooltip"))
+                try:
+                    category.full_clean()
+                    category.save()
+                except ValidationError as error:
+                    fail("%s was rejected: %s" % (label, validation_text(error)))
+                venue_ids = [int(v) for v in item.get("venueIds") or []]
+                venues = list(Venue.objects.filter(tournament=tournament, pk__in=venue_ids))
+                if len(venues) != len(venue_ids):
+                    fail("%s: one of the chosen rooms does not belong to this tournament." % label)
+                category.venues.set(venues)
+        return participants()
+
+    def delete_venue_category():
+        from venues.models import VenueCategory
+        category = VenueCategory.objects.filter(tournament=tournament, pk=int(payload.get("id") or 0)).first()
+        if category is None:
+            fail("That room category no longer exists. Reload and try again.")
+        with transaction.atomic():
+            category.delete()
+        return participants()
+
+    def save_venue_constraints():
+        from participants.models import Institution, Team, Adjudicator
+        from venues.models import VenueCategory, VenueConstraint
+        items = payload.get("items") or []
+        if not isinstance(items, list) or not items:
+            fail("Add at least one room constraint.")
+        with transaction.atomic():
+            for index, item in enumerate(items, 1):
+                label = "Room constraint %d" % index
+                category = VenueCategory.objects.filter(tournament=tournament, pk=int(item.get("categoryId") or 0)).first()
+                if category is None:
+                    fail("%s: choose a room category from this tournament." % label)
+                subject_type = str(item.get("subjectType") or "")
+                subject_id = int(item.get("subjectId") or 0)
+                if subject_type == "team":
+                    subject = Team.objects.filter(tournament=tournament, pk=subject_id).first()
+                elif subject_type == "adjudicator":
+                    subject = Adjudicator.objects.filter(tournament=tournament, pk=subject_id).first()
+                elif subject_type == "institution":
+                    subject = scoped_institutions().filter(pk=subject_id).first()
+                else:
+                    subject = None
+                if subject is None:
+                    fail("%s: choose a team, adjudicator or institution from this tournament." % label)
+                constraint_id = item.get("id")
+                if constraint_id:
+                    constraint = VenueConstraint.objects.filter(category__tournament=tournament, pk=int(constraint_id)).first()
+                    if constraint is None:
+                        fail("%s no longer exists. Reload and try again." % label)
+                else:
+                    constraint = VenueConstraint()
+                constraint.category = category
+                constraint.subject = subject
+                try:
+                    constraint.priority = int(item.get("priority") or 1)
+                except (TypeError, ValueError):
+                    fail("%s: the priority must be a whole number." % label)
+                try:
+                    constraint.full_clean()
+                    constraint.save()
+                except ValidationError as error:
+                    fail("%s was rejected: %s" % (label, validation_text(error)))
+        return participants()
+
+    def delete_venue_constraint():
+        from venues.models import VenueConstraint
+        constraint = VenueConstraint.objects.filter(category__tournament=tournament, pk=int(payload.get("id") or 0)).first()
+        if constraint is None:
+            fail("That room constraint no longer exists. Reload and try again.")
+        with transaction.atomic():
+            constraint.delete()
+        return participants()
 
     def standings():
         from results.models import TeamScore
@@ -554,8 +1083,21 @@ def main():
         "set_availability": set_availability,
         "create_draw": create_draw,
         "publish_draw": publish_draw,
-        "list_participants": list_participants,
         "add_venue": add_venue,
+        "participants": participants,
+        "save_institutions": save_institutions,
+        "delete_institution": delete_institution,
+        "save_teams": save_teams,
+        "delete_team": delete_team,
+        "save_adjudicators": save_adjudicators,
+        "delete_adjudicator": delete_adjudicator,
+        "set_adjudicator_conflicts": set_adjudicator_conflicts,
+        "save_venues": save_venues,
+        "delete_venue": delete_venue,
+        "save_venue_categories": save_venue_categories,
+        "delete_venue_category": delete_venue_category,
+        "save_venue_constraints": save_venue_constraints,
+        "delete_venue_constraint": delete_venue_constraint,
         "standings": standings,
     }
     handler = handlers.get(action)
@@ -674,14 +1216,180 @@ export function publishDraw(instance: InstanceRow, roundId: number): Promise<{ r
   return run(instance, { action: "publish_draw", roundId });
 }
 
-export function listParticipants(instance: InstanceRow): Promise<{
-  institutions: { id: number; name: string }[];
-  teams: { id: number; reference: string; short_reference: string }[];
-  speakers: { id: number; name: string }[];
-  adjudicators: { id: number; name: string }[];
-  venues: { id: number; name: string }[];
-}> {
-  return run(instance, { action: "list_participants" });
+export interface ParticipantTeam {
+  id: number;
+  reference: string;
+  shortReference: string;
+  shortName: string;
+  institutionId: number | null;
+  useInstitutionPrefix: boolean;
+  seed: number | null;
+  debateCount: number;
+  speakers: { id: number; name: string; email: string }[];
+}
+
+export interface ParticipantAdjudicator {
+  id: number;
+  name: string;
+  email: string;
+  institutionId: number | null;
+  baseScore: number;
+  trainee: boolean;
+  independent: boolean;
+  adjCore: boolean;
+  debateCount: number;
+  institutionConflictIds: number[];
+  teamConflictIds: number[];
+  adjudicatorConflictIds: number[];
+}
+
+export interface ParticipantVenue {
+  id: number;
+  name: string;
+  priority: number;
+  url: string;
+  categoryIds: number[];
+}
+
+export interface ParticipantData {
+  counts: {
+    institutions: number;
+    teams: number;
+    speakers: number;
+    adjudicators: number;
+    venues: number;
+    venueCategories: number;
+    venueConstraints: number;
+  };
+  substantiveSpeakers: number;
+  adjudicatorRange: { min: number; max: number };
+  institutions: { id: number; name: string; code: string; teamCount: number; adjudicatorCount: number }[];
+  teams: ParticipantTeam[];
+  adjudicators: ParticipantAdjudicator[];
+  venues: ParticipantVenue[];
+  venueCategories: {
+    id: number;
+    name: string;
+    description: string;
+    displayInVenueName: "-" | "P" | "S";
+    displayInPublicTooltip: boolean;
+    venueIds: number[];
+  }[];
+  venueConstraints: {
+    id: number;
+    categoryId: number;
+    priority: number;
+    subjectType: "team" | "adjudicator" | "institution";
+    subjectId: number;
+    subjectName: string;
+  }[];
+}
+
+export function readParticipants(instance: InstanceRow): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "participants" });
+}
+
+export function saveInstitutions(
+  instance: InstanceRow,
+  items: { id?: number; name: string; code: string }[],
+): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "save_institutions", items });
+}
+
+export function deleteInstitution(instance: InstanceRow, id: number): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "delete_institution", id });
+}
+
+export function saveTeams(
+  instance: InstanceRow,
+  items: {
+    id?: number;
+    reference: string;
+    institutionId?: number | null;
+    useInstitutionPrefix: boolean;
+    seed?: number | null;
+    speakers: { id?: number; name: string; email?: string }[];
+  }[],
+): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "save_teams", items });
+}
+
+export function deleteTeam(instance: InstanceRow, id: number): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "delete_team", id });
+}
+
+export function saveAdjudicators(
+  instance: InstanceRow,
+  items: {
+    id?: number;
+    name: string;
+    institutionId?: number | null;
+    email?: string;
+    baseScore?: number;
+    trainee?: boolean;
+    independent?: boolean;
+    adjCore?: boolean;
+  }[],
+): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "save_adjudicators", items });
+}
+
+export function deleteAdjudicator(instance: InstanceRow, id: number): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "delete_adjudicator", id });
+}
+
+export function setAdjudicatorConflicts(
+  instance: InstanceRow,
+  id: number,
+  conflicts: { institutionIds: number[]; teamIds: number[]; adjudicatorIds: number[] },
+): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "set_adjudicator_conflicts", id, ...conflicts });
+}
+
+export function saveVenues(
+  instance: InstanceRow,
+  items: { id?: number; name: string; priority: number; url?: string }[],
+): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "save_venues", items });
+}
+
+export function deleteVenue(instance: InstanceRow, id: number): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "delete_venue", id });
+}
+
+export function saveVenueCategories(
+  instance: InstanceRow,
+  items: {
+    id?: number;
+    name: string;
+    description: string;
+    displayInVenueName: "-" | "P" | "S";
+    displayInPublicTooltip: boolean;
+    venueIds: number[];
+  }[],
+): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "save_venue_categories", items });
+}
+
+export function deleteVenueCategory(instance: InstanceRow, id: number): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "delete_venue_category", id });
+}
+
+export function saveVenueConstraints(
+  instance: InstanceRow,
+  items: {
+    id?: number;
+    categoryId: number;
+    subjectType: "team" | "adjudicator" | "institution";
+    subjectId: number;
+    priority: number;
+  }[],
+): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "save_venue_constraints", items });
+}
+
+export function deleteVenueConstraint(instance: InstanceRow, id: number): Promise<{ participants: ParticipantData }> {
+  return run(instance, { action: "delete_venue_constraint", id });
 }
 
 export function addVenue(

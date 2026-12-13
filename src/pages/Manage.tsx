@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  ClipboardList,
   ExternalLink,
   Play,
   Plus,
@@ -14,6 +15,7 @@ import {
 import { api, ApiError, useApi } from "../lib/api";
 import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorBanner, Field, Input, Spinner, StatusPill, TextArea } from "../components/ui";
 import type { InstanceDto } from "../shared/types";
+import { TournamentSetup } from "../components/TournamentSetup";
 
 interface RoundInfo {
   id: number;
@@ -62,7 +64,7 @@ interface Standings {
   basedOn: string;
 }
 
-type Tab = "motions" | "rounds" | "results";
+type Tab = "motions" | "rounds" | "results" | "setup";
 
 export function ManagePage() {
   const { id } = useParams<{ id: string }>();
@@ -187,6 +189,7 @@ export function ManagePage() {
                 { id: "motions", label: "Motions", icon: ScrollText },
                 { id: "rounds", label: "Rounds", icon: Users },
                 { id: "results", label: "Results", icon: Trophy },
+                { id: "setup", label: "Setup", icon: ClipboardList },
               ] as const
             ).map((item) => (
               <button
@@ -205,12 +208,13 @@ export function ManagePage() {
           </div>
 
           {tab === "motions" && (
-            <MotionsPanel instanceId={info.id} slug={info.slug} overview={data} run={run} busy={busy} canManage={canManage} />
+            <MotionsPanel instanceId={info.id} instanceUrl={info.url} overview={data} run={run} busy={busy} canManage={canManage} />
           )}
           {tab === "rounds" && (
             <RoundsPanel instanceId={info.id} overview={data} run={run} busy={busy} canManage={canManage} />
           )}
           {tab === "results" && <ResultsPanel instanceId={info.id} />}
+          {tab === "setup" && <TournamentSetup instanceId={info.id} onChanged={() => overview.refresh()} />}
         </>
       )}
     </div>
@@ -279,14 +283,14 @@ function MissingChecklist({
 
 function MotionsPanel({
   instanceId,
-  slug,
+  instanceUrl,
   overview,
   run,
   busy,
   canManage,
 }: {
   instanceId: string;
-  slug: string;
+  instanceUrl: string;
   overview: Overview;
   run: (key: string, call: () => Promise<string>) => Promise<void>;
   busy: string | null;
@@ -511,7 +515,7 @@ function MotionsPanel({
             </div>
           )}
           <a
-            href={`${info_url(slug)}motions/`}
+            href={`${instanceUrl}motions/`}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 text-sm text-accent hover:text-accent-hover"
@@ -568,10 +572,6 @@ function MotionsPanel({
       )}
     </div>
   );
-}
-
-function info_url(slug: string): string {
-  return `/t/${slug}/`;
 }
 
 function RoundsPanel({

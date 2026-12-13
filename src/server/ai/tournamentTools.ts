@@ -15,8 +15,8 @@ import {
   checkPublicPages,
   createDraw,
   deleteMotion,
-  listParticipants,
   publishDraw,
+  readParticipants,
   readMotions,
   readStandings,
   readTournamentOverview,
@@ -339,14 +339,15 @@ async function standingsTool(userId: string, args: Record<string, unknown>): Pro
 async function participantsTool(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
   const instance = ready(await resolve(userId, args.instanceId ?? args.tournament));
   try {
-    const list = await listParticipants(instance);
+    const { participants } = await readParticipants(instance);
+    const speakers = participants.teams.flatMap((team) => team.speakers);
     return {
       text: [
-        `Teams (${list.teams.length}): ${list.teams.map((team) => team.short_reference || team.reference).join(", ") || "none"}`,
-        `Speakers (${list.speakers.length}): ${list.speakers.map((speaker) => speaker.name).join(", ") || "none"}`,
-        `Adjudicators (${list.adjudicators.length}): ${list.adjudicators.map((adj) => adj.name).join(", ") || "none"}`,
-        `Venues (${list.venues.length}): ${list.venues.map((venue) => venue.name).join(", ") || "none"}`,
-        `Institutions (${list.institutions.length}): ${list.institutions.map((i) => i.name).join(", ") || "none"}`,
+        `Teams (${participants.teams.length}): ${participants.teams.map((team) => team.shortReference || team.reference).join(", ") || "none"}`,
+        `Speakers (${speakers.length}): ${speakers.map((speaker) => speaker.name).join(", ") || "none"}`,
+        `Adjudicators (${participants.adjudicators.length}): ${participants.adjudicators.map((adj) => adj.name).join(", ") || "none"}`,
+        `Venues (${participants.venues.length}): ${participants.venues.map((venue) => venue.name).join(", ") || "none"}`,
+        `Institutions (${participants.institutions.length}): ${participants.institutions.map((i) => i.name).join(", ") || "none"}`,
       ].join("\n"),
     };
   } catch (err) {

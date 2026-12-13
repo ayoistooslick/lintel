@@ -339,7 +339,7 @@ export function InstanceDetailPage() {
               </div>
               {instance.domainUrl && (
                 <p className="mt-1 break-words text-[11px] text-haze">
-                  Always available at <span className="mono">{instance.urlPath}</span> too.
+                  Old links to <span className="mono">{instance.urlPath}</span> redirect here.
                 </p>
               )}
             </div>

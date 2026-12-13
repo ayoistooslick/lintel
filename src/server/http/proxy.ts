@@ -7,7 +7,13 @@ import { parseCookies, SESSION_COOKIE, getUserByToken } from "../auth/sessions";
 import { createLogger } from "../lib/logger";
 import { scopeCookieToTournament, tabbycatCookieNames } from "./cookies";
 import { isAppLevelPath } from "./appLevelPaths";
-import { isTournamentHost, requestHostname, tournamentSlugForHost, tournamentDomain } from "./hosts";
+import {
+  isTournamentHost,
+  requestHostname,
+  tournamentHostForSlug,
+  tournamentSlugForHost,
+  tournamentDomain,
+} from "./hosts";
 
 const log = createLogger("proxy");
 
@@ -32,6 +38,11 @@ export interface TournamentRequestOptions {
    * public.
    */
   internal?: boolean;
+  /**
+   * The request arrived on the tournament's own hostname. Redirects and
+   * cookies must then use that host's root path, not the shared `/t` mount.
+   */
+  canonicalHost?: boolean;
 }
 
 /**
@@ -48,8 +59,6 @@ const DASHBOARD_PREFIXES = new Set([
   "support",
   "account",
   "deposit",
-  "admin",
-  "assistant",
 ]);
 
 function firstSegment(pathname: string): string {
@@ -129,9 +138,36 @@ export async function handleTournamentHostRequest(
   inner.pathname = innerPath;
   // The instance is already resolved from the hostname; passing it in also
   // stops a lookup from disagreeing with the host under a race.
-  const response = await handleTournamentRequest(req, inner, { instance });
-  if (response) return response;
+  const response = await handleTournamentRequest(req, inner, { instance, canonicalHost: true });
+  if (response) {
+    // Tabbycat sends a tournament with no current round to its site index,
+    // which sits at the mount root. On a tournament hostname that address is
+    // the tournament itself, so following it would loop. Answer with a clear
+    // page instead.
+    if (redirectsToMountRoot(response)) return noCurrentRoundPage(instance.name);
+    return response;
+  }
   return unknownHostPage(hostname, slug);
+}
+
+/** True when a Tabbycat redirect points at the script mount root. */
+function redirectsToMountRoot(response: Response): boolean {
+  if (![301, 302, 303, 307, 308].includes(response.status)) return false;
+  const location = response.headers.get("location") ?? "";
+  if (location === "") return false;
+  try {
+    const path = new URL(location, "http://lintel.invalid").pathname;
+    return path === "/t" || path === "/t/";
+  } catch {
+    return false;
+  }
+}
+
+function noCurrentRoundPage(name: string): Response {
+  return new Response(
+    `<!doctype html><html><body style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center;max-width:34rem;padding:1rem"><h1 style="font-size:20px">${escapeHtml(name)} has no current round yet</h1><p style="opacity:.7">Add a round and set it as the current round in the tournament's admin area.</p><p><a style="color:#f2a950" href="/admin/">Open the tournament admin</a></p></div></body></html>`,
+    { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
+  );
 }
 
 export async function handleTournamentRequest(
@@ -173,6 +209,12 @@ export async function handleTournamentRequest(
     return proxyErrorPage(404, `No tournament is hosted at /t/${slug}/`);
   }
 
+  // The tournament's own hostname is the canonical address. An old
+  // `/t/<slug>/...` link is sent there permanently, keeping the deep path and
+  // query string, so there is one address for people and search engines.
+  const canonical = canonicalRedirect(req, url, instance, rest);
+  if (canonical) return canonical;
+
   if (!opts.internal && !instance.is_public) {
     const cookies = parseCookies(req.headers.get("cookie") ?? undefined);
     const token = cookies[SESSION_COOKIE];
@@ -213,7 +255,57 @@ export async function handleTournamentRequest(
   // /round/1/ would 404 while /<slug>/round/1/ resolves. Root-level Tabbycat
   // pages (inside /t/<slug>/accounts/...) keep their real path.
   const upstreamPath = rest === "/" ? `/${slug}/` : `${isAppLevelPath(rest) ? "" : `/${slug}`}${rest}`;
-  return proxyToInstance(req, instance, upstreamPath);
+  return proxyToInstance(req, instance, upstreamPath, { canonicalHost: opts.canonicalHost });
+}
+
+/**
+ * Whether this process can send visitors to a tournament hostname.
+ *
+ * The wildcard domain counts as configured only when the primary site itself
+ * lives under it. A local or preview base URL therefore keeps the `/t/<slug>/`
+ * addresses working, and cannot redirect a browser to a domain it may not
+ * resolve.
+ */
+export function canonicalDomainsEnabled(): boolean {
+  const domain = tournamentDomain();
+  if (domain === "") return false;
+  try {
+    const base = new URL(config.baseUrl).hostname.toLowerCase();
+    return base === domain || base.endsWith(`.${domain}`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Permanently move an old `/t/<slug>/...` address to the tournament's own
+ * hostname. Returns null when the request is already canonical, when the
+ * wildcard domain is not usable here, or when the caller is an internal check.
+ */
+function canonicalRedirect(
+  req: Request,
+  url: URL,
+  instance: InstanceRow,
+  rest: string,
+): Response | null {
+  if (!canonicalDomainsEnabled()) return null;
+  const host = requestHostname(req);
+  if (isTournamentHost(host)) return null;
+  // Lintel's own health checks and instance-to-instance calls use loopback.
+  // They must see the tournament, not a public redirect.
+  if (["", "127.0.0.1", "::1", "[::1]", "localhost", "0.0.0.0"].includes(host)) return null;
+  const targetHost = tournamentHostForSlug(instance.slug);
+  if (!targetHost) return null;
+
+  const suffix = rest === "/" ? "/" : rest;
+  const target = new URL(url.toString());
+  target.protocol = "https:";
+  target.host = targetHost;
+  target.pathname = suffix;
+  return new Response(null, {
+    status: req.method === "GET" || req.method === "HEAD" ? 301 : 308,
+    headers: { Location: target.toString(), "Cache-Control": "no-store" },
+  });
 }
 
 /** The slug out of any address that names a tournament under /t. */
@@ -357,6 +449,37 @@ export function rewriteLocationForTournament(
   return location;
 }
 
+/**
+ * Keep redirects on a tournament hostname canonical.
+ *
+ * Django builds addresses from its script prefix, so a login or admin redirect
+ * arrives as `/t/<slug>/admin/`. On the tournament's own hostname that path is
+ * stripped to `/admin/`, which is the address the browser should keep. Other
+ * addresses (Tabbycat's root-level login and API pages) are left alone.
+ */
+export function rewriteLocationForCanonicalHost(location: string, slug: string): string {
+  if (location === "" || location.startsWith("#")) return location;
+  const prefix = `/t/${slug}`;
+  let parsed: URL | null = null;
+  const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(location);
+  if (absolute) {
+    try {
+      parsed = new URL(location);
+    } catch {
+      return location;
+    }
+  }
+  const rawPath = parsed ? parsed.pathname : (location.split(/[?#]/)[0] ?? "");
+  if (rawPath !== prefix && !rawPath.startsWith(`${prefix}/`)) return location;
+  const stripped = rawPath === prefix ? "/" : rawPath.slice(prefix.length);
+  if (parsed) {
+    parsed.pathname = stripped;
+    return parsed.toString();
+  }
+  const suffix = location.slice(rawPath.length);
+  return `${stripped}${suffix}`;
+}
+
 function parseBase(baseUrl: string): string {
   try {
     const url = new URL(baseUrl);
@@ -379,7 +502,12 @@ const HOP_BY_HOP = new Set([
   "content-length",
 ]);
 
-export function proxyToInstance(req: Request, instance: InstanceRow, upstreamPath: string): Promise<Response> {
+export function proxyToInstance(
+  req: Request,
+  instance: InstanceRow,
+  upstreamPath: string,
+  opts: { canonicalHost?: boolean } = {},
+): Promise<Response> {
   return new Promise((resolve) => {
     const headers: Record<string, string> = {};
     req.headers.forEach((value, key) => {
@@ -431,11 +559,19 @@ export function proxyToInstance(req: Request, instance: InstanceRow, upstreamPat
           const lower = key.toLowerCase();
           if (HOP_BY_HOP.has(lower)) continue;
           if (lower === "set-cookie") {
-            cookies.push(scopeCookieToTournament(value));
+            // On the tournament's own hostname the admin pages live at the root,
+            // so the session cookie must be sent there too. The cookie name is
+            // per tournament, so a root path cannot expose another one.
+            cookies.push(scopeCookieToTournament(value, opts.canonicalHost ? "/" : undefined));
             continue;
           }
           if (lower === "location") {
-            outHeaders.set(key, rewriteLocationForTournament(value, instance.slug));
+            outHeaders.set(
+              key,
+              opts.canonicalHost
+                ? rewriteLocationForCanonicalHost(value, instance.slug)
+                : rewriteLocationForTournament(value, instance.slug),
+            );
             continue;
           }
           outHeaders.append(key, value);

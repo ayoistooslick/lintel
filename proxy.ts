@@ -3,27 +3,23 @@ import { next, rewrite } from "@vercel/functions";
 /**
  * The tournament front door.
  *
- * Vercel serves static files (including `index.html` at `/`) before an external
- * rewrite can apply, so a tournament's bare hostname needs a routing middleware
- * to hand the request to the tournament. `/t` is the API path the frontend
- * already proxies; the server turns it into that hostname's tournament home.
- * The browser keeps `https://<slug>.lintel.goldens.dev/`.
+ * A tournament is served from its own hostname at the root path, for example
+ * `https://regent-open.lintel.goldens.dev/round/1/draw/`. The API service
+ * resolves the subdomain to the tournament and serves Tabbycat. Every path on
+ * such a host is sent there: the asset and admin URLs Tabbycat writes must not
+ * fall through to the Lintel single-page app.
  *
- * This runs only on `/` (see the matcher in vercel.json), so it adds no work to
- * assets, the API or any other page. The primary site and preview hosts are
- * passed straight through.
+ * The primary site and preview hosts are passed straight through, so the app,
+ * its API rewrite and its static files are unchanged.
  */
 const TOURNAMENT_DOMAIN = "lintel.goldens.dev";
+const API_ORIGIN = "https://lintel-api-m9iw.onrender.com";
 
 export default function proxy(request: Request) {
   const url = new URL(request.url);
   const host = (request.headers.get("host") ?? url.hostname).toLowerCase().split(":")[0] ?? "";
   if (host.endsWith(`.${TOURNAMENT_DOMAIN}`)) {
-    // Hand the bare hostname to the API service directly. Going through the
-    // internal `/t` path relied on a second rewrite that the CDN does not apply
-    // after Routing Middleware, so the site's own index page was served instead.
-    const target = new URL("https://lintel-api-m9iw.onrender.com/t");
-    target.search = url.search;
+    const target = new URL(`${API_ORIGIN}${url.pathname}${url.search}`);
     return rewrite(target);
   }
   return next();

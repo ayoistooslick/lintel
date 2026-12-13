@@ -4,7 +4,12 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { freshDb, insertUserDirect } from "./helpers";
 import { config } from "../../src/server/config";
 import { createInstanceRow, getInstanceBySlug, updateInstance, type InstanceRow } from "../../src/server/instances/service";
-import { handleTournamentHostRequest } from "../../src/server/http/proxy";
+import {
+  canonicalDomainsEnabled,
+  handleTournamentHostRequest,
+  handleTournamentRequest,
+  rewriteLocationForCanonicalHost,
+} from "../../src/server/http/proxy";
 import { isTournamentHost, tournamentSlugForHost } from "../../src/server/http/hosts";
 
 const DOMAIN = config.tournamentDomain;
@@ -157,6 +162,44 @@ describe("tournament hostnames", () => {
     expect(a.seen.at(-1)?.path).toBe("/accounts/login/");
   });
 
+  test("Tabbycat's admin and assistant pages are served on the tournament host", async () => {
+    const a = startTabbycat("<html><body>Tabbycat admin</body></html>");
+    servers.push(a.server);
+    await makeInstance(SLUG_A, a.port);
+    createdSlugs.push(SLUG_A);
+
+    for (const [path, upstream] of [
+      ["/admin/", `/${SLUG_A}/admin/`],
+      ["/admin/participants/list/", `/${SLUG_A}/admin/participants/list/`],
+      ["/assistant/", `/${SLUG_A}/assistant/`],
+    ] as const) {
+      const res = await handleTournamentHostRequest(
+        request(`${SLUG_A}.${DOMAIN}`, path),
+        new URL(`https://${SLUG_A}.${DOMAIN}${path}`),
+      );
+      expect(res?.status).toBe(200);
+      expect(a.seen.at(-1)?.path).toBe(upstream);
+    }
+  });
+
+  test("a tournament with no current round gets a clear page, not a redirect loop", async () => {
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response(null, { status: 302, headers: { Location: "/t/?redirect=false" } }),
+    });
+    servers.push(server);
+    await makeInstance(SLUG_A, server.port ?? 0);
+    createdSlugs.push(SLUG_A);
+
+    const res = await handleTournamentHostRequest(
+      request(`${SLUG_A}.${DOMAIN}`, "/"),
+      new URL(`https://${SLUG_A}.${DOMAIN}/`),
+    );
+    expect(res?.status).toBe(200);
+    expect(await res!.text()).toContain("has no current round yet");
+  });
+
   test("static files are served by Lintel, without asking the tournament process", async () => {
     const a = startTabbycat("<html><body>A</body></html>");
     servers.push(a.server);
@@ -233,6 +276,74 @@ describe("tournament hostnames", () => {
     );
     expect(res?.status).toBe(401);
     expect(await res!.text()).toContain("Sign in");
+  });
+
+  test("an old /t path is permanently redirected to the tournament hostname", async () => {
+    const originalBase = config.baseUrl;
+    config.baseUrl = `https://${DOMAIN}`;
+    try {
+      expect(canonicalDomainsEnabled()).toBe(true);
+      const a = startTabbycat("<html><body>A</body></html>");
+      servers.push(a.server);
+      await makeInstance(SLUG_A, a.port);
+      createdSlugs.push(SLUG_A);
+
+      const url = new URL(`https://${DOMAIN}/t/${SLUG_A}/round/1/draw/?foo=bar`);
+      const res = await handleTournamentRequest(
+        new Request(url, { headers: { host: DOMAIN } }),
+        url,
+      );
+      expect(res?.status).toBe(301);
+      expect(res?.headers.get("location")).toBe(
+        `https://${SLUG_A}.${DOMAIN}/round/1/draw/?foo=bar`,
+      );
+      // The tournament process is not contacted for an old address.
+      expect(a.seen.length).toBe(0);
+
+      // Lintel's own health checks use loopback and must see Tabbycat, not a
+      // public redirect, even when the canonical domain is configured.
+      const healthUrl = new URL(`http://127.0.0.1/t/${SLUG_A}/`);
+      const health = await handleTournamentRequest(new Request(healthUrl), healthUrl);
+      expect(health?.status).toBe(200);
+      expect(a.seen.at(-1)?.path).toBe(`/${SLUG_A}/`);
+    } finally {
+      config.baseUrl = originalBase;
+    }
+  });
+
+  test("a POST to an old address is redirected without losing the method", async () => {
+    const originalBase = config.baseUrl;
+    config.baseUrl = `https://${DOMAIN}`;
+    try {
+      const a = startTabbycat("<html><body>A</body></html>");
+      servers.push(a.server);
+      await makeInstance(SLUG_A, a.port);
+      createdSlugs.push(SLUG_A);
+      const url = new URL(`https://${DOMAIN}/t/${SLUG_A}/admin/`);
+      const res = await handleTournamentRequest(
+        new Request(url, { method: "POST", headers: { host: DOMAIN } }),
+        url,
+      );
+      expect(res?.status).toBe(308);
+    } finally {
+      config.baseUrl = originalBase;
+    }
+  });
+
+  test("a local base URL does not invent a redirect to a public domain", () => {
+    expect(canonicalDomainsEnabled()).toBe(false);
+  });
+
+  test("redirects on a tournament hostname are stripped to the root", () => {
+    expect(rewriteLocationForCanonicalHost(`/t/${SLUG_A}/admin/`, SLUG_A)).toBe("/admin/");
+    expect(rewriteLocationForCanonicalHost(`/t/${SLUG_A}/`, SLUG_A)).toBe("/");
+    expect(rewriteLocationForCanonicalHost(`/t/${SLUG_A}`, SLUG_A)).toBe("/");
+    expect(rewriteLocationForCanonicalHost("/accounts/login/?next=/admin/", SLUG_A)).toBe(
+      "/accounts/login/?next=/admin/",
+    );
+    expect(
+      rewriteLocationForCanonicalHost(`https://${SLUG_A}.${DOMAIN}/t/${SLUG_A}/admin/`, SLUG_A),
+    ).toBe(`https://${SLUG_A}.${DOMAIN}/admin/`);
   });
 
   test("ordinary hosts are not treated as tournaments", async () => {

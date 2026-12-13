@@ -587,7 +587,7 @@ export function TournamentSettings({ instance }: { instance: InstanceDto }) {
                               This setting has to be changed inside the tournament itself.{" "}
                               <a
                                 className="text-accent hover:text-accent-hover"
-                                href={`/t/${instance.slug}/`}
+                                href={`${instance.url.replace(/\/$/, "/")}admin/`}
                                 target="_blank"
                                 rel="noreferrer"
                               >

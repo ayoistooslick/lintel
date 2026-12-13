@@ -71,7 +71,16 @@ export function instanceEnv(instance: InstanceRow): Record<string, string> {
     LINTEL_SESSION_COOKIE_NAME: `sessionid_${instance.slug}`,
     LINTEL_CSRF_COOKIE_NAME: `csrftoken_${instance.slug}`,
     LINTEL_COOKIE_PATH: mount,
-    LINTEL_CSRF_TRUSTED_ORIGINS: config.baseUrl,
+    // A tournament is served from its own subdomain as well as the primary
+    // site. Django's same-origin check already covers those hosts, and the
+    // wildcard entry keeps CSRF working if a proxy ever names the scheme
+    // differently.
+    LINTEL_CSRF_TRUSTED_ORIGINS: [
+      config.baseUrl,
+      config.tournamentDomain ? `https://*.${config.tournamentDomain}` : "",
+    ]
+      .filter(Boolean)
+      .join(","),
     LINTEL_CACHE_LOCATION: `lintel-${instance.slug}`,
     DJANGO_LOG_LEVEL: "INFO",
     WEB_CONCURRENCY: String(config.nodeMaxWorkers),

@@ -139,7 +139,7 @@ export function HostingPage() {
                 )}
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-haze">
-                <span className="mono">/t/{instance.slug}/</span>
+                <span className="mono">{instance.domainUrl ?? instance.urlPath}</span>
                 <span>{instance.tabbycatVersion}</span>
                 <span>{instance.rounds} rounds</span>
                 <span>created {timeAgo(instance.createdAt)}</span>
@@ -148,7 +148,7 @@ export function HostingPage() {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {instance.status === "running" && (
-                <a href={instance.urlPath} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-2.5 py-1.5 text-xs text-mist hover:bg-ink-700">
+                <a href={instance.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-2.5 py-1.5 text-xs text-mist hover:bg-ink-700">
                   <ExternalLink className="h-3.5 w-3.5" />
                   Open Tabbycat
                 </a>

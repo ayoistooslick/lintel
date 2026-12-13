@@ -338,6 +338,13 @@ describe("Tabbycat session cookie", () => {
     expect(scopeCookieToTournament("sessionid=a")).toBe("sessionid=a; Path=/t");
     expect(scopeCookieToTournament("sessionid=a; Path=/t; HttpOnly")).toBe("sessionid=a; Path=/t; HttpOnly");
   });
+
+  test("on a tournament hostname the session cookie is sent to every admin page", async () => {
+    expect(scopeCookieToTournament("sessionid=a; Path=/t; HttpOnly", "/")).toBe(
+      "sessionid=a; Path=/; HttpOnly",
+    );
+    expect(scopeCookieToTournament("csrftoken=b", "/")).toBe("csrftoken=b; Path=/");
+  });
 });
 
 describe("health checks see the public interface, not just the process", () => {

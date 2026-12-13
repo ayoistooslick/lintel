@@ -272,6 +272,10 @@ export async function setInstanceStatus(
 }
 
 export function toInstanceDto(row: InstanceRow): InstanceDto {
+  // The tournament's own hostname is the canonical address. The legacy
+  // `/t/<slug>/` path stays readable, but every link Lintel generates points
+  // at the domain when the wildcard domain is configured.
+  const domainUrl = tournamentUrlForSlug(row.slug);
   return {
     id: row.id,
     userId: row.user_id,
@@ -291,8 +295,8 @@ export function toInstanceDto(row: InstanceRow): InstanceDto {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     urlPath: `/t/${row.slug}/`,
-    url: `${config.baseUrl}/t/${row.slug}/`,
-    domainUrl: tournamentUrlForSlug(row.slug),
+    url: domainUrl ?? `${config.baseUrl}/t/${row.slug}/`,
+    domainUrl,
     /** Whether the tournament has an administrator account Lintel can sign you into. */
     hasAdminAccount: Boolean(row.admin_username),
     adminAccount: row.admin_username || null,

@@ -71,7 +71,7 @@ export function serializeTournamentSessionCookie(opts: TournamentCookieOptions):
  * on that: a cookie with `Path=/` would be sent to Lintel's own pages and to
  * every other tournament, so it is rewritten here as well.
  */
-export function scopeCookieToTournament(cookie: string): string {
+export function scopeCookieToTournament(cookie: string, path: string = TABBYCAT_COOKIE_PATH): string {
   const segments = cookie.split(";");
   const first = segments.shift()?.trim() ?? "";
   if (first === "") return cookie;
@@ -84,12 +84,12 @@ export function scopeCookieToTournament(cookie: string): string {
     const name = (eq === -1 ? part : part.slice(0, eq)).trim().toLowerCase();
     if (name === "path") {
       hadPath = true;
-      out.push(`Path=${TABBYCAT_COOKIE_PATH}`);
+      out.push(`Path=${path}`);
       continue;
     }
     out.push(part);
   }
-  if (!hadPath) out.push(`Path=${TABBYCAT_COOKIE_PATH}`);
+  if (!hadPath) out.push(`Path=${path}`);
   return out.join("; ");
 }
 

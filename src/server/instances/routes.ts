@@ -29,6 +29,7 @@ import {
 import { describeInstanceFailure, InstanceScriptError } from "../tabbycat/python";
 import { applyTournamentChanges, summarizeIssues } from "../tabbycat/config";
 import { AppError } from "../lib/errors";
+import { tournamentUrlForSlug } from "../http/hosts";
 
 async function ownedInstance(
   c: { req: { param: (k: string) => string } },
@@ -574,7 +575,7 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
     );
     c.header("Cache-Control", "no-store");
     return c.json({
-      url: `/t/${instance.slug}/`,
+      url: tournamentUrlForSlug(instance.slug) ?? `/t/${instance.slug}/`,
       account: signIn.username,
       instance: instance.name,
       expiresAt: signIn.expiresAt,
@@ -624,7 +625,15 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       targetId: instance.id,
       ip: clientIp(c),
     });
-    return buildTournamentSignInResponse(instance.slug, signIn, isSecureConnection(c.req.raw));
+    // The tournament's own hostname is the canonical address. The hand-off
+    // lands there; the cookie minted here stays on the primary site, so the
+    // organiser signs in on the domain with their Tabbycat credentials.
+    return buildTournamentSignInResponse(
+      instance.slug,
+      signIn,
+      isSecureConnection(c.req.raw),
+      tournamentUrlForSlug(instance.slug) ?? `/t/${instance.slug}/`,
+    );
   });
 
   /**

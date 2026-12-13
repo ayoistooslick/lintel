@@ -111,6 +111,7 @@ export function buildTournamentSignInResponse(
   slug: string,
   signIn: TournamentSignIn,
   secure: boolean,
+  targetUrl = `/t/${slug}/`,
 ): Response {
   const maxAge = Math.max(60, Math.floor((signIn.expiresAt - Date.now()) / 1000));
   const cookie = serializeTournamentSessionCookie({
@@ -120,7 +121,7 @@ export function buildTournamentSignInResponse(
     secure,
   });
   const headers = new Headers({
-    Location: `/t/${slug}/`,
+    Location: targetUrl,
     "Cache-Control": "no-store",
   });
   headers.append("Set-Cookie", cookie);

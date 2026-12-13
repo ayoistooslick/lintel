@@ -197,7 +197,7 @@ export function ManagePage() {
                 type="button"
                 onClick={() => setTab(item.id)}
                 aria-pressed={tab === item.id}
-                className={`flex min-w-0 flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
+                className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs transition-colors sm:gap-2 sm:px-3 sm:text-sm ${
                   tab === item.id ? "bg-signal/15 text-mist" : "text-haze hover:text-mist"
                 }`}
               >

@@ -108,6 +108,13 @@ const SECTIONS: { id: Section; label: string }[] = [
   { id: "rooms", label: "Rooms" },
 ];
 
+/** Initials of a name, or its first three letters, as a Tabbycat short code. */
+function shortCodeFor(name: string): string {
+  const words = name.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const initials = words.map((word) => word[0]!).join("").toUpperCase();
+  return (initials.length >= 2 ? initials : name.replace(/[^A-Za-z0-9]/g, "").slice(0, 3).toUpperCase()).slice(0, 20);
+}
+
 let rowKey = 0;
 function nextKey(): string {
   rowKey += 1;
@@ -289,7 +296,16 @@ function InstitutionsPanel({
     run("institutions", async () => {
       const items = drafts
         .filter((row) => row.name.trim() !== "" || row.code.trim() !== "")
-        .map((row) => ({ ...(row.id ? { id: row.id } : {}), name: row.name.trim(), code: row.code.trim() }));
+        .map((row) => {
+          const name = row.name.trim();
+          return {
+            ...(row.id ? { id: row.id } : {}),
+            name,
+            // A short code is required by Tabbycat. Most people do not want to
+            // invent one for every school, so derive it when it is left empty.
+            code: row.code.trim() || shortCodeFor(name),
+          };
+        });
       await api.post(`/api/instances/${instanceId}/institutions`, { items });
       setDrafts([{ key: nextKey(), name: "", code: "" }]);
       return `${items.length} institution${items.length === 1 ? "" : "s"} saved to Tabbycat.`;
@@ -350,7 +366,7 @@ function InstitutionsPanel({
                 <Field label="Name">
                   <Input value={row.name} onChange={(event) => update(row.key, { name: event.target.value })} maxLength={100} placeholder="University of Lagos" />
                 </Field>
-                <Field label="Short code">
+                <Field label="Short code" hint="Leave empty to use the initials.">
                   <Input value={row.code} onChange={(event) => update(row.key, { code: event.target.value })} maxLength={20} placeholder="Lagos" />
                 </Field>
               </div>
@@ -951,6 +967,8 @@ function blankVenue(): VenueDraft {
 function RoomsPanel({ instanceId, data, busy, run, remove }: PanelProps) {
   const [venues, setVenues] = useState<VenueDraft[]>([blankVenue()]);
   const [deletingVenue, setDeletingVenue] = useState<ParticipantVenue | null>(null);
+  const [deletingCategory, setDeletingCategory] = useState<{ id: number; name: string } | null>(null);
+  const [deletingConstraint, setDeletingConstraint] = useState<{ id: number; label: string } | null>(null);
   const [category, setCategory] = useState({
     id: undefined as number | undefined,
     name: "",
@@ -1142,7 +1160,7 @@ function RoomsPanel({ instanceId, data, busy, run, remove }: PanelProps) {
                     >
                       Edit
                     </Button>
-                    <Button size="sm" variant="danger" onClick={() => void remove(`venue-categories/${item.id}`, item.name)} disabled={busy !== null}>
+                    <Button size="sm" variant="danger" onClick={() => setDeletingCategory({ id: item.id, name: item.name })} disabled={busy !== null}>
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
                   </div>
@@ -1257,7 +1275,7 @@ function RoomsPanel({ instanceId, data, busy, run, remove }: PanelProps) {
                     >
                       Edit
                     </Button>
-                    <Button size="sm" variant="danger" onClick={() => void remove(`venue-constraints/${item.id}`, "The room constraint")} disabled={busy !== null}>
+                    <Button size="sm" variant="danger" onClick={() => setDeletingConstraint({ id: item.id, label: item.subjectName })} disabled={busy !== null}>
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
                   </div>
@@ -1336,6 +1354,38 @@ function RoomsPanel({ instanceId, data, busy, run, remove }: PanelProps) {
             const target = deletingVenue;
             setDeletingVenue(null);
             void remove(`venues/${target.id}`, target.name);
+          }}
+        />
+      )}
+
+      {deletingCategory && (
+        <ConfirmDialog
+          title={`Remove ${deletingCategory.name}?`}
+          body={<p>This removes the room category. Rooms stay in the tournament but leave this category.</p>}
+          confirmLabel="Remove category"
+          danger
+          busy={busy !== null}
+          onCancel={() => setDeletingCategory(null)}
+          onConfirm={() => {
+            const target = deletingCategory;
+            setDeletingCategory(null);
+            void remove(`venue-categories/${target.id}`, target.name);
+          }}
+        />
+      )}
+
+      {deletingConstraint && (
+        <ConfirmDialog
+          title={`Remove the room constraint for ${deletingConstraint.label}?`}
+          body={<p>This removes the rule that gives this person or institution a certain kind of room.</p>}
+          confirmLabel="Remove constraint"
+          danger
+          busy={busy !== null}
+          onCancel={() => setDeletingConstraint(null)}
+          onConfirm={() => {
+            const target = deletingConstraint;
+            setDeletingConstraint(null);
+            void remove(`venue-constraints/${target.id}`, "The room constraint");
           }}
         />
       )}

@@ -66,7 +66,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* non-JSON error */
     }
-    throw new ApiError(res.status, body?.error?.code ?? "unknown", body?.error?.message ?? `HTTP ${res.status}`, body?.error?.details);
+    // A schema failure carries the useful sentence in its first detail. Showing
+    // only "Request validation failed" hides which field needs attention.
+    let message = body?.error?.message ?? `HTTP ${res.status}`;
+    const details = body?.error?.details;
+    if (
+      message === "Request validation failed" &&
+      Array.isArray(details) &&
+      typeof (details[0] as { message?: unknown } | undefined)?.message === "string"
+    ) {
+      message = (details[0] as { message: string }).message;
+    }
+    throw new ApiError(res.status, body?.error?.code ?? "unknown", message, details);
   }
   return (await res.json()) as T;
 }

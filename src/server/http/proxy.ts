@@ -497,8 +497,18 @@ export function rewriteLocationForCanonicalHost(location: string, slug: string):
   }
   const rawPath = parsed ? parsed.pathname : (location.split(/[?#]/)[0] ?? "");
   const pathMatches = rawPath === prefix || rawPath.startsWith(`${prefix}/`);
+  // Tabbycat's root-level pages are mounted at `/t` without the slug. Django
+  // writes them as `/t/database/...`; on the tournament host they are `/database/...`.
+  const appLevel = !pathMatches && rawPath.startsWith("/t/") && isAppLevelPath(rawPath.slice(3));
+  const canonicalPath = pathMatches
+    ? rawPath === prefix
+      ? "/"
+      : rawPath.slice(prefix.length)
+    : appLevel
+      ? rawPath.slice(2)
+      : rawPath;
   if (parsed) {
-    if (pathMatches) parsed.pathname = rawPath === prefix ? "/" : rawPath.slice(prefix.length);
+    if (pathMatches || appLevel) parsed.pathname = canonicalPath;
     const search = canonicalizeQuery(parsed.search, prefix);
     if (!pathMatches && search === parsed.search) return location;
     parsed.search = search;
@@ -508,9 +518,8 @@ export function rewriteLocationForCanonicalHost(location: string, slug: string):
   const [beforeHash = "", afterHash = ""] = suffix.split("#");
   const query = beforeHash.includes("?") ? beforeHash.slice(beforeHash.indexOf("?")) : "";
   const rewrittenQuery = canonicalizeQuery(query, prefix);
-  if (!pathMatches && rewrittenQuery === query) return location;
-  const path = pathMatches ? (rawPath === prefix ? "/" : rawPath.slice(prefix.length)) : rawPath;
-  return `${path}${rewrittenQuery}${suffix.includes("#") ? `#${afterHash}` : ""}`;
+  if (!pathMatches && !appLevel && rewrittenQuery === query) return location;
+  return `${canonicalPath}${rewrittenQuery}${suffix.includes("#") ? `#${afterHash}` : ""}`;
 }
 
 /**
@@ -528,11 +537,15 @@ function canonicalizeQuery(search: string, prefix: string): string {
     let next = value;
     if (value === prefix) next = "/";
     else if (value.startsWith(`${prefix}/`)) next = value.slice(prefix.length);
+    else if (value.startsWith("/t/") && isAppLevelPath(value.slice(3))) next = value.slice(2);
     else if (/^https?:\/\//i.test(value)) {
       try {
         const url = new URL(value);
         if (url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)) {
           url.pathname = url.pathname === prefix ? "/" : url.pathname.slice(prefix.length);
+          next = url.toString();
+        } else if (url.pathname.startsWith("/t/") && isAppLevelPath(url.pathname.slice(3))) {
+          url.pathname = url.pathname.slice(2);
           next = url.toString();
         }
       } catch {

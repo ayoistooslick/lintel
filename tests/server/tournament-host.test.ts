@@ -412,6 +412,13 @@ describe("tournament hostnames", () => {
     const login = rewriteLocationForCanonicalHost(`/accounts/login/?next=/t/${SLUG_A}/admin/`, SLUG_A);
     expect(new URL(login, "https://host.invalid").searchParams.get("next")).toBe("/admin/");
     expect(login).not.toContain(`/t/${SLUG_A}`);
+    // Root-level Tabbycat pages are mounted at /t and have no slug.
+    expect(rewriteLocationForCanonicalHost("/t/database/auth/user/1/change/", SLUG_A)).toBe(
+      "/database/auth/user/1/change/",
+    );
+    expect(rewriteLocationForCanonicalHost("/t/accounts/login/?next=/t/database/", SLUG_A)).toBe(
+      "/accounts/login/?next=%2Fdatabase%2F",
+    );
   });
 
   test("ordinary hosts are not treated as tournaments", async () => {

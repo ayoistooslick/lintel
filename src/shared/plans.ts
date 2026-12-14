@@ -28,7 +28,7 @@ export const LINTEL_PLANS: PlanDefinition[] = [
     features: [
       "One living tournament at a time.",
       "Each tournament lives for 48 hours from creation.",
-      "After expiry the tournament becomes read-only; data is preserved.",
+      "After 48 hours the tournament is deleted automatically, including its data.",
       "Full tournament tools while the tournament is alive.",
     ],
     limits: { maxLivingTournaments: 1, tournamentLifetimeHours: 48 },

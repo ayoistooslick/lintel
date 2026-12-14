@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, ArrowRight, Boxes, CheckCircle2, Hammer, LifeBuoy, Loader2, Sparkles } from "lucide-react";
 import { useApi, type InstanceDto, type JobDto } from "../lib/api";
@@ -17,6 +18,30 @@ export function HomePage() {
   const instances = useApi<{ instances: InstanceDto[] }>("/api/instances", { pollMs: 5000 });
   const activity = useApi<ActivityPayload>("/api/activity", { pollMs: 5000 });
   const hosting = useApi<{ hostingAvailable: boolean; note?: string }>("/api/hosting/status");
+
+  const [checklist, setChecklist] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("lintel-checklist") || "{}");
+    } catch {
+      return {};
+    }
+  });
+  const toggleStep = (key: string) => {
+    const next = { ...checklist, [key]: !checklist[key] };
+    setChecklist(next);
+    try {
+      localStorage.setItem("lintel-checklist", JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+  };
+  const steps = [
+    { key: "create", label: "Create a tournament" },
+    { key: "setup", label: "Add participants and settings" },
+    { key: "rounds", label: "Create rounds and draws" },
+    { key: "results", label: "Enter and publish results" },
+    { key: "tabbycat", label: "Sign in to Tabbycat with credentials" },
+  ];
 
   const list = instances.data?.instances ?? [];
   const running = list.filter((i) => i.status === "running");
@@ -63,6 +88,22 @@ export function HomePage() {
           </div>
         </div>
       )}
+
+      <Card title="Getting started">
+        <ul className="space-y-2">
+          {steps.map((s) => (
+            <li key={s.key} className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={!!checklist[s.key]}
+                onChange={() => toggleStep(s.key)}
+                className="h-4 w-4"
+              />
+              <span className={checklist[s.key] ? "text-haze line-through" : "text-mist"}>{s.label}</span>
+            </li>
+          ))}
+        </ul>
+      </Card>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Tournaments" value={list.length} />

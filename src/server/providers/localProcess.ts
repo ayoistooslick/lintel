@@ -14,6 +14,8 @@ import {
   writeInstanceSettings,
 } from "../tabbycat/runtime";
 import { getInstance, updateInstance, type InstanceRow } from "../instances/service";
+import { encryptSecret, decryptSecret } from "../lib/crypto";
+import { getDb } from "../db";
 import { dropInstanceDatabase, ensureInstanceDatabase, ensurePostgresReady, postgresAcceptingConnectionsLocal } from "../tabbycat/postgres";
 import { ensureTabbycatAdmin } from "../tabbycat/admin";
 import { probeTournamentAccess } from "../tabbycat/access";
@@ -199,11 +201,40 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
     await runManage(instance, ["collectstatic", "--noinput"], emit, "static");
 
     emit("Creating the Tabbycat administrator account", { step: "admin" });
-    // Idempotent: a redeploy over an existing database repairs the account
-    // rather than failing on "username already taken". The generated password
-    // is deliberately not stored anywhere; organisers reach Tabbycat through
-    // Lintel's sign-in hand-off.
-    const admin = await ensureTabbycatAdmin({ ...instance, admin_username: "admin" });
+    // Tabbycat username is always the tournament slug. Reuse a stored password
+    // when one exists so redeployments do not rotate credentials unexpectedly;
+    // otherwise generate a strong unique one and persist it encrypted.
+    let tabbycatPassword: string;
+    if (instance.admin_password_enc) {
+      try {
+        tabbycatPassword = decryptSecret(instance.admin_password_enc);
+      } catch {
+        tabbycatPassword = "";
+      }
+    } else {
+      tabbycatPassword = "";
+    }
+    if (!tabbycatPassword) {
+      const { randomToken } = await import("../lib/ids");
+      // Check for collisions against other Lintel-managed tournaments.
+      const existing = await getDb().all<{ admin_password_enc: string | null }>(
+        "SELECT admin_password_enc FROM instances WHERE id <> ? AND admin_password_enc IS NOT NULL",
+        instance.id,
+      );
+      const used = new Set<string>();
+      for (const row of existing) {
+        try {
+          if (row.admin_password_enc) used.add(decryptSecret(row.admin_password_enc));
+        } catch {
+          /* ignore */
+        }
+      }
+      do {
+        tabbycatPassword = randomToken(24);
+      } while (used.has(tabbycatPassword));
+    }
+    const admin = await ensureTabbycatAdmin({ ...instance, admin_username: instance.slug, slug: instance.slug }, tabbycatPassword);
+    const finalPassword = admin.password ?? tabbycatPassword;
     emit(
       admin.created
         ? "Created the tournament administrator account"
@@ -313,8 +344,8 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
     await setStep({
       status: "running",
       pid,
-      admin_username: admin.username,
-      admin_password_enc: null,
+      admin_username: instance.slug,
+      admin_password_enc: encryptSecret(finalPassword),
       health_status: "healthy",
       health_message: access.summary,
       health_checked_at: Date.now(),

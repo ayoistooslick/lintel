@@ -26,6 +26,7 @@ const NAV = [
   { to: "/hosting", label: "Tournaments", icon: Boxes },
   { to: "/setup", label: "Setup", icon: Hammer },
   { to: "/maintenance", label: "Health & backups", icon: LifeBuoy },
+  { to: "/help", label: "Help", icon: LifeBuoy },
 ];
 
 function useTheme() {

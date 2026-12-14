@@ -14,6 +14,7 @@ import {
   type JobRow,
 } from "./queue";
 import { handlers } from "./handlers";
+import { purgeExpiredInstances } from "../instances/expiry";
 
 const log = createLogger("worker");
 
@@ -201,6 +202,11 @@ export async function runScheduler(): Promise<void> {
         schedule.id,
       );
     }
+
+    // Free-plan tournaments past their 48-hour lifetime are deleted, not
+    // archived. Run this on the scheduler tick so deletion does not depend on
+    // anyone opening the dashboard.
+    void purgeExpiredInstances().catch(() => undefined);
   } catch (err) {
     log.error("scheduler failed", { message: err instanceof Error ? err.message : String(err) });
   }

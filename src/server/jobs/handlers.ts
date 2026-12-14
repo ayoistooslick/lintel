@@ -1,6 +1,6 @@
 import { config } from "../config";
 import { getDb, json, now, parseJson } from "../db";
-import { getInstance, releaseInstancePort, updateInstance, type InstanceRow } from "../instances/service";
+import { getInstance, updateInstance, type InstanceRow } from "../instances/service";
 import type { Emit } from "../tabbycat/prepare";
 import { checkImportWithTabbycat, runImport, type ImportFile } from "../tabbycat/import";
 import {
@@ -21,13 +21,12 @@ import {
 } from "../../shared/preferences";
 import {
   deployInstance,
-  destroyInstance,
   startStoppedInstance,
   stopRunningInstance,
   updateInstanceVersion,
 } from "../providers/localProcess";
-import { createBackup, restoreBackup, deleteBackupFile, pruneBackups } from "../maintenance/backups";
-import { deleteUploadObject, getUpload, readUploadText } from "../storage/uploads";
+import { createBackup, restoreBackup, pruneBackups } from "../maintenance/backups";
+import { getUpload, readUploadText } from "../storage/uploads";
 import { runInstanceDiagnostics } from "../diagnostics/health";
 import { finishMaintenanceTask, startMaintenanceTask } from "../maintenance/tasks";
 import { IMPORT_ITEM_KINDS, detectKind, validateUploads } from "../setup/csv";
@@ -129,27 +128,9 @@ const remove: JobHandler = async ({ job, emit }) => {
   const instanceId = job.instance_id!;
   const instance = await getInstance(instanceId);
   if (!instance) return { ok: true, note: "already deleted" };
-  await updateInstance(instanceId, { status: "deleting" });
-  await destroyInstance(instanceId, emit);
-  // Remove backups and scheduled work tied to the instance.
-  const backups = await getDb().all<{ id: string }>(
-    "SELECT id FROM backups WHERE instance_id = ? AND deleted_at IS NULL",
-    instanceId,
-  );
-  for (const b of backups) await deleteBackupFile(b.id);
-  await getDb().run("DELETE FROM schedules WHERE instance_id = ?", instanceId);
-  // Remove stored files too, so deleting a tournament does not leave its CSVs
-  // behind in the object store.
-  const uploads = await getDb().all<Parameters<typeof deleteUploadObject>[0]>(
-    "SELECT * FROM uploads WHERE instance_id = ?",
-    instanceId,
-  );
-  for (const upload of uploads) await deleteUploadObject(upload);
-  await getDb().run("DELETE FROM uploads WHERE instance_id = ?", instanceId);
-  await updateInstance(instanceId, { status: "deleted", deleted_at: now(), pid: null });
-  // Give the port back to the pool so a future tournament can use it.
-  await releaseInstancePort(instanceId);
-  return { deleted: true, backupsRemoved: backups.length };
+  const { deleteInstanceFully } = await import("../instances/expiry");
+  await deleteInstanceFully(instanceId, emit);
+  return { deleted: true };
 };
 
 const start: JobHandler = async ({ job, emit }) => {

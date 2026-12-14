@@ -678,6 +678,10 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
         err instanceof InstanceScriptError ? err.message : describeInstanceFailure(String(err)),
       );
     }
+    await updateInstance(instance.id, {
+      admin_username: instance.slug,
+      admin_password_enc: (await import("../lib/crypto")).encryptSecret(result.password!),
+    });
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
@@ -692,6 +696,58 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       message:
         "The tournament administrator's password was replaced and anyone who was signed in to Tabbycat was signed out. Use \"Open Tabbycat\" in Lintel to get back in.",
     });
+  });
+
+  // Tabbycat credentials display. Username is always the tournament slug.
+  app.get("/api/instances/:id/tabbycat-credentials", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    if (!instance.admin_password_enc) {
+      throw conflict("No stored Tabbycat credentials yet. Deploy or rebuild the tournament first.");
+    }
+    const { decryptSecret } = await import("../lib/crypto");
+    const password = decryptSecret(instance.admin_password_enc);
+    const base = tournamentUrlForSlug(instance.slug) ?? `${config.baseUrl}/t/${instance.slug}/`;
+    const loginUrl = base.replace(/\/$/, "") + "/accounts/login/";
+    return c.json({
+      slug: instance.slug,
+      username: instance.slug,
+      password,
+      loginUrl,
+    });
+  });
+
+  app.post("/api/instances/:id/tabbycat-credentials/rotate", async (c) => {
+    const user = currentUser(c);
+    const instance = await ownedInstance(c, user.id, user.role === "admin");
+    if (!["running", "stopped", "error"].includes(instance.status)) {
+      throw conflict("Deploy this tournament before rotating Tabbycat credentials.");
+    }
+    let result;
+    try {
+      result = await rotateTabbycatAdminPassword(instance);
+    } catch (err) {
+      throw new AppError(
+        "conflict",
+        err instanceof InstanceScriptError ? err.message : describeInstanceFailure(String(err)),
+      );
+    }
+    const finalPassword = result.password!;
+    await updateInstance(instance.id, {
+      admin_username: instance.slug,
+      admin_password_enc: (await import("../lib/crypto")).encryptSecret(finalPassword),
+    });
+    recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: "instance.rotate_tabbycat_credentials",
+      targetType: "instance",
+      targetId: instance.id,
+      ip: clientIp(c),
+    });
+    const base = tournamentUrlForSlug(instance.slug) ?? `${config.baseUrl}/t/${instance.slug}/`;
+    const loginUrl = base.replace(/\/$/, "") + "/accounts/login/";
+    return c.json({ username: instance.slug, password: finalPassword, loginUrl });
   });
 }
 

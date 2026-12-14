@@ -73,7 +73,7 @@ export function PricingPage() {
               </tr>
               <tr>
                 <td className="p-2">Expired tournament</td>
-                <td className="p-2">Read-only, data preserved</td>
+                <td className="p-2">Deleted automatically after 48 hours</td>
                 <td className="p-2">N/A</td>
                 <td className="p-2">N/A</td>
               </tr>

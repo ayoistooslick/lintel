@@ -33,6 +33,9 @@ export function InstanceDetailPage() {
   const logs = useApi<{ lines: string[]; truncated: boolean }>(id ? `/api/instances/${id}/logs` : null, {
     pollMs: 5000,
   });
+  const creds = useApi<{ username: string; password: string; loginUrl: string }>(
+    id ? `/api/instances/${id}/tabbycat-credentials` : null,
+  );
   const versions = useApi<{ versions: string[]; default: string }>("/api/versions");
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -389,51 +392,61 @@ export function InstanceDetailPage() {
           </div>
         </Card>
 
-        <Card title="Tabbycat account">
+        <Card title="Tabbycat credentials">
           <div className="space-y-3">
-            <p className="text-sm text-haze">
-              {instance.hasAdminAccount ? (
-                <>
-                  Lintel signs you in as <span className="mono text-mist">{instance.adminAccount ?? "admin"}</span>. There is
-                  no password to copy.
-                  <span className="mt-2 block text-xs">
-                    Your Lintel account and this Tabbycat account are separate. Add other Tabbycat users in Tabbycat's own
-                    Admin console.
-                  </span>
-                </>
-              ) : (
-                <>No administrator account yet. Rebuild the tournament to create one.</>
-              )}
+            <p className="text-xs text-haze">
+              These credentials are for Tabbycat, not Lintel. Open the login URL and sign in yourself.
             </p>
+            {creds.data ? (
+              <div className="space-y-2">
+                <div>
+                  <div className="label-caps mb-1">Login URL</div>
+                  <div className="mono flex items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
+                    <span className="min-w-0 truncate">{creds.data.loginUrl}</span>
+                    <button type="button" className="shrink-0 text-haze hover:text-mist" onClick={() => void navigator.clipboard?.writeText(creds.data!.loginUrl)}>Copy</button>
+                  </div>
+                </div>
+                <div>
+                  <div className="label-caps mb-1">Username (tournament slug)</div>
+                  <div className="mono flex items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
+                    <span className="min-w-0 truncate">{creds.data.username}</span>
+                    <button type="button" className="shrink-0 text-haze hover:text-mist" onClick={() => void navigator.clipboard?.writeText(creds.data!.username)}>Copy</button>
+                  </div>
+                </div>
+                <div>
+                  <div className="label-caps mb-1">Password</div>
+                  <div className="mono flex items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
+                    <span className="min-w-0 truncate">{creds.data.password}</span>
+                    <button type="button" className="shrink-0 text-haze hover:text-mist" onClick={() => void navigator.clipboard?.writeText(creds.data!.password)}>Copy</button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-haze">
+                {instance.hasAdminAccount
+                  ? "Credentials are not stored for this older tournament. Rebuild it to generate them."
+                  : "No administrator account yet. Deploy the tournament to create one."}
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={openTabbycat}
-                disabled={busyAction !== null || instance.status !== "running"}
-              >
+              <Button size="sm" variant="secondary" onClick={openTabbycat} disabled={busyAction !== null || instance.status !== "running"}>
                 <LogIn className="h-3.5 w-3.5" />
-                Sign in
+                Open Tabbycat
               </Button>
-              <Link
-                to={`/setup?instance=${instance.id}`}
-                className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-2.5 py-1.5 text-xs text-mist hover:bg-ink-700"
-              >
-                <Settings2 className="h-3.5 w-3.5" />
-                Tournament settings
-              </Link>
-              <Button
-                size="sm"
-                variant="danger"
-                onClick={() => setShowReset(true)}
-                disabled={busyAction !== null || instance.status === "pending" || instance.status === "deploying"}
-              >
+              <Button size="sm" variant="danger" onClick={() => setShowReset(true)} disabled={busyAction !== null || instance.status === "pending" || instance.status === "deploying"}>
                 <KeyRound className="h-3.5 w-3.5" />
-                Sign out Tabbycat users
+                Rotate credentials
               </Button>
             </div>
-            {instance.status !== "running" && (
-              <p className="text-xs text-haze">Start the tournament to sign in to it.</p>
+            {showReset && (
+              <ConfirmDialog
+                title="Rotate Tabbycat credentials?"
+                busy={busyAction === "reset"}
+                confirmLabel="Rotate"
+                body={<p>This replaces the Tabbycat password. Anyone signed in to Tabbycat will be signed out.</p>}
+                onCancel={() => setShowReset(false)}
+                onConfirm={() => void resetAdminPassword()}
+              />
             )}
           </div>
         </Card>

@@ -6,6 +6,8 @@ const MARKER = "LINTEL_ADMIN_JSON:";
 
 export interface AdminAccountResult {
   username: string;
+  /** The plaintext Tabbycat password. Returned once for secure storage/display. */
+  password?: string;
   created: boolean;
   /** True when an existing Tabbycat session was invalidated by a rotation. */
   rotated: boolean;
@@ -191,8 +193,10 @@ interface AdminResponse {
 }
 
 function adminEnv(instance: InstanceRow, password?: string): Record<string, string> {
+  // The Tabbycat username is always the tournament slug, by contract.
+  const username = instance.slug;
   const env: Record<string, string> = {
-    LINTEL_ADMIN_USERNAME: instance.admin_username || "admin",
+    LINTEL_ADMIN_USERNAME: username,
     LINTEL_ADMIN_EMAIL: `admin@${instance.slug}.lintel.local`,
   };
   if (password !== undefined) env.LINTEL_ADMIN_NEW_PASSWORD = password;
@@ -205,34 +209,46 @@ function adminEnv(instance: InstanceRow, password?: string): Record<string, stri
  * Idempotent: redeploying an instance whose database already has the account
  * repairs it instead of failing the way `createsuperuser` alone does.
  */
-export async function ensureTabbycatAdmin(instance: InstanceRow): Promise<AdminAccountResult> {
-  const password = randomToken(24);
+export async function ensureTabbycatAdmin(
+  instance: InstanceRow,
+  password?: string,
+): Promise<AdminAccountResult> {
+  const usedPassword = password ?? randomToken(24);
   const response = await runInstanceScript<AdminResponse>({
     instance,
     script: adminSource(),
     args: ["ensure"],
     marker: MARKER,
-    env: adminEnv(instance, password),
+    env: adminEnv(instance, usedPassword),
   });
   if (!response.ok) {
     throw new InstanceScriptError(response.error ?? "Could not create the tournament's administrator account.", response.detail);
   }
-  return { username: response.username ?? "admin", created: Boolean(response.created), rotated: false };
+  return {
+    username: response.username ?? instance.slug,
+    password: usedPassword,
+    created: Boolean(response.created),
+    rotated: false,
+  };
 }
 
 /** Rotate the administrator password, which signs out any existing Tabbycat session. */
-export async function rotateTabbycatAdminPassword(instance: InstanceRow): Promise<AdminAccountResult> {
+export async function rotateTabbycatAdminPassword(
+  instance: InstanceRow,
+  password?: string,
+): Promise<AdminAccountResult> {
+  const usedPassword = password ?? randomToken(24);
   const response = await runInstanceScript<AdminResponse>({
     instance,
     script: adminSource(),
     args: ["rotate_password"],
     marker: MARKER,
-    env: adminEnv(instance, randomToken(24)),
+    env: adminEnv(instance, usedPassword),
   });
   if (!response.ok) {
     throw new InstanceScriptError(response.error ?? "Could not reset the tournament's administrator password.", response.detail);
   }
-  return { username: response.username ?? "admin", created: false, rotated: true };
+  return { username: response.username ?? instance.slug, password: usedPassword, created: false, rotated: true };
 }
 
 /**

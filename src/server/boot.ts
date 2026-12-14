@@ -40,16 +40,8 @@ export async function reconcileInstances(): Promise<void> {
   const cleared = await clearAllStaleMaintenanceTasks();
   if (cleared.length > 0) log.info("closed out interrupted maintenance tasks", { count: cleared.length });
 
-  // Older versions stored an encrypted copy of each tournament's administrator
-  // password. Lintel signs owners in with a server-side session instead and
-  // never reads that column again, so the leftover ciphertext is removed rather
-  // than kept at rest.
-  const removed = await getDb().run(
-    "UPDATE instances SET admin_password_enc = NULL WHERE admin_password_enc IS NOT NULL",
-  );
-  if (removed > 0) {
-    log.info("removed stored instance administrator passwords", { count: removed });
-  }
+  // Tabbycat credentials are now stored encrypted so organisers can view and
+  // copy them. Keep them at rest.
 }
 
 export async function reconcileOne(instance: InstanceRow): Promise<void> {

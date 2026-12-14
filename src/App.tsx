@@ -14,6 +14,7 @@ import { AdminPage } from "./pages/Admin";
 import { AssistantPage } from "./pages/Assistant";
 import { SupportPage } from "./pages/Support";
 import { PricingPage } from "./pages/Pricing";
+import { HelpPage } from "./pages/Help";
 
 export function App() {
   return (
@@ -39,6 +40,7 @@ export function App() {
         <Route path="/billing" element={<BillingPage />} />
         <Route path="/deposit" element={<Navigate to="/billing" replace />} />
         <Route path="/account" element={<AccountPage />} />
+        <Route path="/help" element={<HelpPage />} />
         <Route path="/admin" element={<AdminPage />} />
       </Route>
       <Route path="*" element={<HomePage />} />

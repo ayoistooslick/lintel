@@ -19,9 +19,10 @@ export function AuthPage() {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
+  const [plan, setPlan] = useState<"free" | "weekly" | "monthly">("free");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [registered, setRegistered] = useState(false);
+  const [registered] = useState(false);
 
   if (!loading && user && !registered) return <Navigate to={returnTo} replace />;
 
@@ -34,10 +35,14 @@ export function AuthPage() {
       const res =
         mode === "login"
           ? await api.post<{ user: UserDto }>("/api/auth/login", { email, password })
-          : await api.post<{ user: UserDto }>("/api/auth/register", { email, name, password });
+          : await api.post<{ user: UserDto }>("/api/auth/register", { email, name, password, plan });
       setUser(res.user);
       if (mode === "register") {
-        setRegistered(true);
+        if (plan === "free") {
+          window.location.assign(returnTo || "/hosting");
+        } else {
+          window.location.assign(`/billing?plan=${plan}`);
+        }
         return;
       }
       // A full navigation (rather than a client-side route change) makes sure
@@ -187,6 +192,34 @@ export function AuthPage() {
               autoComplete={mode === "login" ? "current-password" : "new-password"}
             />
           </Field>
+          {mode === "register" && (
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-haze">Choose your account plan</div>
+              <div className="grid gap-2">
+                {LINTEL_PLANS.map((p) => (
+                  <label
+                    key={p.id}
+                    className={`flex cursor-pointer items-center justify-between rounded border px-3 py-2 text-sm ${
+                      plan === p.id ? "border-signal bg-signal/10" : "border-line"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <input
+                        type="radio"
+                        name="plan"
+                        value={p.id}
+                        checked={plan === p.id}
+                        onChange={() => setPlan(p.id as "free" | "weekly" | "monthly")}
+                      />
+                      <span className="font-medium text-mist">{p.name}</span>
+                      <span className="text-haze">{p.priceLabel}</span>
+                    </span>
+                    {p.recommended && <span className="text-xs text-signal">Recommended</span>}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
           <Button type="submit" disabled={busy} className="w-full">
             {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}
           </Button>

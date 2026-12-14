@@ -584,6 +584,8 @@ export async function getSubscription(userId: string): Promise<SubscriptionRow |
 
 export function isSubscriptionActive(sub: SubscriptionRow | null, nowMs = Date.now()): boolean {
   if (!sub) return false;
+  // Free account plans are represented by the absence of a subscription row,
+  // so this only describes a stored subscription record.
   // Complimentary grants expire on grant_expires_at even when marked active.
   if ((sub as any).grant_expires_at && nowMs > Number((sub as any).grant_expires_at)) return false;
   if (sub.status === "active") {
@@ -599,6 +601,22 @@ export function isSubscriptionActive(sub: SubscriptionRow | null, nowMs = Date.n
 }
 
 /**
+ * Whether an active subscription is a paid plan (Weekly, Monthly or a
+ * complimentary grant). Free accounts have no paid subscription, so they are
+ * not "active" in the paid sense even though their account plan is valid.
+ */
+export function isPaidSubscription(sub: SubscriptionRow | null, nowMs = Date.now()): boolean {
+  if (!isSubscriptionActive(sub, nowMs)) return false;
+  const source = String((sub as any)?.source ?? "paid");
+  const amount = Number((sub as any)?.amount_minor ?? 0);
+  // Complimentary grants are full-access even though they cost nothing.
+  if (source === "complimentary") return true;
+  // A zero-amount, non-complimentary row is the Free account plan.
+  if (amount === 0) return false;
+  return true;
+}
+
+/**
  * The single subscription rule for the whole API.
  *
  * A refusal is a structured error: `subscription_required` names the feature
@@ -610,7 +628,10 @@ export async function requireActiveSubscription(
   feature: PaidFeatureId,
 ): Promise<void> {
   const sub = await getSubscription(user.id);
-  if (isSubscriptionActive(sub)) return;
+  // Free accounts keep full tournament tools for their one living tournament;
+  // only maintenance features need a paid plan.
+  const needsPaid = feature.startsWith("maintenance.");
+  if (isSubscriptionActive(sub) && (!needsPaid || isPaidSubscription(sub))) return;
   const definition = PAID_FEATURES[feature];
   const state = sub?.status ?? "unpaid";
   const reason = subscriptionGateReason(state, {

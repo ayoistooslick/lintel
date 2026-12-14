@@ -8,7 +8,7 @@ import type { HealthStatus, InstanceDto, InstanceStatus } from "../../shared/typ
 import { validateTournamentName } from "../../shared/preferences";
 import { APP_LEVEL_PATHS } from "../http/appLevelPaths";
 import { tournamentUrlForSlug } from "../http/hosts";
-import { isSubscriptionActive } from "../billing/service";
+import { isPaidSubscription } from "../billing/service";
 
 const log = createLogger("instances");
 
@@ -191,7 +191,7 @@ export async function createInstanceRow(input: {
       if (existing) throw conflict(`An instance with the identifier "${input.slug}" already exists`);
       // Free plan: at most one living (non-expired) tournament at a time.
       const sub = await tx.get<any>("SELECT * FROM billing_subscriptions WHERE user_id = ?", input.userId);
-      const paid = isSubscriptionActive(sub as any);
+      const paid = isPaidSubscription(sub as any);
       if (!paid) {
         const living = await tx.get<{ c: number }>(
           "SELECT COUNT(*) AS c FROM instances WHERE user_id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",

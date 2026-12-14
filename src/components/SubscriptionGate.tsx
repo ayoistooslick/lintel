@@ -221,7 +221,7 @@ export function SubscriptionGateProvider({ children }: { children: ReactNode }) 
           >
             <header className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
               <div className="min-w-0">
-                <div className="label-caps text-accent">Lintel Pro</div>
+                <div className="label-caps text-accent">Plan required</div>
                 <h2 id="paywall-title" className="mt-1 text-base font-semibold text-mist">
                   {subscription.active ? "You can continue" : "This action needs an active plan"}
                 </h2>
@@ -264,8 +264,8 @@ export function SubscriptionGateProvider({ children }: { children: ReactNode }) 
               </div>
 
               <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-md border border-line-strong bg-ink-850 px-3 py-2.5">
-                <span className="text-lg font-semibold text-mist">{price.label}</span>
-                <span className="text-xs text-haze">per month · paid by card</span>
+                <span className="text-lg font-semibold text-mist">Weekly ₦5,000 or Monthly ₦15,000</span>
+                <span className="text-xs text-haze">paid by card</span>
               </div>
 
               {subscription.access?.plan?.available === false && (

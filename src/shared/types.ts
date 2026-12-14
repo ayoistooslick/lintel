@@ -40,6 +40,8 @@ export interface UserDto {
   createdAt: number;
   /** IANA timezone. Empty until the account (or their browser) sets one. */
   timezone?: string;
+  /** Current account plan: free, weekly or monthly. */
+  plan?: string;
 }
 
 export interface InstanceDto {

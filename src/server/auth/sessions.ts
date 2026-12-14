@@ -16,6 +16,7 @@ export interface UserRow {
   updated_at: number;
   /** IANA timezone chosen by the account, or "" until it is set. */
   timezone: string;
+  plan?: string;
 }
 
 export async function createSession(

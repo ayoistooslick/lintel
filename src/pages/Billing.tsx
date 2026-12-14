@@ -264,7 +264,9 @@ export function BillingPage() {
               <div>
                 <dt className="text-xs text-haze">Plan</dt>
                 <dd className="text-sm font-medium text-mist">
-                  {subscription ? `${subscription.currency} plan` : "No plan"}
+                  {subscription && subscription.amountMinor > 0
+                    ? `${subscription.currency} ${subscription.amountMinor === 500000 ? "Weekly" : "Monthly"}`
+                    : "Free"}
                 </dd>
               </div>
               <div>
@@ -308,7 +310,7 @@ export function BillingPage() {
             )}
           </Card>
 
-          {status !== "active" && (
+          {true && (
             <Card className="space-y-4">
               <h2 className="text-lg font-semibold text-mist">
                 {feature ? `Subscribe to ${feature.label}` : "Subscribe"}
@@ -317,6 +319,14 @@ export function BillingPage() {
                 {price.sentence} Cancel anytime; access continues until the paid period ends.
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
+                <div className="rounded-lg border border-line bg-ink-900/60 p-4">
+                  <div className="text-sm font-medium text-mist">Free</div>
+                  <div className="mt-1 text-xl font-semibold text-mist">₦0</div>
+                  <div className="text-xs text-haze">one living tournament · 48 hours · no payment</div>
+                  {status !== "active" && (
+                    <div className="mt-2 text-xs text-haze">Current option if you do not subscribe.</div>
+                  )}
+                </div>
                 <button
                   type="button"
                   disabled={busy || weeklyPlan?.available === false}

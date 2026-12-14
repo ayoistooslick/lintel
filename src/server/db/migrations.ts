@@ -407,4 +407,12 @@ CREATE TABLE IF NOT EXISTS onboarding_progress (
 );
 `,
   },
+  {
+    version: 5,
+    name: "account_plan",
+    sql: `
+ALTER TABLE users ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT 'free';
+CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan);
+`,
+  },
 ];

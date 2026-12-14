@@ -30,6 +30,7 @@ export function toUserDto(user: UserRow) {
     role: user.role,
     createdAt: user.created_at,
     timezone: user.timezone ?? "",
+    plan: user.plan ?? "free",
   };
 }
 
@@ -37,6 +38,7 @@ const registerSchema = z.object({
   email: emailSchema,
   name: z.string().trim().min(1, "Name is required").max(120),
   password: passwordSchema,
+  plan: z.enum(["free", "weekly", "monthly"]).optional().default("free"),
 });
 
 const loginSchema = z.object({
@@ -77,14 +79,15 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
         );
         if (existing) throw conflict("An account with this email already exists");
         await tx.run(
-          `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'user', 0, ?, ?)`,
+          `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at, plan)
+           VALUES (?, ?, ?, ?, 'user', 0, ?, ?, ?)`,
           id,
           body.email,
           body.name,
           hashPassword(body.password),
           ts,
           ts,
+          body.plan ?? "free",
         );
         // First account becomes the platform administrator. There is no default
         // admin password: the role is granted only through this bootstrap or an
@@ -201,9 +204,9 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
     const id = newId("usr");
     const ts = now();
     await transaction(async (tx) => {
-      await tx.run(
-        `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at, email_verified_at)
-         VALUES (?, ?, ?, ?, 'user', 0, ?, ?, ?)`,
+              await tx.run(
+        `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at, email_verified_at, plan)
+         VALUES (?, ?, ?, ?, 'user', 0, ?, ?, ?, 'free')`,
         id,
         email,
         name,

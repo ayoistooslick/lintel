@@ -53,6 +53,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     );
   }
   if (res.status === 502 || res.status === 503 || res.status === 504) {
+    // A gateway-style status can still carry the real reason, for example a
+    // refused payment provider request. Show that sentence; use the generic
+    // message only when the body has none, as with a proxy error page.
+    let body: ApiErrorBody | null = null;
+    try {
+      body = (await res.json()) as ApiErrorBody;
+    } catch {
+      /* non-JSON gateway error */
+    }
+    const reason = typeof body?.error?.message === "string" ? body.error.message.trim() : "";
+    if (reason !== "") {
+      throw new ApiError(res.status, body?.error?.code ?? "backend_unavailable", reason, body?.error?.details);
+    }
     throw new ApiError(
       res.status,
       "backend_unavailable",

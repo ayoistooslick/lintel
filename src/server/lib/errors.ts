@@ -7,6 +7,7 @@ export type ErrorCode =
   | "rate_limited"
   | "validation_failed"
   | "service_unavailable"
+  | "provider_error"
   | "internal";
 
 const STATUS: Record<ErrorCode, number> = {
@@ -18,6 +19,8 @@ const STATUS: Record<ErrorCode, number> = {
   rate_limited: 429,
   validation_failed: 422,
   service_unavailable: 503,
+  /** An upstream provider (for example Paystack) refused or failed a request. */
+  provider_error: 502,
   internal: 500,
 };
 
@@ -54,6 +57,9 @@ export function validationFailed(message: string, details?: unknown): AppError {
 }
 export function serviceUnavailable(message: string, details?: unknown): AppError {
   return new AppError("service_unavailable", message, details);
+}
+export function providerError(message: string, details?: unknown): AppError {
+  return new AppError("provider_error", message, details);
 }
 
 export function errorMessage(err: unknown): string {

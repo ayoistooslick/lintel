@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { config } from "../config";
 import { getDb, now, transaction } from "../db";
 import { newId } from "../lib/ids";
-import { AppError, badRequest, conflict, forbidden, notFound, serviceUnavailable, validationFailed } from "../lib/errors";
+import { AppError, badRequest, conflict, forbidden, notFound, providerError, serviceUnavailable, validationFailed } from "../lib/errors";
 import { createLogger } from "../lib/logger";
 import type { UserRow } from "../auth/sessions";
 
@@ -16,6 +16,46 @@ export const BILLING_PLANS = [
 const PAYSTACK_BASE = "https://api.paystack.co";
 const GRACE_DAYS = 3;
 const PERIOD_DAYS = 30;
+/** A pending subscription younger than this blocks a second checkout. */
+export const CHECKOUT_IN_PROGRESS_MS = 2 * 60 * 1000;
+/** How long a verified plan code is trusted before it is checked again. */
+const PLAN_CHECK_TTL_MS = 5 * 60 * 1000;
+const planCheckCache = new Map<string, number>();
+
+/**
+ * Paystack allows only alphanumerics and `-`, `.`, `=` inside a transaction
+ * reference. `crypto.randomUUID()` already uses hyphens.
+ */
+export function newCheckoutReference(): string {
+  return `lintel-${crypto.randomUUID()}`;
+}
+
+/** Test hook: forget which plan codes were already checked. */
+export function resetPlanCheckCache(): void {
+  planCheckCache.clear();
+}
+
+export function isValidPaystackReference(reference: string): boolean {
+  return reference.length > 0 && reference.length <= 100 && /^[A-Za-z0-9.=-]+$/.test(reference);
+}
+
+/** Human wording for the step that failed, used in the error the user sees. */
+const STAGE_LABELS: Record<string, string> = {
+  plan_create: "creating the payment plan",
+  plan_list: "reading the payment plans",
+  plan_lookup: "checking the payment plan",
+  transaction_initialize: "starting the payment",
+  transaction_verify: "verifying the payment",
+  subscription_disable: "stopping the subscription",
+};
+
+/** Remove customer data and credential-looking values from provider text. */
+export function sanitizeProviderMessage(message: string): string {
+  return message
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]")
+    .replace(/\b(?:sk|pk|whsec)_[A-Za-z0-9]+/g, "[key]")
+    .slice(0, 300);
+}
 
 export interface PlanRow {
   id: string;
@@ -69,25 +109,77 @@ function paystackSecret(): string {
   return config.paystackSecretKey;
 }
 
-async function paystackRequest<T = any>(path: string, method = "GET", body?: unknown): Promise<T> {
-  const key = paystackSecret();
-  const res = await fetch(`${PAYSTACK_BASE}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
+export interface ProviderContext {
+  /** Short, fixed step name such as "transaction_initialize". */
+  stage: string;
+  currency?: string;
+}
+
+/**
+ * A provider failure keeps what Paystack said, so the caller can see the real
+ * reason instead of a generic outage. The API key, the authorization header and
+ * the customer record are never part of the message or the log line.
+ */
+function providerFailure(
+  stage: string,
+  currency: string | undefined,
+  httpStatus: number | null,
+  providerMessage: string,
+): AppError {
+  const label = STAGE_LABELS[stage] ?? "contacting Paystack";
+  return providerError(`Paystack refused ${label}: ${providerMessage}`, {
+    stage,
+    currency: currency ?? null,
+    httpStatus,
+    providerMessage,
   });
+}
+
+async function paystackRequest<T = any>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  ctx?: ProviderContext,
+): Promise<T> {
+  const key = paystackSecret();
+  const stage = ctx?.stage ?? "request";
+  const currency = ctx?.currency;
+  const route = path.split("?")[0];
+  let res: Response;
+  try {
+    res = await fetch(`${PAYSTACK_BASE}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (err) {
+    const message = sanitizeProviderMessage(errorMessage(err));
+    log.error("paystack request could not be sent", { stage, currency: currency ?? null, route, message });
+    throw providerFailure(stage, currency, null, `the request could not be sent (${message})`);
+  }
   let json: any;
   try {
     json = await res.json();
   } catch {
-    throw new AppError("service_unavailable", "Paystack returned an unreadable response");
+    log.error("paystack returned an unreadable response", { stage, currency: currency ?? null, route, httpStatus: res.status });
+    throw providerFailure(stage, currency, res.status, "the response could not be read");
   }
   if (!res.ok || json?.status === false) {
-    const msg = json?.message || `Paystack request failed (${res.status})`;
-    throw new AppError("service_unavailable", msg);
+    const providerMessage = sanitizeProviderMessage(
+      String(json?.message ?? `the request failed (HTTP ${res.status})`),
+    );
+    // Sanitized diagnostics: step, currency, status and the provider sentence.
+    log.error("paystack request rejected", {
+      stage,
+      currency: currency ?? null,
+      route,
+      httpStatus: res.status,
+      providerMessage,
+    });
+    throw providerFailure(stage, currency, res.status, providerMessage);
   }
   return json.data as T;
 }
@@ -122,9 +214,12 @@ async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
   if (!row) {
     const id = newId("plan");
     const ts = now();
+    // Two requests can arrive together. The unique key decides which row wins;
+    // the loser then reads the winner instead of reporting a database error.
     await getDb().run(
       `INSERT INTO billing_plans (id, currency, amount_minor, interval, name, created_at, updated_at)
-       VALUES (?, ?, ?, 'monthly', ?, ?, ?)`,
+       VALUES (?, ?, ?, 'monthly', ?, ?, ?)
+       ON CONFLICT (currency, amount_minor, interval) DO NOTHING`,
       id,
       def.currency,
       def.amountMinor,
@@ -132,18 +227,27 @@ async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
       ts,
       ts,
     );
-    row = await getDb().get<PlanRow>("SELECT * FROM billing_plans WHERE id = ?", id);
+    row = await getDb().get<PlanRow>(
+      "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = 'monthly'",
+      def.currency,
+      def.amountMinor,
+    );
   }
   if (!row) throw new Error(`Could not record the ${def.currency} billing plan`);
 
   if (!row.paystack_plan_code && config.paystackSecretKey) {
     try {
-      const data = await paystackRequest<any>("/plan", "POST", {
-        name: def.name,
-        interval: "monthly",
-        amount: def.amountMinor,
-        currency: def.currency,
-      });
+      const data = await paystackRequest<any>(
+        "/plan",
+        "POST",
+        {
+          name: def.name,
+          interval: "monthly",
+          amount: def.amountMinor,
+          currency: def.currency,
+        },
+        { stage: "plan_create", currency: def.currency },
+      );
       const code = data?.plan_code ?? data?.planCode ?? null;
       if (!code) throw new Error(`Paystack did not return a plan code for ${def.currency}`);
       await getDb().run(
@@ -153,34 +257,48 @@ async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
         now(),
         row.id,
       );
+      log.info("paystack plan created", {
+        currency: def.currency,
+        planCode: String(code),
+        amountMinor: def.amountMinor,
+      });
     } catch (createErr) {
       // A previous deployment may already have made the remote plan. Look for
       // it, but keep a combined error if that lookup also fails.
       let list: any[] | null = null;
       let lookupError: unknown = null;
       try {
-        list = await paystackRequest<any[]>("/plan");
+        list = await paystackRequest<any[]>("/plan?perPage=100", "GET", undefined, {
+          stage: "plan_list",
+          currency: def.currency,
+        });
       } catch (err) {
         lookupError = err;
       }
-      const match = (list || []).find(
+      const match = asPlanList(list).find(
         (p: any) =>
-          String(p?.currency).toUpperCase() === def.currency &&
+          String(p?.currency ?? "").toUpperCase() === def.currency &&
           Number(p?.amount) === def.amountMinor &&
-          String(p?.interval).toLowerCase() === "monthly",
+          String(p?.interval ?? "").toLowerCase() === "monthly",
       );
       if (match) {
+        const code = match.plan_code ?? match.planCode ?? null;
         await getDb().run(
           "UPDATE billing_plans SET paystack_plan_code = ?, paystack_plan_id = ?, updated_at = ? WHERE id = ?",
-          match.plan_code ?? match.planCode ?? null,
+          code,
           match.id ?? null,
           now(),
           row.id,
         );
+        log.info("existing paystack plan adopted", {
+          currency: def.currency,
+          planCode: code === null ? null : String(code),
+          amountMinor: def.amountMinor,
+        });
       } else {
         const lookupNote = lookupError
           ? ` Existing-plan lookup also failed: ${errorMessage(lookupError)}`
-          : "";
+          : " No existing plan matched this currency, amount and interval.";
         throw new Error(
           `Paystack plan creation failed for ${def.currency}: ${errorMessage(createErr)}.${lookupNote}`,
         );
@@ -188,7 +306,112 @@ async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
     }
     row = await getDb().get<PlanRow>("SELECT * FROM billing_plans WHERE id = ?", row.id);
   }
+  log.debug("billing plan stored", {
+    currency: def.currency,
+    planCode: row?.paystack_plan_code ?? null,
+    amountMinor: def.amountMinor,
+  });
   return row!;
+}
+
+/** Paystack list endpoints return the rows directly, or nested in `data`. */
+function asPlanList(value: unknown): any[] {
+  if (Array.isArray(value)) return value;
+  const nested = (value as { data?: unknown } | null)?.data;
+  return Array.isArray(nested) ? nested : [];
+}
+
+/**
+ * Confirm that the plan code Lintel stored still points at the plan whose price
+ * the page shows. A code from the wrong mode (test versus live) or the wrong
+ * currency would otherwise be sent to Paystack and fail during checkout.
+ */
+async function planCodeProblem(
+  plan: PlanRow,
+  def: (typeof BILLING_PLANS)[number],
+): Promise<string | null> {
+  const code = plan.paystack_plan_code;
+  if (!code) {
+    return `${def.currency} payments are not available because the Paystack plan is not ready`;
+  }
+  const cacheKey = `${code}:${def.currency}:${def.amountMinor}`;
+  const checkedAt = planCheckCache.get(cacheKey);
+  if (checkedAt !== undefined && Date.now() - checkedAt < PLAN_CHECK_TTL_MS) return null;
+  try {
+    const remote = await paystackRequest<any>(`/plan/${encodeURIComponent(code)}`, "GET", undefined, {
+      stage: "plan_lookup",
+      currency: def.currency,
+    });
+    const remoteCurrency = String(remote?.currency ?? "").toUpperCase();
+    const remoteAmount = Number(remote?.amount);
+    const remoteInterval = String(remote?.interval ?? "").toLowerCase();
+    if (remoteCurrency !== "" && remoteCurrency !== def.currency) {
+      log.error("stored plan currency does not match paystack", {
+        currency: def.currency,
+        planCode: code,
+        remoteCurrency,
+      });
+      return `The stored ${def.currency} plan code belongs to a ${remoteCurrency} plan at Paystack, so ${def.currency} payments are paused.`;
+    }
+    if (Number.isFinite(remoteAmount) && remoteAmount !== def.amountMinor) {
+      log.error("stored plan amount does not match paystack", {
+        currency: def.currency,
+        planCode: code,
+        expectedAmountMinor: def.amountMinor,
+        remoteAmount,
+      });
+      return `The stored ${def.currency} plan at Paystack charges a different amount than the page shows, so ${def.currency} payments are paused.`;
+    }
+    if (remoteInterval !== "" && remoteInterval !== "monthly") {
+      log.error("stored plan interval does not match paystack", {
+        currency: def.currency,
+        planCode: code,
+        remoteInterval,
+      });
+      return `The stored ${def.currency} plan at Paystack is not monthly, so ${def.currency} payments are paused.`;
+    }
+    planCheckCache.set(cacheKey, Date.now());
+    return null;
+  } catch (err) {
+    const details = err instanceof AppError ? (err.details as { httpStatus?: number } | undefined) : undefined;
+    const status = Number(details?.httpStatus ?? 0);
+    if (status === 400 || status === 404) {
+      // The plan does not exist on the account behind this secret key. This is
+      // usually a test-mode plan with a live key, or the other way round.
+      log.error("stored plan code is unknown to paystack", {
+        currency: def.currency,
+        planCode: code,
+        httpStatus: status,
+      });
+      return `The stored ${def.currency} plan code was not found on this Paystack account. Check that the plan and the API key are both in test mode or both in live mode.`;
+    }
+    // A transient provider or network problem must not stop a checkout even
+    // though the stored code could not be re-checked.
+    log.warn("could not verify the stored plan code; continuing", {
+      currency: def.currency,
+      planCode: code,
+      message: errorMessage(err),
+    });
+    return null;
+  }
+}
+
+/**
+ * Only one reconciliation per currency may run at a time. Without this, two
+ * clicks can both create a Paystack plan and the second code overwrites the
+ * first, which leaves a plan in the dashboard that Lintel no longer uses.
+ */
+const planSyncInFlight = new Map<string, Promise<PlanRow>>();
+
+function syncPlanOnce(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
+  const running = planSyncInFlight.get(def.currency);
+  if (running) return running;
+  const run = syncPlan(def);
+  const tracked = run.finally(() => {
+    if (planSyncInFlight.get(def.currency) === tracked) planSyncInFlight.delete(def.currency);
+  });
+  planSyncInFlight.set(def.currency, tracked);
+  return tracked;
 }
 
 /**
@@ -200,7 +423,7 @@ export async function syncPlans(): Promise<PlanSyncResult> {
   const errors: PlanSyncError[] = [];
   for (const def of BILLING_PLANS) {
     try {
-      plans.push(await syncPlan(def));
+      plans.push(await syncPlanOnce(def));
     } catch (err) {
       const message = errorMessage(err);
       log.error("billing plan sync failed", { currency: def.currency, message });
@@ -270,75 +493,236 @@ export async function listPayments(userId: string): Promise<PaymentRow[]> {
   );
 }
 
-export async function initializeCheckout(user: UserRow, currency: string): Promise<{ authorizationUrl: string; reference: string; accessCode: string | null }> {
+interface CheckoutReservation {
+  userId: string;
+  subscriptionId: string;
+  paymentId: string;
+  createdSubscription: boolean;
+  previous: {
+    planId: string | null;
+    currency: string;
+    amountMinor: number;
+    checkoutReference: string | null;
+    status: string;
+  } | null;
+}
+
+/**
+ * Record the attempt that is about to be sent to Paystack.
+ *
+ * The user row is locked for the length of the transaction, so two clicks
+ * cannot both create a pending subscription. Only a live or recently started
+ * subscription blocks the attempt; a stale pending row is reused.
+ */
+async function reserveCheckout(
+  user: UserRow,
+  currency: string,
+  plan: PlanRow,
+  reference: string,
+  ts: number,
+): Promise<CheckoutReservation> {
+  return transaction(async (tx) => {
+    await tx.run("SELECT pg_advisory_xact_lock(hashtext(?))", `lintel-checkout:${user.id}`);
+    const existing = await tx.get<SubscriptionRow>(
+      "SELECT * FROM billing_subscriptions WHERE user_id = ?",
+      user.id,
+    );
+    if (existing && isSubscriptionActive(existing)) {
+      throw conflict("An active subscription already exists for this account");
+    }
+    if (
+      existing &&
+      existing.status === "pending" &&
+      ts - Number(existing.updated_at ?? 0) < CHECKOUT_IN_PROGRESS_MS
+    ) {
+      throw conflict("A checkout is already in progress. Finish it or try again in a few minutes.");
+    }
+
+    const subId = existing ? existing.id : newId("sub");
+    const paymentId = newId("pay");
+    if (existing) {
+      // An abandoned attempt leaves a pending payment behind. Close it so the
+      // history stays honest; successful payments are never touched.
+      await tx.run(
+        `UPDATE billing_payments
+         SET status = 'failed', failure_reason = 'Checkout was not completed; a new attempt was started'
+         WHERE subscription_id = ? AND status = 'pending'`,
+        subId,
+      );
+      await tx.run(
+        `UPDATE billing_subscriptions
+         SET plan_id = ?, currency = ?, amount_minor = ?, checkout_reference = ?, status = 'pending', updated_at = ?
+         WHERE id = ?`,
+        plan.id,
+        currency,
+        plan.amount_minor,
+        reference,
+        ts,
+        subId,
+      );
+    } else {
+      await tx.run(
+        `INSERT INTO billing_subscriptions (id, user_id, plan_id, currency, amount_minor, checkout_reference, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+        subId,
+        user.id,
+        plan.id,
+        currency,
+        plan.amount_minor,
+        reference,
+        ts,
+        ts,
+      );
+    }
+    await tx.run(
+      `INSERT INTO billing_payments (id, user_id, subscription_id, paystack_reference, amount_minor, currency, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      paymentId,
+      user.id,
+      subId,
+      reference,
+      plan.amount_minor,
+      currency,
+      ts,
+    );
+    log.info("checkout attempt recorded", { userId: user.id, currency, reference, reusedSubscription: Boolean(existing) });
+    return {
+      userId: user.id,
+      subscriptionId: subId,
+      paymentId,
+      createdSubscription: !existing,
+      previous: existing
+        ? {
+            planId: existing.plan_id,
+            currency: existing.currency,
+            amountMinor: existing.amount_minor,
+            checkoutReference: existing.checkout_reference,
+            status: existing.status,
+          }
+        : null,
+    };
+  });
+}
+
+/**
+ * Undo an attempt that Paystack did not accept. Only the pending rows created
+ * by this attempt are removed; a successful payment or a valid subscription is
+ * never deleted, so a later attempt can start cleanly.
+ */
+async function releaseCheckout(reservation: CheckoutReservation, failure: unknown): Promise<void> {
+  try {
+    await transaction(async (tx) => {
+      await tx.run("SELECT pg_advisory_xact_lock(hashtext(?))", `lintel-checkout:${reservation.userId}`);
+      await tx.run(
+        "DELETE FROM billing_payments WHERE id = ? AND status = 'pending'",
+        reservation.paymentId,
+      );
+      if (reservation.createdSubscription) {
+        await tx.run(
+          "DELETE FROM billing_subscriptions WHERE id = ? AND status = 'pending'",
+          reservation.subscriptionId,
+        );
+      } else if (reservation.previous) {
+        const prev = reservation.previous;
+        await tx.run(
+          `UPDATE billing_subscriptions
+           SET plan_id = ?, currency = ?, amount_minor = ?, checkout_reference = ?, status = ?, updated_at = ?
+           WHERE id = ? AND status = 'pending'`,
+          prev.planId,
+          prev.currency,
+          prev.amountMinor,
+          prev.checkoutReference,
+          prev.status,
+          now(),
+          reservation.subscriptionId,
+        );
+      }
+    });
+  } catch (cleanupErr) {
+    // The provider failure is the useful error; report the cleanup problem too.
+    log.error("checkout rollback failed", {
+      userId: reservation.userId,
+      message: errorMessage(cleanupErr),
+      cause: errorMessage(failure),
+    });
+  }
+}
+
+export async function initializeCheckout(
+  user: UserRow,
+  currency: string,
+): Promise<{ authorizationUrl: string; reference: string; accessCode: string | null }> {
   if (!["USD", "NGN"].includes(currency)) throw validationFailed("Unsupported currency");
+  const def = BILLING_PLANS.find((p) => p.currency === currency)!;
   const sync = await syncPlans();
   const plan = await getPlan(currency);
-  if (!plan.paystack_plan_code) {
+  const planProblem = await planCodeProblem(plan, def);
+  if (planProblem) {
     const providerError = sync.errors.find((item) => item.currency === currency)?.message;
-    throw serviceUnavailable(
-      providerError ?? `${currency} payments are not available because the Paystack plan is not ready`,
-    );
+    log.error("checkout blocked: plan not usable", {
+      currency,
+      planCode: plan.paystack_plan_code ?? null,
+      planProblem,
+      providerError: providerError ?? null,
+    });
+    throw serviceUnavailable(providerError ?? planProblem, {
+      stage: "plan_lookup",
+      currency,
+      providerMessage: planProblem,
+    });
   }
-  const existing = await getSubscription(user.id);
-  if (existing && ["active", "past_due", "pending"].includes(existing.status)) {
-    throw conflict("An active subscription already exists for this account");
+
+  const reference = newCheckoutReference();
+  if (!isValidPaystackReference(reference)) {
+    // Guard the provider rule: only alphanumerics and - . = are accepted.
+    throw new AppError("internal", "Could not build a Paystack transaction reference");
   }
   const ts = now();
-  const reference = `lintel_${crypto.randomUUID()}`;
-  const subId = existing ? existing.id : newId("sub");
-  if (existing) {
-    await getDb().run(
-      `UPDATE billing_subscriptions
-       SET plan_id = ?, currency = ?, amount_minor = ?, checkout_reference = ?, status = 'pending', updated_at = ?
-       WHERE id = ?`,
-      plan.id,
-      currency,
-      plan.amount_minor,
-      reference,
-      ts,
-      subId,
+  const reservation = await reserveCheckout(user, currency, plan, reference, ts);
+
+  let data: any;
+  try {
+    data = await paystackRequest<any>(
+      "/transaction/initialize",
+      "POST",
+      {
+        email: user.email,
+        amount: plan.amount_minor,
+        currency,
+        plan: plan.paystack_plan_code,
+        reference,
+        callback_url: `${config.baseUrl}/billing`,
+        metadata: { userId: user.id, currency },
+      },
+      { stage: "transaction_initialize", currency },
     );
-  } else {
-    await getDb().run(
-      `INSERT INTO billing_subscriptions (id, user_id, plan_id, currency, amount_minor, checkout_reference, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-      subId,
-      user.id,
-      plan.id,
-      currency,
-      plan.amount_minor,
-      reference,
-      ts,
-      ts,
-    );
+  } catch (err) {
+    await releaseCheckout(reservation, err);
+    throw err;
   }
-  await getDb().run(
-    `INSERT INTO billing_payments (id, user_id, subscription_id, paystack_reference, amount_minor, currency, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-    newId("pay"),
-    user.id,
-    subId,
-    reference,
-    plan.amount_minor,
-    currency,
-    ts,
-  );
 
-  const callbackUrl = `${config.baseUrl}/billing`;
-  const data = await paystackRequest<any>("/transaction/initialize", "POST", {
-    email: user.email,
-    amount: plan.amount_minor,
+  if (!data?.authorization_url) {
+    const failure = providerError("Paystack refused starting the payment: no checkout URL was returned", {
+      stage: "transaction_initialize",
+      currency,
+      httpStatus: 200,
+      providerMessage: "no authorization_url in the response",
+    });
+    log.error("paystack initialize returned no checkout url", { currency, reference });
+    await releaseCheckout(reservation, failure);
+    throw failure;
+  }
+
+  log.info("checkout initialized", {
+    userId: user.id,
     currency,
-    plan: plan.paystack_plan_code,
     reference,
-    callback_url: callbackUrl,
-    metadata: { userId: user.id, currency },
+    planCode: plan.paystack_plan_code,
+    amountMinor: plan.amount_minor,
   });
-
   return {
-    authorizationUrl: data.authorization_url,
-    reference: data.reference ?? reference,
+    authorizationUrl: String(data.authorization_url),
+    reference: String(data.reference ?? reference),
     accessCode: data.access_code ?? null,
   };
 }
@@ -360,7 +744,10 @@ export async function verifyCheckout(user: UserRow, reference: string): Promise<
     return (await getSubscription(user.id))!;
   }
 
-  const data = await paystackRequest<any>(`/transaction/verify/${encodeURIComponent(reference)}`, "GET");
+  const data = await paystackRequest<any>(`/transaction/verify/${encodeURIComponent(reference)}`, "GET", undefined, {
+    stage: "transaction_verify",
+    currency: sub.currency,
+  });
   if (data.status !== "success") {
     await getDb().run(
       "UPDATE billing_payments SET status = 'failed', failure_reason = ? WHERE paystack_reference = ?",
@@ -413,10 +800,15 @@ export async function cancelSubscription(user: UserRow): Promise<SubscriptionRow
   if (!sub) throw notFound("No subscription found");
   if (sub.paystack_subscription_code && sub.paystack_email_token) {
     try {
-      await paystackRequest<any>("/subscription/disable", "POST", {
-        code: sub.paystack_subscription_code,
-        token: sub.paystack_email_token,
-      });
+      await paystackRequest<any>(
+        "/subscription/disable",
+        "POST",
+        {
+          code: sub.paystack_subscription_code,
+          token: sub.paystack_email_token,
+        },
+        { stage: "subscription_disable", currency: sub.currency },
+      );
     } catch (err) {
       log.warn("paystack disable failed", { message: err instanceof Error ? err.message : String(err) });
     }

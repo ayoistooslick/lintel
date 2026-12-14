@@ -159,7 +159,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/setup/requests", async (c) => {
     const user = currentUser(c);
-    await requireActiveSubscription(user);
+    await requireActiveSubscription(user, "tournament.setup");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (!["running", "stopped", "error"].includes(instance.status)) {
       throw conflict("The instance must finish deploying before setup operations can run");
@@ -213,7 +213,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/setup/requests/:id/validate", async (c) => {
     const user = currentUser(c);
-    await requireActiveSubscription(user);
+    await requireActiveSubscription(user, "tournament.setup");
     const request = await ownedRequest(c, user.id, user.role === "admin");
     if (!["draft", "invalid", "validated"].includes(request.status)) {
       throw conflict(`Cannot validate a request in status ${request.status}`);
@@ -237,7 +237,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/setup/requests/:id/apply", async (c) => {
     const user = currentUser(c);
-    await requireActiveSubscription(user);
+    await requireActiveSubscription(user, "tournament.setup");
     const request = await ownedRequest(c, user.id, user.role === "admin");
     if (request.status !== "validated") {
       throw conflict("Validate the request first; only validated requests can be applied");
@@ -298,7 +298,7 @@ export function registerSetupRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/uploads", async (c) => {
     const user = currentUser(c);
-    await requireActiveSubscription(user);
+    await requireActiveSubscription(user, "tournament.setup");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = await c.req.parseBody().catch(() => null);
     if (!body) throw badRequest("Expected multipart form data");

@@ -12,11 +12,12 @@ import {
   Trophy,
   Users,
 } from "lucide-react";
-import { api, ApiError, useApi } from "../lib/api";
+import { api, useApi } from "../lib/api";
 import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorBanner, Field, Input, Spinner, StatusPill, TextArea } from "../components/ui";
 import type { InstanceDto } from "../shared/types";
 import { TournamentSetup } from "../components/TournamentSetup";
-import { toast } from "../components/Toast";
+import { toast, reportActionError } from "../components/Toast";
+import { useSubscriptionGate } from "../components/SubscriptionGate";
 
 interface RoundInfo {
   id: number;
@@ -83,19 +84,24 @@ export function ManagePage() {
   );
   const [tab, setTab] = useState<Tab>("motions");
   const [busy, setBusy] = useState<string | null>(null);
+  const { gate } = useSubscriptionGate();
 
   const data = overview.data?.overview;
 
   const run = async (key: string, call: () => Promise<string>) => {
-    setBusy(key);
-    try {
-      toast.success(await call());
-      overview.refresh();
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "That action did not finish. Try again.");
-    } finally {
-      setBusy(null);
-    }
+    // Every edit in this page is a paid operation. Ask before sending anything,
+    // so an unpaid account gets the explanation instead of a failed request.
+    await gate("tournament.content", async () => {
+      setBusy(key);
+      try {
+        toast.success(await call());
+        overview.refresh();
+      } catch (err) {
+        reportActionError(err, "That action did not finish. Try again.");
+      } finally {
+        setBusy(null);
+      }
+    });
   };
 
   if (instance.loading && !info) return <Spinner label="Loading tournament…" />;
@@ -103,16 +109,18 @@ export function ManagePage() {
   if (!info) return <ErrorBanner message="This tournament could not be found. It may have been deleted." />;
 
   const start = async () => {
-    setBusy("start");
-    try {
-      await api.post(`/api/instances/${info.id}/actions`, { action: "start" });
-      instance.refresh();
-      toast.success("Starting the tournament. This page updates when it is ready.");
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "The tournament could not start. Try again.");
-    } finally {
-      setBusy(null);
-    }
+    await gate("tournament.operate", async () => {
+      setBusy("start");
+      try {
+        await api.post(`/api/instances/${info.id}/actions`, { action: "start" });
+        instance.refresh();
+        toast.success("Starting the tournament. This page updates when it is ready.");
+      } catch (err) {
+        reportActionError(err, "The tournament could not start. Try again.");
+      } finally {
+        setBusy(null);
+      }
+    });
   };
 
   return (

@@ -4,6 +4,8 @@ export type ErrorCode =
   | "forbidden"
   | "not_found"
   | "conflict"
+  /** The account has no active subscription for this feature. */
+  | "subscription_required"
   | "rate_limited"
   | "validation_failed"
   | "service_unavailable"
@@ -16,6 +18,8 @@ const STATUS: Record<ErrorCode, number> = {
   forbidden: 403,
   not_found: 404,
   conflict: 409,
+  /** Still forbidden, with details that name the feature and the state. */
+  subscription_required: 403,
   rate_limited: 429,
   validation_failed: 422,
   service_unavailable: 503,

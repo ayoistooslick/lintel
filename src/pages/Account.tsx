@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, ApiError } from "../lib/api";
+import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Button, Card, Field, Input, Select } from "../components/ui";
-import { toast } from "../components/Toast";
+import { toast, reportActionError } from "../components/Toast";
 
 function browserTimezone(): string {
   try {
@@ -52,7 +52,7 @@ export function AccountPage() {
       setUser(res.user);
       toast.success("Profile saved.");
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Your profile could not be saved. Check your connection and try again.");
+      reportActionError(err, "Your profile could not be saved. Check your connection and try again.");
     }
   };
 
@@ -66,7 +66,7 @@ export function AccountPage() {
       setNewPassword("");
       await refresh();
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Your password could not be changed. Check your current password and try again.");
+      reportActionError(err, "Your password could not be changed. Check your current password and try again.");
     } finally {
       setBusy(false);
     }

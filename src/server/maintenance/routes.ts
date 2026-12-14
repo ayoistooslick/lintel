@@ -18,6 +18,7 @@ import { runInstanceDiagnostics } from "../diagnostics/health";
 import { isVersionReady } from "../tabbycat/prepare";
 import { toJobDto } from "../jobs/queue";
 import type { ScheduleDto } from "../../shared/types";
+import { requireActiveSubscription } from "../billing/service";
 
 async function ownedInstance(
   c: { req: { param: (k: string) => string } },
@@ -56,6 +57,7 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/backups", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "maintenance.backup");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const pending = await getDb().get(
       "SELECT id FROM jobs WHERE instance_id = ? AND type = 'maintenance.backup' AND status IN ('queued','running')",
@@ -140,6 +142,7 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/backups/:id/restore", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "maintenance.restore");
     const backup = await ownedBackup(c, user.id, user.role === "admin");
     const body = parseBody(restoreSchema, await c.req.json().catch(() => ({})));
     const instance = await getInstance(backup.instance_id);
@@ -266,6 +269,7 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/update", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "maintenance.update");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(updateSchema, await c.req.json().catch(() => ({})));
     if (body.confirm !== instance.slug) {

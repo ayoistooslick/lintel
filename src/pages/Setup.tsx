@@ -14,7 +14,8 @@ import {
   timeAgo,
 } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
-import { toast } from "../components/Toast";
+import { toast, reportActionError } from "../components/Toast";
+import { useSubscriptionGate } from "../components/SubscriptionGate";
 import { TournamentSettings } from "../components/TournamentSettings";
 import type { InstanceDto, JobDto, SetupRequestDto, ValidationReport } from "../shared/types";
 
@@ -227,6 +228,7 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
   const [jobId, setJobId] = useState<string | null>(null);
   const [phase, setPhase] = useState<"idle" | "validating" | "validated" | "applying">("idle");
   const [report, setReport] = useState<ValidationReport | null>(null);
+  const { gate } = useSubscriptionGate();
   const job = useJob(jobId);
   const catalogue = useApi<{ items: string[]; notes: Record<string, string> }>("/api/setup/items");
 
@@ -267,19 +269,22 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
   };
 
   const validate = async () => {
-    setReport(null);
-    try {
-      const created = await api.post<{ request: SetupRequestDto }>(
-        `/api/instances/${instance.id}/setup/requests`,
-        { kind: "import", uploadIds: uploads.map((upload) => upload.id) },
-      );
-      setRequestId(created.request.id);
-      const started = await api.post<{ job: JobDto }>(`/api/setup/requests/${created.request.id}/validate`);
-      setJobId(started.job.id);
-      setPhase("validating");
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not start the check.");
-    }
+    // Chosen files stay in the list when the gate explains the restriction.
+    await gate("tournament.setup", async () => {
+      setReport(null);
+      try {
+        const created = await api.post<{ request: SetupRequestDto }>(
+          `/api/instances/${instance.id}/setup/requests`,
+          { kind: "import", uploadIds: uploads.map((upload) => upload.id) },
+        );
+        setRequestId(created.request.id);
+        const started = await api.post<{ job: JobDto }>(`/api/setup/requests/${created.request.id}/validate`);
+        setJobId(started.job.id);
+        setPhase("validating");
+      } catch (err) {
+        reportActionError(err, "Could not start the check.");
+      }
+    });
   };
 
   useEffect(() => {
@@ -290,7 +295,7 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
         setReport(res.request.validationReport);
         setPhase("validated");
       } catch (err) {
-        toast.error(err instanceof ApiError ? err.message : "Could not load the check results.");
+        reportActionError(err, "Could not load the check results.");
         setPhase("idle");
       }
     })();
@@ -298,14 +303,16 @@ function ImportPanel({ instance }: { instance: InstanceDto }) {
 
   const apply = async () => {
     if (!requestId) return;
-    try {
-      const started = await api.post<{ job: JobDto }>(`/api/setup/requests/${requestId}/apply`);
-      setJobId(started.job.id);
-      setPhase("applying");
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not start the import.");
-      setPhase("validated");
-    }
+    await gate("tournament.setup", async () => {
+      try {
+        const started = await api.post<{ job: JobDto }>(`/api/setup/requests/${requestId}/apply`);
+        setJobId(started.job.id);
+        setPhase("applying");
+      } catch (err) {
+        reportActionError(err, "Could not start the import.");
+        setPhase("validated");
+      }
+    });
   };
 
   useEffect(() => {

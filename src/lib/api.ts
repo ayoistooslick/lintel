@@ -90,7 +90,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ) {
       message = (details[0] as { message: string }).message;
     }
-    throw new ApiError(res.status, body?.error?.code ?? "unknown", message, details);
+    const code = body?.error?.code ?? "unknown";
+    // A subscription restriction is explained by a contextual paywall, not by a
+    // generic error. Announce it so any page can open that explanation without
+    // knowing about billing.
+    if (
+      code === "subscription_required" &&
+      typeof window !== "undefined" &&
+      typeof window.dispatchEvent === "function"
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("lintel:subscription-required", {
+          detail: body?.error?.details ?? {},
+        }),
+      );
+    }
+    throw new ApiError(res.status, code, message, details);
   }
   return (await res.json()) as T;
 }

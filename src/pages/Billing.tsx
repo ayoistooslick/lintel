@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { CreditCard, ExternalLink, Loader2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { CreditCard, ExternalLink, Loader2, Lock, RefreshCw } from "lucide-react";
 import { useApi } from "../lib/api";
 import { api } from "../lib/api";
-import { Card } from "../components/ui";
-import { toast } from "../lib/toast";
+import { Card, SubscriptionWarning } from "../components/ui";
+import { toast, reportActionError } from "../lib/toast";
+import { useSubscription, planPrice } from "../lib/subscription";
+import { PAID_FEATURES, subscriptionGateReason, type PaidFeatureId } from "../shared/features";
 
 interface Plan {
   currency: string;
@@ -53,11 +55,14 @@ interface BillingData {
   billingPlans?: Plan[];
   payments: Payment[];
   paymentHistory?: Payment[];
-  planErrors?: { currency: string; message: string }[];
+  planErrors?: { currency: string; message: string; accountRequirement?: string | null }[];
 }
 
 function formatMoney(amountMinor: number, currency: string): string {
   const major = amountMinor / 100;
+  if (currency === "NGN") {
+    return `₦${major.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
   try {
     return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(major);
   } catch {
@@ -73,68 +78,80 @@ function formatDate(ts: number | null): string {
 export function BillingPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { data, loading, error, refresh } = useApi<BillingData>("/api/billing");
+  const subscriptionState = useSubscription();
   const [busy, setBusy] = useState(false);
+  const [verified, setVerified] = useState(false);
+  const checkedReference = useRef<string | null>(null);
 
   const subscription = data?.subscription ?? null;
   const plans = data?.plans ?? data?.billingPlans ?? [];
   const payments = data?.payments ?? data?.paymentHistory ?? [];
+  const ngnPlan = plans.find((plan) => plan.currency === "NGN");
+  const usdPlan = plans.find((plan) => plan.currency === "USD");
+  const usdError =
+    data?.planErrors?.find((item) => item.currency === "USD")?.message ?? usdPlan?.error ?? null;
 
+  const featureParam = searchParams.get("feature");
+  const feature =
+    featureParam && featureParam in PAID_FEATURES
+      ? PAID_FEATURES[featureParam as PaidFeatureId]
+      : null;
+  const returnTo = searchParams.get("returnTo");
+
+  const price = planPrice(subscriptionState.access);
+  const reason = subscriptionGateReason(data?.status ?? subscriptionState.status, {
+    active: data?.active ?? subscriptionState.active,
+    graceUntil: subscription?.graceUntil ?? subscriptionState.access?.graceUntil ?? null,
+    currentPeriodEnd: subscription?.currentPeriodEnd ?? subscriptionState.access?.currentPeriodEnd ?? null,
+  });
+  const status = data?.status ?? subscriptionState.status;
+
+  // Paystack sends the browser back here with the transaction reference. The
+  // server verifies it with Paystack; the query string alone proves nothing.
   useEffect(() => {
-    const directDebit = searchParams.get("direct_debit") === "1";
     const ref = searchParams.get("reference") ?? searchParams.get("trxref");
-    if (!ref) return;
+    if (!ref || checkedReference.current === ref) return;
+    checkedReference.current = ref;
     setBusy(true);
     void (async () => {
       try {
-        if (directDebit) {
-          const res = await api.post<{ mandateStatus?: string; paymentConfirmed?: boolean }>(
-            "/api/billing/direct-debit/verify",
-            { reference: ref },
-          );
-          if (res.mandateStatus === "active") {
-            toast.success(
-              res.paymentConfirmed
-                ? "Bank mandate active and payment confirmed."
-                : "Bank mandate approved. Your first payment is processing; access starts when it succeeds.",
-            );
-          } else if (res.mandateStatus === "created") {
-            toast.info("Mandate approved. The bank is still activating it; this can take up to 24 hours.");
-          } else if (res.mandateStatus === "failed") {
-            toast.error("The bank did not approve the mandate. Please try again.");
-          } else {
-            toast.info("The bank mandate is still pending approval.");
-          }
-        } else {
-          await api.post("/api/billing/verify", { reference: ref });
-          toast.success("Payment verified. Subscription activated.");
-        }
+        const res = await api.post<{ status?: string }>("/api/billing/verify", { reference: ref });
+        setVerified(true);
+        toast.success({
+          description:
+            res.status === "active"
+              ? "Payment confirmed. Your subscription is active."
+              : `Payment received. Status: ${res.status ?? "pending"}.`,
+        });
         refresh();
+        await subscriptionState.refresh();
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Payment verification failed");
+        reportActionError(err, "We could not verify that payment. Open Billing again in a moment.");
       } finally {
         setBusy(false);
-        searchParams.delete("reference");
-        searchParams.delete("trxref");
-        searchParams.delete("direct_debit");
-        setSearchParams(searchParams, { replace: true });
+        const next = new URLSearchParams(searchParams);
+        next.delete("reference");
+        next.delete("trxref");
+        next.delete("direct_debit");
+        setSearchParams(next, { replace: true });
       }
     })();
-  }, [searchParams, setSearchParams, refresh]);
+  }, [searchParams, setSearchParams, refresh, subscriptionState]);
 
-  const startCheckout = async (currency: "USD" | "NGN", method: "card" | "direct_debit" = "card") => {
+  const startCheckout = async () => {
     setBusy(true);
     try {
       const res = await api.post<{ authorizationUrl?: string; checkoutUrl?: string; url?: string }>(
         "/api/billing/checkout",
-        { currency, method },
+        { currency: "NGN", method: "card" },
       );
       const url = res.authorizationUrl ?? res.checkoutUrl ?? res.url;
-      if (!url) throw new Error("No checkout URL returned");
-      toast.info(method === "direct_debit" ? "Opening the bank approval page…" : "Checkout started");
+      if (!url) throw new Error("Paystack did not return a checkout address. Try again in a moment.");
       window.location.href = url;
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not start checkout");
-    } finally {
+      reportActionError(err, "Checkout could not start. Check your connection and try again.", () =>
+        void startCheckout(),
+      );
       setBusy(false);
     }
   };
@@ -144,10 +161,11 @@ export function BillingPage() {
     setBusy(true);
     try {
       await api.post("/api/billing/cancel", {});
-      toast.success("Subscription cancelled");
+      toast.success("Subscription cancelled. Access continues until the paid period ends.");
       refresh();
+      await subscriptionState.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Cancellation failed");
+      reportActionError(err, "The subscription could not be cancelled. Try again.");
     } finally {
       setBusy(false);
     }
@@ -159,6 +177,48 @@ export function BillingPage() {
         <h1 className="text-xl font-semibold tracking-tight text-mist">Billing</h1>
         <p className="mt-1 text-sm text-haze">Manage your Lintel subscription.</p>
       </div>
+
+      {feature && (
+        <SubscriptionWarning
+          message={`Subscribe to ${feature.label}. ${feature.summary}`}
+          action={
+            returnTo ? (
+              <Link to={returnTo} className="text-xs font-medium text-amber-400 underline">
+                Back to your work
+              </Link>
+            ) : null
+          }
+        />
+      )}
+
+      {verified && (
+        <Card className="space-y-2 border-moss-600/40">
+          <p className="text-sm text-moss-500">
+            Payment confirmed. Your subscription is active.
+          </p>
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            {returnTo ? (
+              <Link to={returnTo} className="text-accent hover:text-accent-hover">
+                Return to where you were
+              </Link>
+            ) : (
+              <Link to="/hosting" className="text-accent hover:text-accent-hover">
+                Go to your tournaments
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                refresh();
+                void subscriptionState.refresh();
+              }}
+              className="inline-flex items-center gap-1 text-haze hover:text-mist"
+            >
+              <RefreshCw className="h-3 w-3" /> Refresh status
+            </button>
+          </div>
+        </Card>
+      )}
 
       {loading && (
         <Card>
@@ -176,47 +236,61 @@ export function BillingPage() {
 
       {data && (
         <>
-          {(data.planErrors ?? []).length > 0 && (
-            <Card>
-              <div className="space-y-1">
-                <p className="text-sm text-amber-400">Some payment options are unavailable:</p>
-                {(data.planErrors ?? []).map((item) => (
-                  <p key={item.currency} className="text-xs text-haze">
-                    {item.message}
-                  </p>
-                ))}
-              </div>
-            </Card>
-          )}
-
           <Card className="space-y-3">
-            <div className="flex items-center gap-2">
-              <CreditCard className="h-5 w-5 text-accent" />
-              <h2 className="text-lg font-semibold text-mist">Current subscription</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CreditCard className="h-5 w-5 text-accent" />
+                <h2 className="text-lg font-semibold text-mist">Current subscription</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  refresh();
+                  void subscriptionState.refresh();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-850 px-2.5 py-1.5 text-xs text-mist hover:bg-ink-800"
+              >
+                <RefreshCw className="h-3 w-3" /> Refresh status
+              </button>
             </div>
             <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div>
                 <dt className="text-xs text-haze">Status</dt>
-                <dd className="text-sm font-medium text-mist">{subscription?.status ?? "unpaid"}</dd>
+                <dd className="text-sm font-medium text-mist">{status}</dd>
               </div>
               <div>
                 <dt className="text-xs text-haze">Plan</dt>
-                <dd className="text-sm font-medium text-mist">{subscription ? `${subscription.currency} plan` : "—"}</dd>
+                <dd className="text-sm font-medium text-mist">
+                  {subscription ? `${subscription.currency} plan` : "No plan"}
+                </dd>
               </div>
               <div>
-                <dt className="text-xs text-haze">Currency & price</dt>
+                <dt className="text-xs text-haze">Price</dt>
                 <dd className="text-sm font-medium text-mist">
-                  {subscription ? formatMoney(subscription.amountMinor ?? subscription.amount, subscription.currency) : "—"} / month
+                  {subscription
+                    ? `${formatMoney(subscription.amountMinor ?? subscription.amount, subscription.currency)} per month`
+                    : `${price.label} per month`}
                 </dd>
               </div>
               <div>
                 <dt className="text-xs text-haze">Next renewal</dt>
-                <dd className="text-sm font-medium text-mist">{formatDate(subscription?.nextRenewalDate ?? subscription?.nextPaymentDate ?? subscription?.currentPeriodEnd ?? null)}</dd>
+                <dd className="text-sm font-medium text-mist">
+                  {formatDate(
+                    subscription?.nextRenewalDate ??
+                      subscription?.nextPaymentDate ??
+                      subscription?.currentPeriodEnd ??
+                      null,
+                  )}
+                </dd>
               </div>
             </dl>
 
+            {["pending", "past_due", "cancelled", "expired", "unpaid"].includes(status) && (
+              <SubscriptionWarning message={`${reason.headline} ${reason.action}`} />
+            )}
+
             {subscription && ["active", "cancelled", "past_due"].includes(subscription.status) && (
-              <div className="flex flex-wrap gap-2 pt-2">
+              <div className="flex flex-wrap gap-2 pt-1">
                 {subscription.status !== "cancelled" && (
                   <button
                     type="button"
@@ -229,85 +303,54 @@ export function BillingPage() {
                 )}
               </div>
             )}
-
-            {subscription?.paymentMethod === "direct_debit" && (
-              <p className="text-sm text-haze">
-                Bank mandate: {subscription.mandateStatus ?? "pending"}
-                {subscription.status !== "active"
-                  ? " — access starts after the first successful debit."
-                  : ""}
-              </p>
-            )}
-
-            {subscription?.status === "past_due" && (
-              <p className="text-sm text-amber-400">
-                Renewal failed. You have a 3-day grace period before access expires.
-              </p>
-            )}
           </Card>
 
-          {!subscription || ["expired", "cancelled", "unpaid", "past_due"].includes(subscription.status) ? (
+          {status !== "active" && (
             <Card className="space-y-4">
-              <h2 className="text-lg font-semibold text-mist">Subscribe</h2>
-              <p className="text-sm text-haze">Choose a pricing option.</p>
+              <h2 className="text-lg font-semibold text-mist">
+                {feature ? `Subscribe to ${feature.label}` : "Subscribe"}
+              </h2>
+              <p className="text-sm text-haze">
+                {price.sentence} Cancel anytime; access continues until the paid period ends.
+              </p>
               <div className="grid gap-3 sm:grid-cols-2">
-                {plans.map((plan) => (
-                  <div key={plan.currency} className="space-y-2">
-                    <button
-                      type="button"
-                      disabled={busy || plan.available === false}
-                      onClick={() => void startCheckout(plan.currency as "USD" | "NGN", "card")}
-                      className="w-full rounded-lg border border-line-strong bg-ink-850 p-4 text-left hover:bg-ink-800 disabled:opacity-50"
-                    >
-                      <div className="text-sm font-medium text-mist">{plan.name ?? `${plan.currency} plan`}</div>
-                      <div className="mt-1 text-xl font-semibold text-mist">
-                        {formatMoney(plan.amountMinor ?? plan.amount ?? plan.monthlyPrice, plan.currency)}
-                      </div>
-                      <div className="text-xs text-haze">per month · {plan.currency} · pay by card</div>
-                    </button>
-                    {plan.currency === "NGN" && (
-                      <button
-                        type="button"
-                        disabled={busy || plan.available === false}
-                        onClick={() => void startCheckout("NGN", "direct_debit")}
-                        className="w-full rounded-lg border border-line-strong bg-ink-850 p-4 text-left hover:bg-ink-800 disabled:opacity-50"
-                      >
-                        <div className="text-sm font-medium text-mist">Direct Debit</div>
-                        <div className="mt-1 text-sm text-haze">
-                          Approve a bank mandate, then pay monthly by direct debit.
-                        </div>
-                      </button>
-                    )}
-                    {plan.error && <p className="text-xs text-amber-400">{plan.error}</p>}
+                <button
+                  type="button"
+                  disabled={busy || ngnPlan?.available === false}
+                  onClick={() => void startCheckout()}
+                  className="rounded-lg border border-line-strong bg-ink-850 p-4 text-left hover:bg-ink-800 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <div className="text-sm font-medium text-mist">Nigeria — card payment</div>
+                  <div className="mt-1 text-xl font-semibold text-mist">{price.label}</div>
+                  <div className="text-xs text-haze">per month · NGN · paid by card</div>
+                  {ngnPlan?.available === false && (
+                    <div className="mt-2 text-xs text-amber-400">
+                      {ngnPlan.error ?? "Card checkout is paused while the plan is confirmed."}
+                    </div>
+                  )}
+                </button>
+
+                <div className="rounded-lg border border-line bg-ink-900/60 p-4">
+                  <div className="flex items-center gap-2 text-sm font-medium text-mist">
+                    International — USD
+                    <Lock className="h-3.5 w-3.5 text-haze" aria-hidden="true" />
                   </div>
-                ))}
-                {plans.length === 0 && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void startCheckout("USD")}
-                      className="rounded-lg border border-line-strong bg-ink-850 p-4 text-left hover:bg-ink-800 disabled:opacity-50"
-                    >
-                      <div className="text-sm font-medium text-mist">International</div>
-                      <div className="mt-1 text-xl font-semibold text-mist">$10.00</div>
-                      <div className="text-xs text-haze">per month · USD</div>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void startCheckout("NGN")}
-                      className="rounded-lg border border-line-strong bg-ink-850 p-4 text-left hover:bg-ink-800 disabled:opacity-50"
-                    >
-                      <div className="text-sm font-medium text-mist">Nigeria</div>
-                      <div className="mt-1 text-xl font-semibold text-mist">₦15,000.00</div>
-                      <div className="text-xs text-haze">per month · NGN</div>
-                    </button>
-                  </>
-                )}
+                  <div className="mt-1 text-xl font-semibold text-mist">
+                    {formatMoney(usdPlan?.amountMinor ?? 1000, "USD")}
+                  </div>
+                  <div className="text-xs text-haze">per month · USD · unavailable</div>
+                  <div className="mt-2 text-xs text-haze">
+                    {usdError
+                      ? usdError
+                      : "USD is not available for this Paystack account yet. Add a USD settlement account in Paystack and wait for its review."}
+                  </div>
+                </div>
               </div>
+              <p className="text-xs text-faint">
+                Card payment only. A failed or cancelled checkout leaves your account unchanged, so you can try again.
+              </p>
             </Card>
-          ) : null}
+          )}
 
           <Card className="space-y-3">
             <h2 className="text-lg font-semibold text-mist">Payment history</h2>
@@ -315,15 +358,19 @@ export function BillingPage() {
               <p className="text-sm text-haze">No payments yet.</p>
             ) : (
               <ul className="divide-y divide-line">
-                {payments.map((p) => (
-                  <li key={p.id} className="flex items-center justify-between gap-3 py-2 text-sm">
-                    <div>
-                      <div className="text-mist">{formatMoney(p.amountMinor ?? p.amount, p.currency)}</div>
-                      <div className="text-xs text-haze">{p.reference}</div>
+                {payments.map((payment) => (
+                  <li key={payment.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                    <div className="min-w-0">
+                      <div className="text-mist">
+                        {formatMoney(payment.amountMinor ?? payment.amount, payment.currency)}
+                      </div>
+                      <div className="truncate text-xs text-haze">{payment.reference}</div>
                     </div>
-                    <div className="text-right">
-                      <div className="text-mist">{p.status}</div>
-                      <div className="text-xs text-haze">{formatDate(p.paidAt ?? p.createdAt)}</div>
+                    <div className="shrink-0 text-right">
+                      <div className="text-mist">{payment.status}</div>
+                      <div className="text-xs text-haze">
+                        {formatDate(payment.paidAt ?? payment.createdAt)}
+                      </div>
                     </div>
                   </li>
                 ))}

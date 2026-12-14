@@ -5,6 +5,7 @@ import { recordAudit } from "../lib/audit";
 import { currentUser, parseBody } from "../lib/guards";
 import { clientIp, type AppEnv } from "../http/app";
 import { getInstance } from "./service";
+import { requireActiveSubscription } from "../billing/service";
 import type { InstanceRow } from "./service";
 import {
   TournamentOperationError,
@@ -192,6 +193,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/motions", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(motionSchema, await c.req.json().catch(() => ({})));
     try {
@@ -213,6 +215,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.delete("/api/instances/:id/motions/:motionId", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const motionId = Number.parseInt(c.req.param("motionId"), 10);
     if (!Number.isInteger(motionId) || motionId < 1) throw badRequest("Choose a motion to delete.");
@@ -235,6 +238,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/motions/release", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(releaseSchema, await c.req.json().catch(() => ({})));
     try {
@@ -256,6 +260,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/rounds", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(roundSchema, await c.req.json().catch(() => ({})));
     try {
@@ -277,6 +282,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/rounds/availability", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(availabilitySchema, await c.req.json().catch(() => ({})));
     try {
@@ -288,6 +294,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/draw", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(drawSchema, await c.req.json().catch(() => ({})));
     try {
@@ -324,6 +331,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/institutions", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(institutionsSchema, await c.req.json().catch(() => ({})));
     try {
@@ -335,6 +343,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.delete("/api/instances/:id/institutions/:entityId", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     try {
       return c.json(await deleteInstitution(instance, entityId(c.req.param("entityId"))));
@@ -345,6 +354,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/teams", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(teamsSchema, await c.req.json().catch(() => ({})));
     try {
@@ -356,6 +366,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.delete("/api/instances/:id/teams/:entityId", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     try {
       return c.json(await deleteTeam(instance, entityId(c.req.param("entityId"))));
@@ -366,6 +377,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/adjudicators", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(adjudicatorsSchema, await c.req.json().catch(() => ({})));
     try {
@@ -377,6 +389,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.delete("/api/instances/:id/adjudicators/:entityId", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     try {
       return c.json(await deleteAdjudicator(instance, entityId(c.req.param("entityId"))));
@@ -387,6 +400,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/adjudicators/:entityId/conflicts", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(conflictsSchema, await c.req.json().catch(() => ({})));
     try {
@@ -398,6 +412,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/venues", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(venuesSchema, await c.req.json().catch(() => ({})));
     try {
@@ -409,6 +424,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.delete("/api/instances/:id/venues/:entityId", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     try {
       return c.json(await deleteVenue(instance, entityId(c.req.param("entityId"))));
@@ -419,6 +435,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/venue-categories", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(venueCategoriesSchema, await c.req.json().catch(() => ({})));
     try {
@@ -430,6 +447,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.delete("/api/instances/:id/venue-categories/:entityId", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     try {
       return c.json(await deleteVenueCategory(instance, entityId(c.req.param("entityId"))));
@@ -440,6 +458,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.post("/api/instances/:id/venue-constraints", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     const body = parseBody(venueConstraintsSchema, await c.req.json().catch(() => ({})));
     try {
@@ -451,6 +470,7 @@ export function registerTournamentRoutes(app: Hono<AppEnv>) {
 
   app.delete("/api/instances/:id/venue-constraints/:entityId", async (c) => {
     const user = currentUser(c);
+    await requireActiveSubscription(user, "tournament.content");
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     try {
       return c.json(await deleteVenueConstraint(instance, entityId(c.req.param("entityId"))));

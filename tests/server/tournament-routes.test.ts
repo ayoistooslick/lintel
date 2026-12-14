@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Hono } from "hono";
-import { api, createUser, freshDb, makeApp, type TestUser } from "./helpers";
+import { activateSubscription, api, createUser, freshDb, makeApp, type TestUser } from "./helpers";
 import { config } from "../../src/server/config";
 import { createInstanceRow, getInstance } from "../../src/server/instances/service";
 import { getDb } from "../../src/server/db";
@@ -35,6 +35,9 @@ beforeEach(async () => {
   await freshDb();
   app = makeApp();
   owner = await createUser(app);
+  // Managing tournament content is a paid operation now; these tests cover the
+  // contract after access, not the refusal itself (see subscription-gates).
+  await activateSubscription(owner, "NGN");
 });
 
 afterEach(() => {

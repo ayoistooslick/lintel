@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, useApi, type AuditEventDto, type InstanceDto, type JobDto, type SystemStatusDto } from "../lib/api";
 import { Badge, Card, ErrorBanner, Spinner, StatusPill, timeAgo } from "../components/ui";
-import { toast } from "../components/Toast";
+import { reportActionError } from "../components/Toast";
 
 interface Overview {
   counts: { users: number; instances: number; instancesByStatus: Record<string, number>; jobsByStatus: Record<string, number> };
@@ -288,7 +288,7 @@ function UsersPanel({ users, loading, onChanged }: { users: AdminUser[]; loading
       await api.patch(`/api/admin/users/${u.id}`, patch);
       onChanged();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "That change could not be saved.");
+      reportActionError(err, "That change could not be saved.");
     }
   };
 

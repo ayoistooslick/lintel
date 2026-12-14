@@ -5,6 +5,7 @@ import { newId } from "../lib/ids";
 import { AppError, badRequest, conflict, forbidden, notFound, providerError, serviceUnavailable, validationFailed } from "../lib/errors";
 import { createLogger } from "../lib/logger";
 import type { UserRow } from "../auth/sessions";
+import { PAID_FEATURES, subscriptionGateReason, type PaidFeatureId } from "../../shared/features";
 
 const log = createLogger("billing");
 
@@ -584,11 +585,37 @@ export function isSubscriptionActive(sub: SubscriptionRow | null, nowMs = Date.n
   return false;
 }
 
-export async function requireActiveSubscription(user: UserRow): Promise<void> {
+/**
+ * The single subscription rule for the whole API.
+ *
+ * A refusal is a structured error: `subscription_required` names the feature
+ * and the account's current state, so the browser can explain the restriction
+ * and offer the plan instead of showing a generic refusal.
+ */
+export async function requireActiveSubscription(
+  user: UserRow,
+  feature: PaidFeatureId,
+): Promise<void> {
   const sub = await getSubscription(user.id);
-  if (!isSubscriptionActive(sub)) {
-    throw new AppError("forbidden", "An active subscription is required for this operation");
-  }
+  if (isSubscriptionActive(sub)) return;
+  const definition = PAID_FEATURES[feature];
+  const state = sub?.status ?? "unpaid";
+  const reason = subscriptionGateReason(state, {
+    active: isSubscriptionActive(sub),
+    graceUntil: sub?.grace_until ?? null,
+    currentPeriodEnd: sub?.current_period_end ?? null,
+  });
+  throw new AppError(
+    "subscription_required",
+    `Subscription required to ${definition.label}. ${reason.action}`,
+    {
+      feature,
+      featureLabel: definition.label,
+      subscriptionStatus: state,
+      graceUntil: sub?.grace_until ?? null,
+      currentPeriodEnd: sub?.current_period_end ?? null,
+    },
+  );
 }
 
 export async function listPayments(userId: string): Promise<PaymentRow[]> {

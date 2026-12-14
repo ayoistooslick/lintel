@@ -16,7 +16,7 @@ import {
 import { api, useApi, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Badge, ErrorBanner } from "../components/ui";
-import { toast } from "../components/Toast";
+import { toast, reportActionError } from "../components/Toast";
 import type { AiErrorKind, AiOperationDto, AiUsageDto, InstanceDto } from "../shared/types";
 
 interface Step {
@@ -519,7 +519,7 @@ export function AssistantPage() {
       });
     } catch (err) {
       setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, rating: message.rating } : m)));
-      toast.error(err instanceof ApiError ? err.message : "Your rating could not be saved.");
+      reportActionError(err, "Your rating could not be saved.");
     }
   };
 

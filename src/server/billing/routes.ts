@@ -6,9 +6,11 @@ import { currentUser } from "../lib/guards";
 import { clientIp, type AppEnv } from "../http/app";
 import { rateLimit } from "../lib/ratelimit";
 import { recordAudit } from "../lib/audit";
+import { LINTEL_PLAN } from "../../shared/features";
 import {
   cancelSubscription,
   getBillingSnapshot,
+  getSubscription,
   initializeCheckout,
   initializeDirectDebit,
   isSubscriptionActive,
@@ -102,6 +104,44 @@ export function registerBillingRoutes(app: Hono<AppEnv>) {
   for (const p of ["/api/billing", "/api/billing/status", "/api/subscription", "/api/subscriptions"]) {
     app.get(p, billingStatus);
   }
+
+  /**
+   * Subscription state for the app shell and the paywall.
+   *
+   * Read-only and provider-free: it never asks Paystack and never creates a
+   * plan, so every page can load it without a side effect. Prices come from the
+   * local plan row, with the published plan as the fallback.
+   */
+  app.get("/api/billing/access", async (c) => {
+    const user = currentUser(c);
+    const sub = await getSubscription(user.id);
+    const planRow = await getDb().get<any>(
+      "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = 'monthly'",
+      LINTEL_PLAN.currency,
+      LINTEL_PLAN.amountMinor,
+    );
+    const active = isSubscriptionActive(sub);
+    const stored = sub?.status ?? "unpaid";
+    // A cancelled subscription past its paid period reads as expired, which is
+    // the state the person experiences.
+    const status = stored === "cancelled" && !active ? "expired" : stored;
+    return c.json({
+      status,
+      active,
+      graceUntil: sub?.grace_until ?? null,
+      currentPeriodEnd: sub?.current_period_end ?? null,
+      cancelAtPeriodEnd: Boolean(sub?.cancel_at_period_end),
+      plan: {
+        currency: LINTEL_PLAN.currency,
+        amountMinor: LINTEL_PLAN.amountMinor,
+        interval: LINTEL_PLAN.interval,
+        label: LINTEL_PLAN.label,
+        // A plan Paystack rejected is never offered.
+        available: Boolean(planRow?.paystack_plan_code) && !planRow?.last_error,
+        error: planRow?.last_error || null,
+      },
+    });
+  });
 
   async function checkout(c: any) {
     const user = currentUser(c);

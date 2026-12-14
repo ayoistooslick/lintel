@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ExternalLink, Plus } from "lucide-react";
-import { api, ApiError, useApi } from "../lib/api";
-import { Button, Card, EmptyState, ErrorBanner, Field, Input, Select, Spinner, StatusPill, timeAgo } from "../components/ui";
+import { api, useApi } from "../lib/api";
+import { Button, Card, EmptyState, ErrorBanner, Field, Input, Select, Spinner, StatusPill, SubscriptionWarning, timeAgo } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
-import { toast } from "../components/Toast";
+import { toast, reportActionError } from "../components/Toast";
+import { PaidLock, useSubscriptionGate } from "../components/SubscriptionGate";
 import type { InstanceDto, JobDto } from "../shared/types";
 
 export function HostingPage() {
@@ -17,12 +18,12 @@ export function HostingPage() {
   const [version, setVersion] = useState("");
   const [busy, setBusy] = useState(false);
   const [deployJob, setDeployJob] = useState<JobDto | null>(null);
+  const { gate, active, loading: accessLoading } = useSubscriptionGate();
 
   const instances = data?.instances ?? [];
   const deploying = instances.filter((i) => i.status === "deploying" || i.status === "deleting");
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  const createTournament = async () => {
     setBusy(true);
     try {
       const res = await api.post<{ instance: InstanceDto; job: JobDto }>("/api/instances", {
@@ -36,11 +37,23 @@ export function HostingPage() {
       setName("");
       setSlug("");
       refresh();
+      toast.success("Tournament created. Your Tabbycat site is being prepared.");
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "The tournament could not be created. Check your connection and try again.");
+      reportActionError(
+        err,
+        "The tournament could not be created. Check your connection and try again.",
+        () => void createTournament(),
+      );
     } finally {
       setBusy(false);
     }
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    // Check access before the request. The form and everything typed in it stay
+    // exactly where they are, so dismissing the explanation loses nothing.
+    await gate("tournament.create", createTournament);
   };
 
   return (
@@ -53,11 +66,17 @@ export function HostingPage() {
         <Button onClick={() => setShowCreate((v) => !v)}>
           <Plus className="h-4 w-4" />
           New tournament
+          <PaidLock className="text-haze" />
         </Button>
       </div>
 
       {showCreate && (
         <Card title="Create a tournament">
+          {!active && !accessLoading && (
+            <div className="mb-3">
+              <SubscriptionWarning message="You can fill this in now. Creating the tournament needs an active Lintel Pro plan. We will show the plan before anything is sent." />
+            </div>
+          )}
           <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
             <Field label="Tournament name" hint="Up to 25 characters.">
               <Input value={name} onChange={(e) => setName(e.target.value)} required placeholder="Northern Open 2026" maxLength={25} />

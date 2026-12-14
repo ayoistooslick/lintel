@@ -4,6 +4,8 @@ import { BrowserRouter } from "react-router-dom";
 import "./index.css";
 import { App } from "./App";
 import { AuthProvider } from "./lib/auth";
+import { SubscriptionProvider } from "./lib/subscription";
+import { SubscriptionGateProvider } from "./components/SubscriptionGate";
 import { Toaster } from "./components/Toast";
 
 const root = document.getElementById("root");
@@ -13,8 +15,12 @@ createRoot(root).render(
   <StrictMode>
     <BrowserRouter>
       <AuthProvider>
-        <App />
-        <Toaster />
+        <SubscriptionProvider>
+          <SubscriptionGateProvider>
+            <App />
+            <Toaster />
+          </SubscriptionGateProvider>
+        </SubscriptionProvider>
       </AuthProvider>
     </BrowserRouter>
   </StrictMode>,

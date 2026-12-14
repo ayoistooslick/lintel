@@ -222,3 +222,77 @@ h6 {
     font-family: var(--ui-mono);
   }
 }
+
+/*
+  Sonner: keep the toast surface inside Lintel's palette. The wrapper sets the
+  shared values, so success, error, warning and info read as one family.
+*/
+[data-sonner-toaster] {
+  --normal-bg: var(--surface-2);
+  --normal-border: var(--border-strong);
+  --normal-text: var(--text-1);
+  --success-bg: var(--surface-2);
+  --success-border: var(--border-strong);
+  --success-text: var(--text-1);
+  --error-bg: var(--surface-2);
+  --error-border: var(--danger-600);
+  --error-text: var(--text-1);
+  --warning-bg: var(--surface-2);
+  --warning-border: var(--warn-500);
+  --warning-text: var(--text-1);
+  --info-bg: var(--surface-2);
+  --info-border: var(--border-strong);
+  --info-text: var(--text-1);
+  font-family: var(--ui-sans);
+}
+
+[data-sonner-toast][data-styled="true"] {
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+[data-sonner-toast] [data-title] {
+  font-weight: 500;
+}
+
+/* Lintel's close control belongs on the right, like the rest of the app. */
+[data-sonner-toast] [data-close-button] {
+  left: auto !important;
+  right: 0 !important;
+  transform: translate(35%, -35%) !important;
+  color: var(--text-2) !important;
+  background: var(--surface-3) !important;
+  border-color: var(--border-strong) !important;
+}
+
+/* The paywall sheet rises from the bottom on phones and fades in on desktop. */
+@keyframes lintel-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.lintel-sheet {
+  animation: lintel-sheet-in 160ms ease-out;
+}
+
+@media (max-width: 639px) {
+  .lintel-sheet {
+    animation-name: lintel-sheet-up;
+  }
+  @keyframes lintel-sheet-up {
+    from {
+      opacity: 0.6;
+      transform: translateY(100%);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}

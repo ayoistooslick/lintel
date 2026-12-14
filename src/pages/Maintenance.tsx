@@ -15,7 +15,8 @@ import {
   timeAgo,
 } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
-import { toast } from "../components/Toast";
+import { toast, reportActionError } from "../components/Toast";
+import { useSubscriptionGate } from "../components/SubscriptionGate";
 import type { BackupDto, HealthCheckItem, HealthReport, InstanceDto, JobDto, MaintenanceTaskDto, ScheduleDto } from "../shared/types";
 
 /** Plain-English names for background operations, so the log is readable. */
@@ -87,6 +88,7 @@ export function MaintenancePage() {
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<HealthReport | null>(null);
   const [checking, setChecking] = useState(false);
+  const { gate } = useSubscriptionGate();
   // Message to show once the running job genuinely finishes.
   const pendingSuccess = useRef<string | null>(null);
 
@@ -117,7 +119,7 @@ export function MaintenancePage() {
       instances.refresh();
       tasks.refresh();
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "The health check could not run. Try again.");
+      reportActionError(err, "The health check could not run. Try again.");
     } finally {
       setChecking(false);
     }
@@ -137,24 +139,30 @@ export function MaintenancePage() {
    * Start a background operation. `success` is only shown after the job itself
    * reports success, so the page never claims something worked before it did.
    */
-  const runJob = (path: string, body: unknown, success: string) => {
-    setBusy(true);
-    pendingSuccess.current = success;
-    api
-      .post<{ job: JobDto }>(path, body)
-      .then((res) => setActiveJob(res.job))
-      .catch((err) => {
-        pendingSuccess.current = null;
-        toast.error(
-          err instanceof ApiError
-            ? err.message
-            : "That action could not be started. Check your connection, then try again.",
-        );
-      })
-      .finally(() => {
-        setBusy(false);
-        setTimeout(refreshAll, 1000);
-      });
+  const runJob = async (path: string, body: unknown, success: string) => {
+    const feature = path.includes("/update")
+      ? "maintenance.update"
+      : path.includes("/restore")
+        ? "maintenance.restore"
+        : "maintenance.backup";
+    await gate(feature, () => {
+      setBusy(true);
+      pendingSuccess.current = success;
+      api
+        .post<{ job: JobDto }>(path, body)
+        .then((res) => setActiveJob(res.job))
+        .catch((err) => {
+          pendingSuccess.current = null;
+          reportActionError(
+            err,
+            "That action could not be started. Check your connection, then try again.",
+          );
+        })
+        .finally(() => {
+          setBusy(false);
+          setTimeout(refreshAll, 1000);
+        });
+    });
   };
 
   if (instances.loading) return <Spinner label="Loading instances…" />;
@@ -498,23 +506,24 @@ export function MaintenancePage() {
                 const taken = target.label
                   ? `${target.label} (${timeAgo(target.createdAt)})`
                   : timeAgo(target.createdAt);
-                setBusy(true);
-                pendingSuccess.current = `Restored the backup from ${taken}. Your tournament is running on it now.`;
-                api
-                  .post<{ job: JobDto }>(`/api/backups/${target.id}/restore`, { confirm: instance.slug })
-                  .then((res) => setActiveJob(res.job))
-                  .catch((err) => {
-                    pendingSuccess.current = null;
-                    toast.error(
-                      err instanceof ApiError
-                        ? err.message
-                        : "The restore could not be started. Your tournament is unchanged — try again.",
-                    );
-                  })
-                  .finally(() => {
-                    setBusy(false);
-                    setRestoreTarget(null);
-                  });
+                setRestoreTarget(null);
+                void gate("maintenance.restore", () => {
+                  setBusy(true);
+                  pendingSuccess.current = `Restored the backup from ${taken}. Your tournament is running on it now.`;
+                  api
+                    .post<{ job: JobDto }>(`/api/backups/${target.id}/restore`, {
+                      confirm: instance.slug,
+                    })
+                    .then((res) => setActiveJob(res.job))
+                    .catch((err) => {
+                      pendingSuccess.current = null;
+                      reportActionError(
+                        err,
+                        "The restore could not be started. Your tournament is unchanged — try again.",
+                      );
+                    })
+                    .finally(() => setBusy(false));
+                });
               }}
             />
           )}

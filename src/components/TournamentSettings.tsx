@@ -8,7 +8,7 @@ import {
   Settings2,
   XCircle,
 } from "lucide-react";
-import { api, ApiError, useApi, useJob } from "../lib/api";
+import { api, useApi, useJob } from "../lib/api";
 import {
   Badge,
   Button,
@@ -21,7 +21,7 @@ import {
   TextArea,
 } from "./ui";
 import { JobProgress } from "./JobProgress";
-import { toast } from "../components/Toast";
+import { toast, reportActionError } from "../components/Toast";
 import {
   coercePreferenceValue,
   formatPreferenceValue,
@@ -219,7 +219,7 @@ export function TournamentSettings({ instance }: { instance: InstanceDto }) {
           toast.error("Some values need fixing before this can be saved. The details are below each setting.");
         }
       } catch (err) {
-        toast.error(err instanceof ApiError ? err.message : "Could not load the check results.");
+        reportActionError(err, "Could not load the check results.");
         setPhase("idle");
       }
     })();
@@ -320,7 +320,7 @@ export function TournamentSettings({ instance }: { instance: InstanceDto }) {
       );
       setJobId(started.job.id);
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not start the check.");
+      reportActionError(err, "Could not start the check.");
       setPhase("idle");
     }
   };
@@ -334,7 +334,7 @@ export function TournamentSettings({ instance }: { instance: InstanceDto }) {
       );
       setJobId(started.job.id);
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not save the changes.");
+      reportActionError(err, "Could not save the changes.");
       setPhase("reviewed");
     }
   };

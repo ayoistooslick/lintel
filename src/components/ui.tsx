@@ -117,6 +117,29 @@ export function SuccessBanner({ message }: { message: string | null | undefined 
   );
 }
 
+/**
+ * A persistent inline note for account or billing states that must stay
+ * visible. Toasts are for transient feedback; this is not.
+ */
+export function SubscriptionWarning({
+  message,
+  action,
+}: {
+  message: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-start gap-2 rounded-md border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm text-amber-500"
+    >
+      <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <span className="min-w-0 flex-1 break-words">{message}</span>
+      {action && <div className="shrink-0">{action}</div>}
+    </div>
+  );
+}
+
 export function Spinner({ label }: { label?: string }) {
   return (
     <div className="flex items-center gap-2 text-sm text-haze">

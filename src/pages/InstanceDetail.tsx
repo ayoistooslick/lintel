@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Eye, EyeOff, KeyRound, LayoutDashboard, LogIn, Power, RotateCw, Settings2, Trash2 } from "lucide-react";
-import { api, ApiError, useApi } from "../lib/api";
+import { api, useApi } from "../lib/api";
 import { Button, Card, ConfirmDialog, ErrorBanner, KeyValue, Spinner, StatusPill, timeAgo } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
-import { toast } from "../components/Toast";
+import { toast, reportActionError } from "../components/Toast";
+import { useSubscriptionGate } from "../components/SubscriptionGate";
 import type { InstanceDto, JobDto } from "../shared/types";
 
 function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
@@ -43,32 +44,37 @@ export function InstanceDetailPage() {
   const [deleting, setDeleting] = useState(false);
 
   const instance = data?.instance;
+  const { gate } = useSubscriptionGate();
 
   const runAction = async (action: "start" | "stop" | "restart" | "redeploy") => {
     if (!id) return;
-    setBusyAction(action);
-    try {
-      const res = await api.post<{ job: JobDto }>(`/api/instances/${id}/actions`, { action });
-      setActiveJobId(res.job.id);
-      refresh();
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "That action could not be started.");
-    } finally {
-      setBusyAction(null);
-    }
+    await gate("tournament.operate", async () => {
+      setBusyAction(action);
+      try {
+        const res = await api.post<{ job: JobDto }>(`/api/instances/${id}/actions`, { action });
+        setActiveJobId(res.job.id);
+        refresh();
+      } catch (err) {
+        reportActionError(err, "That action could not be started.");
+      } finally {
+        setBusyAction(null);
+      }
+    });
   };
 
   const togglePublic = async () => {
     if (!instance || busyAction !== null) return;
-    setBusyAction("visibility");
-    try {
-      await api.patch(`/api/instances/${instance.id}`, { isPublic: !instance.isPublic });
-      refresh();
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not change who can view this tournament.");
-    } finally {
-      setBusyAction(null);
-    }
+    await gate("tournament.settings", async () => {
+      setBusyAction("visibility");
+      try {
+        await api.patch(`/api/instances/${instance.id}`, { isPublic: !instance.isPublic });
+        refresh();
+      } catch (err) {
+        reportActionError(err, "Could not change who can view this tournament.");
+      } finally {
+        setBusyAction(null);
+      }
+    });
   };
 
   /**
@@ -81,16 +87,18 @@ export function InstanceDetailPage() {
    * refuses a new tab the form opens in the current one; either way the
    * tournament (or a clear error page) loads instead of the Lintel dashboard.
    */
-  const openTabbycat = () => {
+  const openTabbycat = async () => {
     if (!instance) return;
-    const form = document.createElement("form");
-    form.method = "POST";
-    form.action = `/api/instances/${instance.id}/tabbycat-open`;
-    form.target = "_blank";
-    form.style.display = "none";
-    document.body.appendChild(form);
-    form.submit();
-    form.remove();
+    await gate("tournament.signin", () => {
+      const form = document.createElement("form");
+      form.method = "POST";
+      form.action = `/api/instances/${instance.id}/tabbycat-open`;
+      form.target = "_blank";
+      form.style.display = "none";
+      document.body.appendChild(form);
+      form.submit();
+      form.remove();
+    });
   };
 
   const resetAdminPassword = async () => {
@@ -103,7 +111,7 @@ export function InstanceDetailPage() {
       toast.success(res.message);
       setShowReset(false);
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Could not reset the administrator password.");
+      reportActionError(err, "Could not reset the administrator password.");
     } finally {
       setBusyAction(null);
     }
@@ -111,20 +119,22 @@ export function InstanceDetailPage() {
 
   const confirmDelete = async () => {
     if (!instance) return;
-    setBusyAction("delete");
-    try {
-      const res = await api.del<{ job: JobDto }>(`/api/instances/${instance.id}`, {
-        confirm: instance.slug,
-      });
-      setActiveJobId(res.job.id);
-      setShowDelete(false);
-      setDeleting(true);
-    } catch (err) {
-      setShowDelete(false);
-      toast.error(err instanceof ApiError ? err.message : "The tournament could not be deleted.");
-    } finally {
-      setBusyAction(null);
-    }
+    await gate("tournament.delete", async () => {
+      setBusyAction("delete");
+      try {
+        const res = await api.del<{ job: JobDto }>(`/api/instances/${instance.id}`, {
+          confirm: instance.slug,
+        });
+        setActiveJobId(res.job.id);
+        setShowDelete(false);
+        setDeleting(true);
+      } catch (err) {
+        setShowDelete(false);
+        reportActionError(err, "The tournament could not be deleted.");
+      } finally {
+        setBusyAction(null);
+      }
+    });
   };
 
   if (loading && !instance) return <Spinner label="Loading tournament…" />;
@@ -595,7 +605,7 @@ export function InstanceDetailPage() {
                 setShowUpdate(false);
               })
               .catch((err) =>
-                toast.error(err instanceof ApiError ? err.message : "The update could not be started."),
+                reportActionError(err, "The update could not be started."),
               )
               .finally(() => setBusyAction(null));
           }}

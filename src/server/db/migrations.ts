@@ -333,4 +333,32 @@ CREATE TABLE IF NOT EXISTS billing_webhook_events (
 CREATE INDEX IF NOT EXISTS idx_billing_webhook_events_type ON billing_webhook_events(event_type, processed_at);
 `,
   },
+  {
+    version: 3,
+    name: "billing_direct_debit_and_plan_errors",
+    sql: `
+-- How the customer pays: card checkout or a Nigerian bank direct debit mandate.
+ALTER TABLE billing_subscriptions
+  ADD COLUMN IF NOT EXISTS payment_method TEXT NOT NULL DEFAULT 'card',
+  ADD COLUMN IF NOT EXISTS mandate_reference TEXT,
+  -- pending | created | active | failed | inactive. A mandate being active is
+  -- never enough for access; a successful payment is still required.
+  ADD COLUMN IF NOT EXISTS mandate_status TEXT,
+  ADD COLUMN IF NOT EXISTS paystack_authorization_code TEXT,
+  ADD COLUMN IF NOT EXISTS paystack_customer_id TEXT,
+  ADD COLUMN IF NOT EXISTS mandate_bank TEXT,
+  ADD COLUMN IF NOT EXISTS mandate_last4 TEXT,
+  ADD COLUMN IF NOT EXISTS mandate_activated_at BIGINT;
+CREATE INDEX IF NOT EXISTS idx_billing_subscriptions_mandate
+  ON billing_subscriptions(mandate_reference);
+CREATE INDEX IF NOT EXISTS idx_billing_subscriptions_authorization
+  ON billing_subscriptions(paystack_authorization_code);
+
+-- The last provider failure is kept with the plan, so a rejected plan is never
+-- reported as available just because this request did not retry the call.
+ALTER TABLE billing_plans
+  ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS last_error_at BIGINT;
+`,
+  },
 ];

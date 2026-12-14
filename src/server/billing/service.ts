@@ -44,9 +44,15 @@ const STAGE_LABELS: Record<string, string> = {
   plan_create: "creating the payment plan",
   plan_list: "reading the payment plans",
   plan_lookup: "checking the payment plan",
+  balance_lookup: "reading the account balances",
   transaction_initialize: "starting the payment",
   transaction_verify: "verifying the payment",
+  mandate_create: "starting the bank mandate",
+  mandate_verify: "checking the bank mandate",
+  subscription_create: "starting the recurring subscription",
   subscription_disable: "stopping the subscription",
+  subscription_enable: "restarting the subscription",
+  authorization_deactivate: "cancelling the bank mandate",
 };
 
 /** Remove customer data and credential-looking values from provider text. */
@@ -65,6 +71,8 @@ export interface PlanRow {
   name: string;
   paystack_plan_code: string | null;
   paystack_plan_id: string | null;
+  last_error: string;
+  last_error_at: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -79,6 +87,14 @@ export interface SubscriptionRow {
   paystack_customer_code: string | null;
   paystack_subscription_code: string | null;
   paystack_email_token: string | null;
+  payment_method: string;
+  mandate_reference: string | null;
+  mandate_status: string | null;
+  paystack_authorization_code: string | null;
+  paystack_customer_id: string | null;
+  mandate_bank: string | null;
+  mandate_last4: string | null;
+  mandate_activated_at: number | null;
   status: string;
   current_period_start: number | null;
   current_period_end: number | null;
@@ -187,6 +203,56 @@ async function paystackRequest<T = any>(
 export interface PlanSyncError {
   currency: string;
   message: string;
+  /** The step that failed, for example "plan_create". */
+  stage?: string;
+  httpStatus?: number | null;
+  /** The sentence Paystack returned, already sanitized. */
+  providerMessage?: string;
+  /** A merchant-account requirement that no code change can satisfy. */
+  accountRequirement?: string | null;
+}
+
+/**
+ * Paystack enables each settlement currency per business. A plan in a currency
+ * the business cannot settle is refused before it is created, and no request
+ * shape can change that. Name the requirement instead of guessing.
+ */
+export function currencyRequirementNote(
+  currency: string,
+  providerMessage: string,
+  accountCurrencies: string[] = [],
+): string | null {
+  if (currency !== "USD") return null;
+  const enabled = accountCurrencies.includes("USD");
+  if (/currency not supported|unsupported currency|currency.*not (enabled|supported)/i.test(providerMessage)) {
+    return (
+      "USD is not enabled for this Paystack business." +
+      (accountCurrencies.length > 0 ? ` The account currently settles in ${accountCurrencies.join(", ")}.` : "") +
+      " Paystack must approve USD for the merchant account before a USD plan can exist. Add a USD domiciliary account (for a Nigeria-based business, a Zenith Bank USD account) under Settings → Accounts → Add USD account in the Paystack dashboard; Paystack reviews it within 24 hours and then enables USD. Accepting international card payments alone does not enable USD."
+    );
+  }
+  if (!enabled && accountCurrencies.length > 0) {
+    return `Paystack reports no USD settlement for this business (current: ${accountCurrencies.join(", ")}). Add a USD domiciliary account under Settings → Accounts in the Paystack dashboard; international card acceptance alone does not enable USD.`;
+  }
+  return null;
+}
+
+/** Currencies this Paystack business can settle. An empty list means unknown. */
+async function paystackAccountCurrencies(): Promise<string[]> {
+  try {
+    const data = await paystackRequest<any>("/balance", "GET", undefined, { stage: "balance_lookup" });
+    const rows = Array.isArray(data) ? data : [];
+    return [
+      ...new Set(
+        rows
+          .map((row: any) => String(row?.currency ?? "").toUpperCase())
+          .filter((code: string) => code !== ""),
+      ),
+    ];
+  } catch (err) {
+    log.warn("could not read the paystack account currencies", { message: errorMessage(err) });
+    return [];
+  }
 }
 
 export interface PlanSyncResult {
@@ -251,7 +317,7 @@ async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
       const code = data?.plan_code ?? data?.planCode ?? null;
       if (!code) throw new Error(`Paystack did not return a plan code for ${def.currency}`);
       await getDb().run(
-        "UPDATE billing_plans SET paystack_plan_code = ?, paystack_plan_id = ?, updated_at = ? WHERE id = ?",
+        "UPDATE billing_plans SET paystack_plan_code = ?, paystack_plan_id = ?, last_error = '', last_error_at = NULL, updated_at = ? WHERE id = ?",
         code,
         data?.id ?? null,
         now(),
@@ -284,7 +350,7 @@ async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
       if (match) {
         const code = match.plan_code ?? match.planCode ?? null;
         await getDb().run(
-          "UPDATE billing_plans SET paystack_plan_code = ?, paystack_plan_id = ?, updated_at = ? WHERE id = ?",
+          "UPDATE billing_plans SET paystack_plan_code = ?, paystack_plan_id = ?, last_error = '', last_error_at = NULL, updated_at = ? WHERE id = ?",
           code,
           match.id ?? null,
           now(),
@@ -299,9 +365,30 @@ async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
         const lookupNote = lookupError
           ? ` Existing-plan lookup also failed: ${errorMessage(lookupError)}`
           : " No existing plan matched this currency, amount and interval.";
-        throw new Error(
-          `Paystack plan creation failed for ${def.currency}: ${errorMessage(createErr)}.${lookupNote}`,
-        );
+        const providerMessage = errorMessage(createErr);
+        const currencies = await paystackAccountCurrencies();
+        const requirement = currencyRequirementNote(def.currency, providerMessage, currencies);
+        const message = `Paystack plan creation failed for ${def.currency}: ${providerMessage}.${lookupNote}${
+          requirement ? ` ${requirement}` : ""
+        }`;
+        // Keep the failure with the plan so a later status request does not
+        // report the plan as available when Paystack rejected it.
+        await getDb()
+          .run(
+            "UPDATE billing_plans SET last_error = ?, last_error_at = ?, updated_at = ? WHERE id = ?",
+            message,
+            now(),
+            now(),
+            row.id,
+          )
+          .catch(() => undefined);
+        log.error("paystack plan unavailable", {
+          currency: def.currency,
+          amountMinor: def.amountMinor,
+          accountCurrencies: currencies,
+          accountRequirement: requirement,
+        });
+        throw new Error(message);
       }
     }
     row = await getDb().get<PlanRow>("SELECT * FROM billing_plans WHERE id = ?", row.id);
@@ -426,8 +513,19 @@ export async function syncPlans(): Promise<PlanSyncResult> {
       plans.push(await syncPlanOnce(def));
     } catch (err) {
       const message = errorMessage(err);
+      const details =
+        err instanceof AppError
+          ? (err.details as { stage?: string; httpStatus?: number | null; providerMessage?: string } | undefined)
+          : undefined;
       log.error("billing plan sync failed", { currency: def.currency, message });
-      errors.push({ currency: def.currency, message });
+      errors.push({
+        currency: def.currency,
+        message,
+        stage: details?.stage,
+        httpStatus: details?.httpStatus ?? null,
+        providerMessage: details?.providerMessage,
+        accountRequirement: currencyRequirementNote(def.currency, details?.providerMessage ?? message),
+      });
       // Show the local price even when the provider rejected the plan.
       const fallback = await getDb()
         .get<PlanRow>(
@@ -436,7 +534,14 @@ export async function syncPlans(): Promise<PlanSyncResult> {
           def.amountMinor,
         )
         .catch(() => null);
-      if (fallback) plans.push(fallback);
+      if (fallback) {
+        plans.push(fallback);
+        // A stored failure is still a real failure on this request. Surface it
+        // even when the provider call was skipped for another reason.
+        if (fallback.last_error && !errors.some((item) => item.currency === fallback!.currency)) {
+          errors.push({ currency: fallback.currency, message: fallback.last_error });
+        }
+      }
     }
   }
   return { plans, errors };
@@ -504,6 +609,9 @@ interface CheckoutReservation {
     amountMinor: number;
     checkoutReference: string | null;
     status: string;
+    paymentMethod: string;
+    mandateReference: string | null;
+    mandateStatus: string | null;
   } | null;
 }
 
@@ -512,7 +620,8 @@ interface CheckoutReservation {
  *
  * The user row is locked for the length of the transaction, so two clicks
  * cannot both create a pending subscription. Only a live or recently started
- * subscription blocks the attempt; a stale pending row is reused.
+ * subscription blocks the attempt; a stale or failed attempt is reused, so a
+ * rejected provider request never blocks a retry.
  */
 async function reserveCheckout(
   user: UserRow,
@@ -520,6 +629,7 @@ async function reserveCheckout(
   plan: PlanRow,
   reference: string,
   ts: number,
+  paymentMethod: "card" | "direct_debit" = "card",
 ): Promise<CheckoutReservation> {
   return transaction(async (tx) => {
     await tx.run("SELECT pg_advisory_xact_lock(hashtext(?))", `lintel-checkout:${user.id}`);
@@ -530,12 +640,23 @@ async function reserveCheckout(
     if (existing && isSubscriptionActive(existing)) {
       throw conflict("An active subscription already exists for this account");
     }
+    // A failed mandate is a finished attempt, not a checkout in progress.
+    const retryable = existing?.mandate_status === "failed" || existing?.mandate_status === "inactive";
     if (
       existing &&
       existing.status === "pending" &&
+      !retryable &&
       ts - Number(existing.updated_at ?? 0) < CHECKOUT_IN_PROGRESS_MS
     ) {
       throw conflict("A checkout is already in progress. Finish it or try again in a few minutes.");
+    }
+    if (
+      existing &&
+      existing.payment_method === "direct_debit" &&
+      existing.mandate_status === "active" &&
+      !existing.paystack_subscription_code
+    ) {
+      throw conflict("A bank mandate is already approved. Open billing again to activate it.");
     }
 
     const subId = existing ? existing.id : newId("sub");
@@ -551,25 +672,35 @@ async function reserveCheckout(
       );
       await tx.run(
         `UPDATE billing_subscriptions
-         SET plan_id = ?, currency = ?, amount_minor = ?, checkout_reference = ?, status = 'pending', updated_at = ?
+         SET plan_id = ?, currency = ?, amount_minor = ?, checkout_reference = ?, status = 'pending',
+             payment_method = ?, mandate_reference = NULL,
+             mandate_status = ?, paystack_authorization_code = NULL, paystack_customer_code = NULL,
+             paystack_subscription_code = NULL, paystack_email_token = NULL, mandate_bank = NULL,
+             mandate_last4 = NULL, mandate_activated_at = NULL,
+             current_period_start = NULL, current_period_end = NULL, next_payment_date = NULL,
+             grace_until = NULL, updated_at = ?
          WHERE id = ?`,
         plan.id,
         currency,
         plan.amount_minor,
         reference,
+        paymentMethod,
+        paymentMethod === "direct_debit" ? "requested" : null,
         ts,
         subId,
       );
     } else {
       await tx.run(
-        `INSERT INTO billing_subscriptions (id, user_id, plan_id, currency, amount_minor, checkout_reference, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+        `INSERT INTO billing_subscriptions (id, user_id, plan_id, currency, amount_minor, checkout_reference, status, payment_method, mandate_status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
         subId,
         user.id,
         plan.id,
         currency,
         plan.amount_minor,
         reference,
+        paymentMethod,
+        paymentMethod === "direct_debit" ? "requested" : null,
         ts,
         ts,
       );
@@ -585,7 +716,13 @@ async function reserveCheckout(
       currency,
       ts,
     );
-    log.info("checkout attempt recorded", { userId: user.id, currency, reference, reusedSubscription: Boolean(existing) });
+    log.info("checkout attempt recorded", {
+      userId: user.id,
+      currency,
+      reference,
+      method: paymentMethod,
+      reusedSubscription: Boolean(existing),
+    });
     return {
       userId: user.id,
       subscriptionId: subId,
@@ -598,6 +735,9 @@ async function reserveCheckout(
             amountMinor: existing.amount_minor,
             checkoutReference: existing.checkout_reference,
             status: existing.status,
+            paymentMethod: existing.payment_method,
+            mandateReference: existing.mandate_reference,
+            mandateStatus: existing.mandate_status,
           }
         : null,
     };
@@ -626,13 +766,17 @@ async function releaseCheckout(reservation: CheckoutReservation, failure: unknow
         const prev = reservation.previous;
         await tx.run(
           `UPDATE billing_subscriptions
-           SET plan_id = ?, currency = ?, amount_minor = ?, checkout_reference = ?, status = ?, updated_at = ?
+           SET plan_id = ?, currency = ?, amount_minor = ?, checkout_reference = ?, status = ?,
+               payment_method = ?, mandate_reference = ?, mandate_status = ?, updated_at = ?
            WHERE id = ? AND status = 'pending'`,
           prev.planId,
           prev.currency,
           prev.amountMinor,
           prev.checkoutReference,
           prev.status,
+          prev.paymentMethod,
+          prev.mandateReference,
+          prev.mandateStatus,
           now(),
           reservation.subscriptionId,
         );
@@ -648,37 +792,63 @@ async function releaseCheckout(reservation: CheckoutReservation, failure: unknow
   }
 }
 
-export async function initializeCheckout(
-  user: UserRow,
-  currency: string,
-): Promise<{ authorizationUrl: string; reference: string; accessCode: string | null }> {
-  if (!["USD", "NGN"].includes(currency)) throw validationFailed("Unsupported currency");
+export interface CheckoutStart {
+  authorizationUrl: string;
+  reference: string;
+  accessCode: string | null;
+  /** card or direct_debit; the client shows the matching follow-up. */
+  method: "card" | "direct_debit";
+  /** True when the customer must approve a bank mandate before any charge. */
+  mandate: boolean;
+}
+
+/** Guard the provider rule: only alphanumerics and - . = are accepted. */
+function guardReference(reference: string): void {
+  if (!isValidPaystackReference(reference)) {
+    throw new AppError("internal", "Could not build a Paystack transaction reference");
+  }
+}
+
+/**
+ * Read the plan and confirm Paystack still knows the stored code. A plan that
+ * the provider rejected must not reach a checkout request.
+ */
+async function usablePlan(currency: string): Promise<PlanRow> {
   const def = BILLING_PLANS.find((p) => p.currency === currency)!;
   const sync = await syncPlans();
   const plan = await getPlan(currency);
   const planProblem = await planCodeProblem(plan, def);
   if (planProblem) {
-    const providerError = sync.errors.find((item) => item.currency === currency)?.message;
+    const storedProviderError = sync.errors.find((item) => item.currency === currency)?.message;
     log.error("checkout blocked: plan not usable", {
       currency,
       planCode: plan.paystack_plan_code ?? null,
       planProblem,
-      providerError: providerError ?? null,
+      providerError: storedProviderError ?? null,
     });
-    throw serviceUnavailable(providerError ?? planProblem, {
+    throw serviceUnavailable(storedProviderError ?? planProblem, {
       stage: "plan_lookup",
       currency,
       providerMessage: planProblem,
     });
   }
+  return plan;
+}
+
+/** Start a card checkout through Paystack Checkout. */
+export async function initializeCheckout(
+  user: UserRow,
+  currency: string,
+  method: "card" | "direct_debit" = "card",
+): Promise<CheckoutStart> {
+  if (!["USD", "NGN"].includes(currency)) throw validationFailed("Unsupported currency");
+  if (method === "direct_debit") return initializeDirectDebit(user, currency);
+  const plan = await usablePlan(currency);
 
   const reference = newCheckoutReference();
-  if (!isValidPaystackReference(reference)) {
-    // Guard the provider rule: only alphanumerics and - . = are accepted.
-    throw new AppError("internal", "Could not build a Paystack transaction reference");
-  }
+  guardReference(reference);
   const ts = now();
-  const reservation = await reserveCheckout(user, currency, plan, reference, ts);
+  const reservation = await reserveCheckout(user, currency, plan, reference, ts, "card");
 
   let data: any;
   try {
@@ -716,6 +886,7 @@ export async function initializeCheckout(
   log.info("checkout initialized", {
     userId: user.id,
     currency,
+    method,
     reference,
     planCode: plan.paystack_plan_code,
     amountMinor: plan.amount_minor,
@@ -724,7 +895,282 @@ export async function initializeCheckout(
     authorizationUrl: String(data.authorization_url),
     reference: String(data.reference ?? reference),
     accessCode: data.access_code ?? null,
+    method: "card",
+    mandate: false,
   };
+}
+
+/**
+ * Paystack's standalone Direct Debit flow for Nigeria.
+ *
+ * 1. POST /customer/authorization/initialize with channel=direct_debit gives a
+ *    hosted mandate page. The customer approves it there.
+ * 2. The customer returns to /billing; the mandate is then verified with
+ *    GET /customer/authorization/verify/:reference.
+ * 3. Only when the mandate is active do we attach the customer to the NGN plan
+ *    with POST /subscription and the mandate's authorization code.
+ * 4. Access starts only when the first charge is confirmed (charge.success or
+ *    a verified transaction), never from the mandate alone.
+ *
+ * Direct Debit is a merchant feature: Paystack enables it per business for
+ * Nigerian accounts. A refusal here is reported, not hidden.
+ */
+export async function initializeDirectDebit(user: UserRow, currency: string): Promise<CheckoutStart> {
+  if (currency !== "NGN") {
+    throw validationFailed("Direct Debit is available for Nigerian (NGN) payments only");
+  }
+  const plan = await usablePlan("NGN");
+  const reference = newCheckoutReference();
+  guardReference(reference);
+  const ts = now();
+  const reservation = await reserveCheckout(user, "NGN", plan, reference, ts, "direct_debit");
+
+  let data: any;
+  try {
+    // Hosted mandate page: the customer reviews and approves the debit there.
+    data = await paystackRequest<any>(
+      "/customer/authorization/initialize",
+      "POST",
+      {
+        email: user.email,
+        channel: "direct_debit",
+        callback_url: `${config.baseUrl}/billing?direct_debit=1`,
+        use_hosted_url: true,
+      },
+      { stage: "mandate_create", currency: "NGN" },
+    );
+  } catch (err) {
+    await releaseCheckout(reservation, err);
+    throw err;
+  }
+
+  const redirectUrl = data?.redirect_url ?? data?.authorization_url ?? null;
+  const mandateReference = data?.reference ? String(data.reference) : reference;
+  if (!redirectUrl) {
+    const failure = providerError("Paystack refused starting the bank mandate: no approval URL was returned", {
+      stage: "mandate_create",
+      currency: "NGN",
+      httpStatus: 200,
+      providerMessage: String(data?.status ?? "no redirect_url in the response"),
+    });
+    log.error("paystack mandate initialize returned no redirect url", { reference });
+    await releaseCheckout(reservation, failure);
+    throw failure;
+  }
+
+  // The provider picks the mandate reference, and the callback carries it. Swap
+  // our local placeholder for it so the callback can find this attempt.
+  await transaction(async (tx) => {
+    await tx.run(
+      "UPDATE billing_subscriptions SET mandate_reference = ?, checkout_reference = ?, updated_at = ? WHERE id = ?",
+      mandateReference,
+      mandateReference,
+      now(),
+      reservation.subscriptionId,
+    );
+    await tx.run(
+      "UPDATE billing_payments SET paystack_reference = ? WHERE id = ? AND status = 'pending'",
+      mandateReference,
+      reservation.paymentId,
+    );
+  });
+
+  log.info("direct debit mandate started", {
+    userId: user.id,
+    currency: "NGN",
+    reference: mandateReference,
+    planCode: plan.paystack_plan_code,
+    providerStatus: data?.status ?? null,
+  });
+  return {
+    authorizationUrl: String(redirectUrl),
+    reference: mandateReference,
+    accessCode: data?.access_code ?? null,
+    method: "direct_debit",
+    mandate: true,
+  };
+}
+
+/**
+ * One subscription attach per account at a time. Without this, a webhook and a
+ * page callback that arrive together can both create a Paystack subscription.
+ */
+const attachInFlight = new Map<string, Promise<SubscriptionRow>>();
+
+/**
+ * Attach an authorized mandate to the NGN plan with POST /subscription. This
+ * creates the recurring billing cycle; it does not by itself grant access.
+ */
+async function attachMandateSubscription(sub: SubscriptionRow): Promise<SubscriptionRow> {
+  if (sub.paystack_subscription_code) return sub;
+  if (!sub.paystack_authorization_code || !sub.paystack_customer_code) return sub;
+  const running = attachInFlight.get(sub.user_id);
+  if (running) return running;
+
+  let tracked: Promise<SubscriptionRow>;
+  const run = (async () => {
+    const current = await getSubscription(sub.user_id);
+    if (!current || current.paystack_subscription_code) return current ?? sub;
+    const plan = await getPlan("NGN").catch(() => null);
+    if (!plan?.paystack_plan_code) {
+      log.error("cannot attach the mandate: the NGN plan has no paystack code", { userId: sub.user_id });
+      return current;
+    }
+    const data = await paystackRequest<any>(
+      "/subscription",
+      "POST",
+      {
+        customer: current.paystack_customer_code,
+        plan: plan.paystack_plan_code,
+        // Always name the mandate authorization; Paystack otherwise picks the
+        // customer's most recent authorization, which may be a card.
+        authorization: current.paystack_authorization_code,
+      },
+      { stage: "subscription_create", currency: "NGN" },
+    );
+    const nextRaw = data?.next_payment_date ?? null;
+    const nextPayment = nextRaw ? Date.parse(String(nextRaw)) : null;
+    await getDb().run(
+      `UPDATE billing_subscriptions
+       SET paystack_subscription_code = ?, paystack_email_token = ?, next_payment_date = COALESCE(?, next_payment_date),
+           updated_at = ?
+       WHERE id = ?`,
+      data?.subscription_code ?? null,
+      data?.email_token ?? null,
+      Number.isFinite(nextPayment as number) ? nextPayment : null,
+      now(),
+      current.id,
+    );
+    log.info("direct debit subscription attached", {
+      userId: sub.user_id,
+      planCode: plan.paystack_plan_code,
+      subscriptionCode: data?.subscription_code ?? null,
+      // No access yet: the first charge must still be confirmed.
+    });
+    return (await getSubscription(sub.user_id)) ?? current;
+  })().finally(() => {
+    if (attachInFlight.get(sub.user_id) === tracked) attachInFlight.delete(sub.user_id);
+  });
+  tracked = run;
+  attachInFlight.set(sub.user_id, tracked);
+  return tracked;
+}
+
+export interface MandateVerification {
+  subscription: SubscriptionRow;
+  /** requested | created | active | failed | inactive */
+  mandateStatus: string;
+  /** True only after a confirmed successful payment. */
+  paymentConfirmed: boolean;
+}
+
+/**
+ * Check a mandate directly with Paystack, then attach the plan when it is
+ * active. The browser return alone never counts as approval.
+ */
+export async function verifyDirectDebit(user: UserRow, reference: string): Promise<MandateVerification> {
+  const sub = await getDb().get<SubscriptionRow>(
+    "SELECT * FROM billing_subscriptions WHERE mandate_reference = ? OR checkout_reference = ?",
+    reference,
+    reference,
+  );
+  if (!sub) throw notFound("Bank mandate not found");
+  if (sub.user_id !== user.id) throw forbidden("This mandate does not belong to your account");
+
+  const finish = async (current: SubscriptionRow, mandateStatus: string): Promise<MandateVerification> => ({
+    subscription: current,
+    mandateStatus,
+    paymentConfirmed: current.status === "active",
+  });
+
+  if (sub.mandate_status === "active" && sub.paystack_authorization_code) {
+    const attached = await attachMandateSubscription(sub);
+    return finish(attached, "active");
+  }
+  if (sub.mandate_status === "failed") return finish(sub, "failed");
+
+  const data = await paystackRequest<any>(
+    `/customer/authorization/verify/${encodeURIComponent(reference)}`,
+    "GET",
+    undefined,
+    { stage: "mandate_verify", currency: "NGN" },
+  );
+  const status = String(data?.status ?? "").toLowerCase();
+  if (status === "failed") {
+    await getDb().run(
+      "UPDATE billing_subscriptions SET mandate_status = 'failed', updated_at = ? WHERE id = ?",
+      now(),
+      sub.id,
+    );
+    log.warn("direct debit mandate failed", { userId: user.id });
+    const failed = (await getSubscription(user.id)) ?? sub;
+    return finish(failed, "failed");
+  }
+
+  const authorizationCode = data?.authorization_code ? String(data.authorization_code) : null;
+  if (!authorizationCode) {
+    // Pending: the customer has not approved yet, or the bank is still working
+    // on the activation step. No access and no subscription.
+    return finish(sub, status === "" ? "pending" : status);
+  }
+  const active = data?.active === true;
+  const customerCode =
+    data?.customer?.code ?? data?.customer?.customer_code ?? data?.customer_code ?? sub.paystack_customer_code;
+  await getDb().run(
+    `UPDATE billing_subscriptions
+     SET paystack_authorization_code = ?, paystack_customer_code = COALESCE(?, paystack_customer_code),
+         mandate_status = ?, mandate_bank = COALESCE(?, mandate_bank),
+         mandate_last4 = COALESCE(?, mandate_last4), mandate_activated_at = ?, updated_at = ?
+     WHERE id = ?`,
+    authorizationCode,
+    customerCode,
+    active ? "active" : "created",
+    data?.bank ?? null,
+    data?.last4 ?? null,
+    active ? now() : null,
+    now(),
+    sub.id,
+  );
+  const updated = (await getSubscription(user.id)) ?? sub;
+  if (!active) return finish(updated, "created");
+  try {
+    const attached = await attachMandateSubscription(updated);
+    return finish(attached, "active");
+  } catch (attachErr) {
+    // The mandate is genuinely active; only the plan attach failed. Keep the
+    // status honest, and let the webhook or the next billing page load retry.
+    log.error("could not attach the mandate subscription", {
+      userId: user.id,
+      message: errorMessage(attachErr),
+    });
+    return finish(updated, "active");
+  }
+}
+
+/** Stop the mandate at Paystack and record that it can no longer be charged. */
+async function deactivateMandate(sub: SubscriptionRow): Promise<void> {
+  if (!sub.paystack_authorization_code) return;
+  try {
+    await paystackRequest<any>(
+      "/customer/authorization/deactivate",
+      "POST",
+      { authorization_code: sub.paystack_authorization_code },
+      { stage: "authorization_deactivate", currency: sub.currency },
+    );
+    log.info("direct debit mandate deactivated", { userId: sub.user_id });
+  } catch (err) {
+    // The local state still changes; the provider failure is logged so a
+    // supporter can finish the deactivation on the Paystack dashboard.
+    log.warn("paystack authorization deactivate failed", {
+      userId: sub.user_id,
+      message: errorMessage(err),
+    });
+  }
+  await getDb().run(
+    "UPDATE billing_subscriptions SET mandate_status = 'inactive', updated_at = ? WHERE id = ?",
+    now(),
+    sub.id,
+  );
 }
 
 export async function verifyCheckout(user: UserRow, reference: string): Promise<SubscriptionRow> {
@@ -813,6 +1259,9 @@ export async function cancelSubscription(user: UserRow): Promise<SubscriptionRow
       log.warn("paystack disable failed", { message: err instanceof Error ? err.message : String(err) });
     }
   }
+  // A bank mandate can be charged outside the subscription, so it must be
+  // deactivated at Paystack as well as cancelled locally.
+  if (sub.payment_method === "direct_debit") await deactivateMandate(sub);
   const ts = now();
   await getDb().run(
     `UPDATE billing_subscriptions SET status = 'cancelled', cancel_at_period_end = 1, canceled_at = ?, updated_at = ? WHERE user_id = ?`,
@@ -821,6 +1270,41 @@ export async function cancelSubscription(user: UserRow): Promise<SubscriptionRow
     user.id,
   );
   return (await getSubscription(user.id))!;
+}
+
+/**
+ * Find the attempt a mandate event belongs to. The events carry an
+ * authorization code, a customer code and an email, but no reference.
+ */
+async function findMandateSubscription(data: any): Promise<SubscriptionRow | null> {
+  const authorizationCode = data?.authorization_code ?? data?.authorization?.authorization_code ?? null;
+  if (authorizationCode) {
+    const byAuth = await getDb().get<SubscriptionRow>(
+      "SELECT * FROM billing_subscriptions WHERE paystack_authorization_code = ?",
+      String(authorizationCode),
+    );
+    if (byAuth) return byAuth;
+  }
+  const customerCode = data?.customer?.customer_code ?? data?.customer?.code ?? null;
+  if (customerCode) {
+    const byCustomer = await getDb().get<SubscriptionRow>(
+      "SELECT * FROM billing_subscriptions WHERE paystack_customer_code = ?",
+      String(customerCode),
+    );
+    if (byCustomer) return byCustomer;
+  }
+  const email = typeof data?.customer?.email === "string" ? data.customer.email : null;
+  if (email) {
+    const owner = await getDb().get<{ id: string }>(
+      "SELECT id FROM users WHERE lower(email) = ? ORDER BY created_at ASC LIMIT 1",
+      email.toLowerCase(),
+    );
+    if (owner) {
+      const own = await getSubscription(owner.id);
+      if (own?.payment_method === "direct_debit") return own;
+    }
+  }
+  return null;
 }
 
 function customerCodeFrom(data: any): string | null {
@@ -896,25 +1380,113 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
         if (sub) {
           const ts = now();
           const nextPayment = data?.next_payment_date ? Date.parse(data.next_payment_date) : null;
+          // Identifiers only. A created subscription is not a payment, so this
+          // event never grants access; charge.success does.
           await getDb().run(
             `UPDATE billing_subscriptions
              SET paystack_customer_code = COALESCE(?, paystack_customer_code),
                  paystack_subscription_code = COALESCE(?, paystack_subscription_code),
                  paystack_email_token = COALESCE(?, paystack_email_token),
-                 status = ?,
                  next_payment_date = COALESCE(?, next_payment_date),
-                 current_period_end = COALESCE(?, current_period_end),
                  updated_at = ?
              WHERE id = ?`,
             customerCode,
             subscriptionCode,
             data?.email_token ?? null,
-            String(data?.status ?? "active").toLowerCase() === "active" ? "active" : sub.status,
-            nextPayment,
             nextPayment,
             ts,
             sub.id,
           );
+        }
+        break;
+      }
+      case "direct_debit.authorization.created": {
+        // The customer approved the mandate. It may not be chargeable yet, so
+        // no subscription is attached and no access is granted here.
+        const sub = await findMandateSubscription(data);
+        if (!sub) {
+          log.warn("direct debit approval has no matching subscription", { userIdHint });
+          break;
+        }
+        const ts = now();
+        await getDb().run(
+          `UPDATE billing_subscriptions
+           SET paystack_authorization_code = COALESCE(?, paystack_authorization_code),
+               paystack_customer_code = COALESCE(?, paystack_customer_code),
+               mandate_bank = COALESCE(?, mandate_bank),
+               mandate_last4 = COALESCE(?, mandate_last4),
+               mandate_status = CASE WHEN mandate_status = 'active' THEN 'active' ELSE 'created' END,
+               updated_at = ?
+           WHERE id = ?`,
+          data?.authorization_code ?? null,
+          data?.customer?.code ?? data?.customer?.customer_code ?? null,
+          data?.bank ?? null,
+          data?.last4 ?? null,
+          ts,
+          sub.id,
+        );
+        log.info("direct debit mandate approved", { userId: sub.user_id });
+        break;
+      }
+      case "direct_debit.authorization.active": {
+        const sub = await findMandateSubscription(data);
+        if (!sub) {
+          log.warn("active direct debit mandate has no matching subscription", { userIdHint });
+          break;
+        }
+        // Verify against Paystack before attaching the plan. A webhook can be
+        // replayed or out of order; verification is the authority.
+        let verified: any = null;
+        if (sub.mandate_reference) {
+          try {
+            verified = await paystackRequest<any>(
+              `/customer/authorization/verify/${encodeURIComponent(sub.mandate_reference)}`,
+              "GET",
+              undefined,
+              { stage: "mandate_verify", currency: sub.currency },
+            );
+          } catch (verifyErr) {
+            log.warn("could not verify the mandate on activation; will retry later", {
+              userId: sub.user_id,
+              message: errorMessage(verifyErr),
+            });
+            break;
+          }
+          if (verified?.active !== true) {
+            log.warn("mandate activation webhook arrived before verification", { userId: sub.user_id });
+            break;
+          }
+        }
+        const ts = now();
+        const authorizationCode =
+          verified?.authorization_code ?? data?.authorization_code ?? sub.paystack_authorization_code;
+        await getDb().run(
+          `UPDATE billing_subscriptions
+           SET paystack_authorization_code = COALESCE(?, paystack_authorization_code),
+               paystack_customer_code = COALESCE(?, paystack_customer_code),
+               mandate_status = 'active', mandate_bank = COALESCE(?, mandate_bank),
+               mandate_last4 = COALESCE(?, mandate_last4), mandate_activated_at = COALESCE(mandate_activated_at, ?),
+               updated_at = ?
+           WHERE id = ?`,
+          authorizationCode ?? null,
+          verified?.customer?.code ?? data?.customer?.code ?? data?.customer?.customer_code ?? null,
+          data?.bank ?? null,
+          data?.last4 ?? null,
+          ts,
+          ts,
+          sub.id,
+        );
+        const refreshed = (await getSubscription(sub.user_id)) ?? sub;
+        try {
+          await attachMandateSubscription(refreshed);
+        } catch (attachErr) {
+          // The mandate stays active locally; the callback and the next page
+          // load retry the attach, and the failure is visible in the log.
+          log.error("could not attach the mandate subscription", {
+            userId: sub.user_id,
+            message: errorMessage(attachErr),
+          });
+          throw attachErr;
         }
         break;
       }
@@ -979,12 +1551,40 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
               sub!.id,
             );
           });
+          if (sub) {
+            // The confirmed charge also finishes a mandate awaiting its first
+            // payment. A cancelled mandate is never revived here.
+            await getDb().run(
+              `UPDATE billing_subscriptions
+               SET mandate_status = 'active'
+               WHERE id = ? AND payment_method = 'direct_debit'
+                 AND (mandate_status IS NULL OR mandate_status IN ('requested','created'))`,
+              sub.id,
+            );
+          }
         }
         break;
       }
       case "invoice.payment_failed": {
         const sub = await findSubscriptionByCustomerOrCode(customerCode, subscriptionCode, userIdHint);
         if (sub) {
+          // A first charge that fails (for example a mandate that cannot be
+          // debited) must not turn into a grace period: no payment was ever
+          // made, so there is nothing to be past due on.
+          const paidBefore =
+            sub.status === "active" ||
+            sub.status === "past_due" ||
+            sub.status === "cancelled" ||
+            Boolean(
+              await getDb().get(
+                "SELECT id FROM billing_payments WHERE subscription_id = ? AND status = 'success' LIMIT 1",
+                sub.id,
+              ),
+            );
+          if (!paidBefore) {
+            log.warn("first recurring charge failed before any payment", { userId: sub.user_id });
+            break;
+          }
           const ts = now();
           const grace = ts + GRACE_DAYS * 86400000;
           await getDb().run(
@@ -1021,7 +1621,11 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
           const ts = now();
           const expired = sub.current_period_end !== null && ts > sub.current_period_end;
           await getDb().run(
-            `UPDATE billing_subscriptions SET status=?, canceled_at=COALESCE(canceled_at,?), updated_at=? WHERE id=?`,
+            `UPDATE billing_subscriptions
+             SET status=?, canceled_at=COALESCE(canceled_at,?),
+                 mandate_status = CASE WHEN payment_method = 'direct_debit' THEN 'inactive' ELSE mandate_status END,
+                 updated_at=?
+             WHERE id=?`,
             expired ? "expired" : "cancelled",
             ts,
             ts,
@@ -1035,6 +1639,11 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
       }
     }
   } catch (err) {
+    // Remove the idempotency marker so the provider retry is processed instead
+    // of being dropped as a duplicate.
+    await getDb()
+      .run("DELETE FROM billing_webhook_events WHERE id = ?", eventId)
+      .catch(() => undefined);
     log.error("webhook processing failed", { event, message: err instanceof Error ? err.message : String(err) });
     throw err;
   }
@@ -1057,7 +1666,22 @@ export function normalizeStatus(sub: SubscriptionRow | null): SubscriptionRow | 
 }
 
 export async function getBillingSnapshot(userId: string) {
-  const subRaw = await getSubscription(userId);
+  let subRaw = await getSubscription(userId);
+  // An active mandate whose plan attach failed (for example a bank that is
+  // still settling) is retried when the page loads. This call is guarded and
+  // never grants access; only a confirmed payment does.
+  if (
+    subRaw &&
+    subRaw.payment_method === "direct_debit" &&
+    subRaw.mandate_status === "active" &&
+    !subRaw.paystack_subscription_code
+  ) {
+    try {
+      subRaw = await attachMandateSubscription(subRaw);
+    } catch {
+      // Reported already; the status request must still answer.
+    }
+  }
   const sub = normalizeStatus(subRaw);
   if (sub && sub.status !== subRaw?.status) {
     // Persist expiry lazily.
@@ -1082,6 +1706,10 @@ export function toSubscriptionDto(sub: SubscriptionRow | null) {
     cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
     canceledAt: sub.canceled_at,
     graceUntil: sub.grace_until,
+    paymentMethod: sub.payment_method,
+    mandateStatus: sub.mandate_status,
+    mandateBank: sub.mandate_bank,
+    mandateLast4: sub.mandate_last4,
     paystackSubscriptionCode: sub.paystack_subscription_code,
     paystackCustomerCode: sub.paystack_customer_code,
   };

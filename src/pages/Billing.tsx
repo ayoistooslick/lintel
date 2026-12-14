@@ -14,6 +14,7 @@ interface Plan {
   interval: string;
   name: string;
   available?: boolean;
+  error?: string | null;
 }
 
 interface Subscription {
@@ -29,6 +30,8 @@ interface Subscription {
   cancelAtPeriodEnd: boolean;
   canceledAt: number | null;
   graceUntil: number | null;
+  paymentMethod?: string;
+  mandateStatus?: string | null;
 }
 
 interface Payment {
@@ -77,13 +80,34 @@ export function BillingPage() {
   const payments = data?.payments ?? data?.paymentHistory ?? [];
 
   useEffect(() => {
+    const directDebit = searchParams.get("direct_debit") === "1";
     const ref = searchParams.get("reference") ?? searchParams.get("trxref");
     if (!ref) return;
     setBusy(true);
     void (async () => {
       try {
-        await api.post("/api/billing/verify", { reference: ref });
-        toast.success("Payment verified. Subscription activated.");
+        if (directDebit) {
+          const res = await api.post<{ mandateStatus?: string; paymentConfirmed?: boolean }>(
+            "/api/billing/direct-debit/verify",
+            { reference: ref },
+          );
+          if (res.mandateStatus === "active") {
+            toast.success(
+              res.paymentConfirmed
+                ? "Bank mandate active and payment confirmed."
+                : "Bank mandate approved. Your first payment is processing; access starts when it succeeds.",
+            );
+          } else if (res.mandateStatus === "created") {
+            toast.info("Mandate approved. The bank is still activating it; this can take up to 24 hours.");
+          } else if (res.mandateStatus === "failed") {
+            toast.error("The bank did not approve the mandate. Please try again.");
+          } else {
+            toast.info("The bank mandate is still pending approval.");
+          }
+        } else {
+          await api.post("/api/billing/verify", { reference: ref });
+          toast.success("Payment verified. Subscription activated.");
+        }
         refresh();
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Payment verification failed");
@@ -91,21 +115,22 @@ export function BillingPage() {
         setBusy(false);
         searchParams.delete("reference");
         searchParams.delete("trxref");
+        searchParams.delete("direct_debit");
         setSearchParams(searchParams, { replace: true });
       }
     })();
   }, [searchParams, setSearchParams, refresh]);
 
-  const startCheckout = async (currency: "USD" | "NGN") => {
+  const startCheckout = async (currency: "USD" | "NGN", method: "card" | "direct_debit" = "card") => {
     setBusy(true);
     try {
       const res = await api.post<{ authorizationUrl?: string; checkoutUrl?: string; url?: string }>(
         "/api/billing/checkout",
-        { currency },
+        { currency, method },
       );
       const url = res.authorizationUrl ?? res.checkoutUrl ?? res.url;
       if (!url) throw new Error("No checkout URL returned");
-      toast.info("Checkout started");
+      toast.info(method === "direct_debit" ? "Opening the bank approval page…" : "Checkout started");
       window.location.href = url;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not start checkout");
@@ -153,11 +178,14 @@ export function BillingPage() {
         <>
           {(data.planErrors ?? []).length > 0 && (
             <Card>
-              <p className="text-sm text-amber-400">
-                Some payment options are temporarily unavailable:{" "}
-                {(data.planErrors ?? []).map((item) => item.currency).join(", ")}. You can still use any option
-                shown below.
-              </p>
+              <div className="space-y-1">
+                <p className="text-sm text-amber-400">Some payment options are unavailable:</p>
+                {(data.planErrors ?? []).map((item) => (
+                  <p key={item.currency} className="text-xs text-haze">
+                    {item.message}
+                  </p>
+                ))}
+              </div>
             </Card>
           )}
 
@@ -202,6 +230,15 @@ export function BillingPage() {
               </div>
             )}
 
+            {subscription?.paymentMethod === "direct_debit" && (
+              <p className="text-sm text-haze">
+                Bank mandate: {subscription.mandateStatus ?? "pending"}
+                {subscription.status !== "active"
+                  ? " — access starts after the first successful debit."
+                  : ""}
+              </p>
+            )}
+
             {subscription?.status === "past_due" && (
               <p className="text-sm text-amber-400">
                 Renewal failed. You have a 3-day grace period before access expires.
@@ -215,19 +252,34 @@ export function BillingPage() {
               <p className="text-sm text-haze">Choose a pricing option.</p>
               <div className="grid gap-3 sm:grid-cols-2">
                 {plans.map((plan) => (
-                  <button
-                    key={plan.currency}
-                    type="button"
-                    disabled={busy || plan.available === false}
-                    onClick={() => void startCheckout(plan.currency as "USD" | "NGN")}
-                    className="rounded-lg border border-line-strong bg-ink-850 p-4 text-left hover:bg-ink-800 disabled:opacity-50"
-                  >
-                    <div className="text-sm font-medium text-mist">{plan.name ?? `${plan.currency} plan`}</div>
-                    <div className="mt-1 text-xl font-semibold text-mist">
-                      {formatMoney(plan.amountMinor ?? plan.amount ?? plan.monthlyPrice, plan.currency)}
-                    </div>
-                    <div className="text-xs text-haze">per month · {plan.currency}</div>
-                  </button>
+                  <div key={plan.currency} className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={busy || plan.available === false}
+                      onClick={() => void startCheckout(plan.currency as "USD" | "NGN", "card")}
+                      className="w-full rounded-lg border border-line-strong bg-ink-850 p-4 text-left hover:bg-ink-800 disabled:opacity-50"
+                    >
+                      <div className="text-sm font-medium text-mist">{plan.name ?? `${plan.currency} plan`}</div>
+                      <div className="mt-1 text-xl font-semibold text-mist">
+                        {formatMoney(plan.amountMinor ?? plan.amount ?? plan.monthlyPrice, plan.currency)}
+                      </div>
+                      <div className="text-xs text-haze">per month · {plan.currency} · pay by card</div>
+                    </button>
+                    {plan.currency === "NGN" && (
+                      <button
+                        type="button"
+                        disabled={busy || plan.available === false}
+                        onClick={() => void startCheckout("NGN", "direct_debit")}
+                        className="w-full rounded-lg border border-line-strong bg-ink-850 p-4 text-left hover:bg-ink-800 disabled:opacity-50"
+                      >
+                        <div className="text-sm font-medium text-mist">Direct Debit</div>
+                        <div className="mt-1 text-sm text-haze">
+                          Approve a bank mandate, then pay monthly by direct debit.
+                        </div>
+                      </button>
+                    )}
+                    {plan.error && <p className="text-xs text-amber-400">{plan.error}</p>}
+                  </div>
                 ))}
                 {plans.length === 0 && (
                   <>

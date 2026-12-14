@@ -10,12 +10,14 @@ import {
   cancelSubscription,
   getBillingSnapshot,
   initializeCheckout,
+  initializeDirectDebit,
   isSubscriptionActive,
   normalizeStatus,
   requireActiveSubscription,
   syncPlans,
   toSubscriptionDto,
   verifyCheckout,
+  verifyDirectDebit,
   verifyLegacySignature,
   verifyPaystackSignature,
   handleWebhookEvent,
@@ -24,10 +26,18 @@ import {
 const currencySchema = z.object({
   currency: z.enum(["USD", "NGN"]).optional(),
   plan: z.enum(["USD", "NGN"]).optional(),
+  method: z.enum(["card", "direct_debit"]).optional(),
+  paymentMethod: z.enum(["card", "direct_debit"]).optional(),
 });
 
 function requestedCurrency(body: any): string {
   return (body?.currency ?? body?.plan ?? "USD").toUpperCase();
+}
+
+/** card is the default so existing clients keep working. */
+function requestedMethod(body: any): "card" | "direct_debit" {
+  const value = String(body?.method ?? body?.paymentMethod ?? "card").toLowerCase();
+  return value === "direct_debit" || value === "direct-debit" ? "direct_debit" : "card";
 }
 
 function toPlanDto(plan: any) {
@@ -39,7 +49,11 @@ function toPlanDto(plan: any) {
     interval: plan.interval,
     name: plan.name,
     paystackPlanCode: plan.paystack_plan_code,
-    available: Boolean(plan.paystack_plan_code),
+    // A plan Paystack rejected stays visible with its reason, and is never
+    // reported as available.
+    available: Boolean(plan.paystack_plan_code) && !plan.last_error,
+    error: plan.last_error || null,
+    errorAt: plan.last_error_at ?? null,
   };
 }
 
@@ -100,15 +114,16 @@ export function registerBillingRoutes(app: Hono<AppEnv>) {
     const body = await c.req.json().catch(() => ({}));
     const parsed = currencySchema.safeParse(body ?? {});
     const currency = requestedCurrency(parsed.success ? parsed.data : body);
-    const result = await initializeCheckout(user, currency);
+    const method = requestedMethod(parsed.success ? parsed.data : body);
+    const result = await initializeCheckout(user, currency, method);
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
-      action: "billing.checkout",
+      action: method === "direct_debit" ? "billing.direct_debit" : "billing.checkout",
       targetType: "subscription",
       targetId: user.id,
       ip,
-      meta: { currency },
+      meta: { currency, method },
     });
     return c.json({
       authorizationUrl: result.authorizationUrl,
@@ -116,6 +131,8 @@ export function registerBillingRoutes(app: Hono<AppEnv>) {
       url: result.authorizationUrl,
       reference: result.reference,
       accessCode: result.accessCode,
+      method: result.method,
+      mandate: result.mandate,
     });
   }
 
@@ -140,6 +157,73 @@ export function registerBillingRoutes(app: Hono<AppEnv>) {
   for (const p of ["/api/billing/verify", "/api/billing/verify-transaction", "/api/billing/confirm", "/api/billing/callback"]) {
     app.post(p, verify);
     app.get(p, verify);
+  }
+
+  /** Start a Nigerian bank mandate. It is a separate Paystack flow, not a
+   *  transaction channel on the card checkout. */
+  async function startDirectDebit(c: any) {
+    const user = currentUser(c);
+    const ip = clientIp(c);
+    const rl = rateLimit(`billing-mandate:${user.id}:${ip}`, 10, 60_000);
+    if (!rl.ok) {
+      c.header("Retry-After", String(rl.retryAfterSeconds));
+      return c.json({ error: { code: "rate_limited", message: "Too many mandate attempts" } }, 429);
+    }
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = currencySchema.safeParse(body ?? {});
+    const currency = requestedCurrency(parsed.success ? parsed.data : body);
+    const result = await initializeDirectDebit(user, currency);
+    recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: "billing.direct_debit",
+      targetType: "subscription",
+      targetId: user.id,
+      ip,
+      meta: { currency: "NGN" },
+    });
+    return c.json({
+      authorizationUrl: result.authorizationUrl,
+      checkoutUrl: result.authorizationUrl,
+      url: result.authorizationUrl,
+      reference: result.reference,
+      accessCode: result.accessCode,
+      method: result.method,
+      mandate: result.mandate,
+    });
+  }
+
+  for (const p of ["/api/billing/direct-debit", "/api/billing/direct-debit/start", "/api/billing/mandate"]) {
+    app.post(p, startDirectDebit);
+  }
+
+  /**
+   * The customer returns from the bank approval page. The browser return is
+   * not proof; this re-checks the mandate with Paystack and attaches the plan
+   * only when Paystack says it is active.
+   */
+  async function verifyDirectDebitRoute(c: any) {
+    const user = currentUser(c);
+    const body = await c.req.json().catch(() => ({}));
+    const reference =
+      body?.reference ?? body?.trxref ?? c.req.query("reference") ?? c.req.query("trxref");
+    if (!reference) {
+      return c.json({ error: { code: "validation_failed", message: "reference is required" } }, 422);
+    }
+    const result = await verifyDirectDebit(user, String(reference));
+    return c.json({
+      ok: true,
+      verified: result.mandateStatus === "active",
+      mandateStatus: result.mandateStatus,
+      paymentConfirmed: result.paymentConfirmed,
+      subscription: toSubscriptionDto(result.subscription),
+      status: result.subscription.status,
+    });
+  }
+
+  for (const p of ["/api/billing/direct-debit/verify", "/api/billing/direct-debit/callback"]) {
+    app.post(p, verifyDirectDebitRoute);
+    app.get(p, verifyDirectDebitRoute);
   }
 
   async function cancel(c: any) {

@@ -56,6 +56,14 @@ describe("job queue", () => {
     expect(second).not.toBeNull();
   });
 
+  test("a job cannot reference an instance that does not exist", async () => {
+    await expect(
+      enqueueJob({ type: "instance.redeploy", instanceId: "ins_missing" }),
+    ).rejects.toThrow("no longer exists");
+    const count = await getDb().query("SELECT COUNT(*) AS c FROM jobs").get() as { c: number };
+    expect(count.c).toBe(0);
+  });
+
   test("global concurrency cap is enforced", async () => {
     await enqueueJob({ type: "t1" });
     await enqueueJob({ type: "t2" });

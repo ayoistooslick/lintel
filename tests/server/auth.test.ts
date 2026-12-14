@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { api, createUser, freshDb, makeApp } from "./helpers";
+import { api, createUser, freshDb, insertUserDirect, makeApp } from "./helpers";
 
 describe("authentication", () => {
   beforeEach(async () => await freshDb());
@@ -28,6 +28,37 @@ describe("authentication", () => {
       body: { email: "weak@example.test", name: "Weak", password: "short" },
     });
     expect(weak.status).toBe(422);
+  });
+
+  test("an older mixed-case address can log in and cannot register a second account", async () => {
+    const app = makeApp();
+    // Older imports kept the address exactly as it was typed. It must still
+    // match a sign-in that normalizes the address to lower case.
+    const originalId = await insertUserDirect("Legacy.Admin@Example.test");
+
+    const login = await api(app, "POST", "/api/auth/login", {
+      body: { email: "legacy.admin@example.test", password: "password12345" },
+    });
+    expect(login.status).toBe(200);
+    const body = (await login.json()) as { user: { id: string } };
+    expect(body.user.id).toBe(originalId);
+
+    const duplicate = await api(app, "POST", "/api/auth/register", {
+      body: { email: "LEGACY.ADMIN@example.test", name: "Again", password: "another-password-1" },
+    });
+    expect(duplicate.status).toBe(409);
+  });
+
+  test("a mixed-case duplicate already in the database does not break login", async () => {
+    const app = makeApp();
+    const first = await insertUserDirect("Two.Rows@Example.test");
+    // Simulate a second row created before the case-insensitive guard existed.
+    await insertUserDirect("two.rows@example.test");
+    const res = await api(app, "POST", "/api/auth/login", {
+      body: { email: "TWO.ROWS@example.test", password: "password12345" },
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { user: { id: string } }).user.id).toBe(first);
   });
 
   test("login succeeds with correct credentials and fails with wrong ones", async () => {

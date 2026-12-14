@@ -4,6 +4,7 @@ import { config } from "./config";
 import { createLogger } from "./lib/logger";
 import { getDb } from "./db";
 import {
+  getInstance,
   listAllInstances,
   reassignPortIfConflictingWithPanel,
   updateInstance,
@@ -51,12 +52,26 @@ export async function reconcileInstances(): Promise<void> {
   }
 }
 
-async function reconcileOne(instance: InstanceRow): Promise<void> {
+export async function reconcileOne(instance: InstanceRow): Promise<void> {
+  // The instance list is read before each instance is handled. Another request
+  // can remove one in between, so re-read it and stop instead of writing a job
+  // that points at a missing row.
+  const current = await getInstance(instance.id);
+  if (!current) {
+    log.info("skipping reconciliation for a tournament that no longer exists", { instance: instance.slug });
+    return;
+  }
+  instance = current;
+
   // A panel restart claims its own port before instances are brought back, so a
   // tournament that was handed that port must be moved to a free one first —
   // otherwise it can never bind again.
   const reassigned = await reassignPortIfConflictingWithPanel(instance);
   instance = reassigned.instance;
+  if (!instance) {
+    log.info("skipping reconciliation because the tournament disappeared", { instance: current.slug });
+    return;
+  }
 
   const codeExists = existsSync(path.join(instance.dir, "code", "tabbycat", "manage.py"));
 

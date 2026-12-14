@@ -29,7 +29,7 @@ try {
   await runMigrations();
   const db = getDb();
   const existing = await db.get<{ id: string; role: string }>(
-    "SELECT id, role FROM users WHERE email = ?",
+    "SELECT id, role FROM users WHERE lower(email) = ? ORDER BY created_at ASC LIMIT 1",
     email,
   );
 

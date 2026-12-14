@@ -5,8 +5,8 @@ import path from "node:path";
 import { enqueueJob, getJob, recoverInterruptedJobs } from "../../src/server/jobs/queue";
 import { getDb, now } from "../../src/server/db";
 import { config } from "../../src/server/config";
-import { createInstanceRow } from "../../src/server/instances/service";
-import { reconcileInstances } from "../../src/server/boot";
+import { createInstanceRow, getInstance } from "../../src/server/instances/service";
+import { reconcileInstances, reconcileOne } from "../../src/server/boot";
 import { freshDb, insertUserDirect } from "./helpers";
 
 async function markRunning(jobId: string, attempts = 1): Promise<void> {
@@ -87,6 +87,19 @@ describe("tournament recovery after a host restart", () => {
     ).get(instance.id) as { type: string; status: string } | null;
     expect(job?.type).toBe("instance.redeploy");
     expect(job?.status).toBe("queued");
+  });
+
+  test("a tournament deleted after it was listed is skipped without a foreign-key error", async () => {
+    const userId = await insertUserDirect("recovery-gone@example.test");
+    const dir = mkdtempSync(path.join(tmpdir(), "lintel-gone-"));
+    const instance = await instanceFor(userId, "recovery-gone", dir);
+    const stale = (await getInstance(instance.id))!;
+    await getDb().query("DELETE FROM instances WHERE id = ?").run(instance.id);
+
+    await reconcileOne(stale);
+
+    const count = await getDb().query("SELECT COUNT(*) AS c FROM jobs").get() as { c: number };
+    expect(count.c).toBe(0);
   });
 
   test("a later filesystem loss can queue recovery after an earlier recovery succeeded", async () => {

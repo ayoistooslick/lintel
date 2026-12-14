@@ -13,6 +13,7 @@ interface Plan {
   monthlyPrice: number;
   interval: string;
   name: string;
+  available?: boolean;
 }
 
 interface Subscription {
@@ -49,6 +50,7 @@ interface BillingData {
   billingPlans?: Plan[];
   payments: Payment[];
   paymentHistory?: Payment[];
+  planErrors?: { currency: string; message: string }[];
 }
 
 function formatMoney(amountMinor: number, currency: string): string {
@@ -80,7 +82,7 @@ export function BillingPage() {
     setBusy(true);
     void (async () => {
       try {
-        await api.post("/api/billing/verify", { body: { reference: ref } });
+        await api.post("/api/billing/verify", { reference: ref });
         toast.success("Payment verified. Subscription activated.");
         refresh();
       } catch (err) {
@@ -99,7 +101,7 @@ export function BillingPage() {
     try {
       const res = await api.post<{ authorizationUrl?: string; checkoutUrl?: string; url?: string }>(
         "/api/billing/checkout",
-        { body: { currency } },
+        { currency },
       );
       const url = res.authorizationUrl ?? res.checkoutUrl ?? res.url;
       if (!url) throw new Error("No checkout URL returned");
@@ -116,7 +118,7 @@ export function BillingPage() {
     if (!window.confirm("Cancel your subscription? Access continues until the paid period ends.")) return;
     setBusy(true);
     try {
-      await api.post("/api/billing/cancel", { body: {} });
+      await api.post("/api/billing/cancel", {});
       toast.success("Subscription cancelled");
       refresh();
     } catch (err) {
@@ -149,6 +151,16 @@ export function BillingPage() {
 
       {data && (
         <>
+          {(data.planErrors ?? []).length > 0 && (
+            <Card>
+              <p className="text-sm text-amber-400">
+                Some payment options are temporarily unavailable:{" "}
+                {(data.planErrors ?? []).map((item) => item.currency).join(", ")}. You can still use any option
+                shown below.
+              </p>
+            </Card>
+          )}
+
           <Card className="space-y-3">
             <div className="flex items-center gap-2">
               <CreditCard className="h-5 w-5 text-accent" />
@@ -206,7 +218,7 @@ export function BillingPage() {
                   <button
                     key={plan.currency}
                     type="button"
-                    disabled={busy}
+                    disabled={busy || plan.available === false}
                     onClick={() => void startCheckout(plan.currency as "USD" | "NGN")}
                     className="rounded-lg border border-line-strong bg-ink-850 p-4 text-left hover:bg-ink-800 disabled:opacity-50"
                   >

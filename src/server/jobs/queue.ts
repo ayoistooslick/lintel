@@ -2,6 +2,7 @@ import { getDb, json, now, parseJson, transaction } from "../db";
 import { config } from "../config";
 import { newId } from "../lib/ids";
 import { redact } from "../lib/logger";
+import { notFound } from "../lib/errors";
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "canceled";
 
@@ -58,32 +59,60 @@ export async function enqueueJob(opts: EnqueueOptions): Promise<JobRow> {
   const id = newId("job");
   const ts = now();
   try {
-    const row = await getDb().get<JobRow>(
-      `INSERT INTO jobs (id, type, owner_id, instance_id, status, priority, attempts, max_attempts,
-        run_at, started_at, finished_at, heartbeat_at, lease_expires_at, locked_by, idempotency_key,
-        error, payload, result, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'queued', ?, 0, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, NULL, ?, NULL, ?, ?)
-       ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
-       RETURNING *`,
-      id,
-      opts.type,
-      opts.ownerId ?? null,
-      opts.instanceId ?? null,
-      opts.priority ?? 100,
-      Math.max(1, opts.maxAttempts ?? 1),
-      opts.runAt ?? ts,
-      opts.idempotencyKey ?? null,
-      json(opts.payload ?? {}),
-      ts,
-      ts,
-    );
-    if (row) return row;
+    return await transaction(async (tx) => {
+      // A restart can reconcile a tournament that another request (or a test
+      // cleanup) has just removed. Check the parent in the same transaction as
+      // the insert, so the foreign key never fails with a raw 23503 error.
+      if (opts.instanceId) {
+        const instance = await tx.get<{ id: string }>(
+          "SELECT id FROM instances WHERE id = ?",
+          opts.instanceId,
+        );
+        if (!instance) throw notFound("The tournament for this job no longer exists");
+      }
+      const row = await tx.get<JobRow>(
+        `INSERT INTO jobs (id, type, owner_id, instance_id, status, priority, attempts, max_attempts,
+          run_at, started_at, finished_at, heartbeat_at, lease_expires_at, locked_by, idempotency_key,
+          error, payload, result, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'queued', ?, 0, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, NULL, ?, NULL, ?, ?)
+         ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+         RETURNING *`,
+        id,
+        opts.type,
+        opts.ownerId ?? null,
+        opts.instanceId ?? null,
+        opts.priority ?? 100,
+        Math.max(1, opts.maxAttempts ?? 1),
+        opts.runAt ?? ts,
+        opts.idempotencyKey ?? null,
+        json(opts.payload ?? {}),
+        ts,
+        ts,
+      );
+      if (row) return row;
+
+      // A duplicate was refused by the unique indexes. Return the active job
+      // that already covers this action instead of creating a second one.
+      const active = opts.idempotencyKey
+        ? await tx.get<JobRow>(
+            "SELECT * FROM jobs WHERE idempotency_key = ? AND status IN ('queued','running')",
+            opts.idempotencyKey,
+          )
+        : await tx.get<JobRow>(
+            `SELECT * FROM jobs WHERE instance_id = ? AND type = ? AND status IN ('queued','running')
+             ORDER BY created_at LIMIT 1`,
+            opts.instanceId ?? null,
+            opts.type,
+          );
+      if (active) return active;
+      throw new Error("Could not queue the job.");
+    });
   } catch (err) {
     if ((err as { code?: string }).code !== "23505") throw err;
   }
 
-  // A duplicate was refused by the unique indexes. Return the active job that
-  // already covers this action instead of creating a second one.
+  // Another request inserted the same idempotency key between our read and
+  // insert. Return the active row it created.
   const active = opts.idempotencyKey
     ? await getDb().get<JobRow>(
         "SELECT * FROM jobs WHERE idempotency_key = ? AND status IN ('queued','running')",

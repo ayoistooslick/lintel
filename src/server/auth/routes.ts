@@ -66,6 +66,15 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
       // concurrent registrations for the same address cannot both insert, and
       // the loser gets a conflict instead of a second account.
       await transaction(async (tx) => {
+        // Existing databases may contain an address recorded in mixed case by
+        // an older importer. Lock and compare case-insensitively so that one
+        // address can never become two accounts.
+        await tx.run("SELECT pg_advisory_xact_lock(hashtext(?))", `lintel-email:${body.email}`);
+        const existing = await tx.get<{ id: string }>(
+          "SELECT id FROM users WHERE lower(email) = ? LIMIT 1",
+          body.email,
+        );
+        if (existing) throw conflict("An account with this email already exists");
         await tx.run(
           `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
            VALUES (?, ?, ?, ?, 'user', 0, ?, ?)`,
@@ -121,11 +130,17 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
     const body = parseBody(loginSchema, await c.req.json().catch(() => ({})));
 
     // A database outage throws here and becomes a 500 service error. It never
-    // looks like a wrong password or a deleted account.
-    const user = await getDb().get<UserRow>("SELECT * FROM users WHERE email = ?", body.email);
-    if (!user || !verifyPassword(body.password, user.password_hash)) {
+    // looks like a wrong password or a deleted account. Addresses are matched
+    // without case because earlier imports kept the original casing.
+    const candidates = await getDb().all<UserRow>(
+      "SELECT * FROM users WHERE lower(email) = ? ORDER BY created_at ASC",
+      body.email,
+    );
+    const user =
+      candidates.find((candidate) => verifyPassword(body.password, candidate.password_hash)) ?? null;
+    if (!user) {
       recordAudit({
-        actorId: user?.id ?? null,
+        actorId: null,
         actorEmail: body.email,
         action: "auth.login_failed",
         ip,

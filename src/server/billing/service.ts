@@ -92,81 +92,141 @@ async function paystackRequest<T = any>(path: string, method = "GET", body?: unk
   return json.data as T;
 }
 
-export async function ensurePlans(): Promise<PlanRow[]> {
-  const out: PlanRow[] = [];
-  for (const def of BILLING_PLANS) {
-    let row = await getDb().get<PlanRow>(
-      "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = 'monthly'",
+export interface PlanSyncError {
+  currency: string;
+  message: string;
+}
+
+export interface PlanSyncResult {
+  plans: PlanRow[];
+  errors: PlanSyncError[];
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Create or reconcile one local plan row and its Paystack plan.
+ *
+ * The local row is kept even when Paystack rejects the plan, so the status
+ * endpoint can still show the price and report the provider problem. Each
+ * currency is independent.
+ */
+async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
+  let row = await getDb().get<PlanRow>(
+    "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = 'monthly'",
+    def.currency,
+    def.amountMinor,
+  );
+  if (!row) {
+    const id = newId("plan");
+    const ts = now();
+    await getDb().run(
+      `INSERT INTO billing_plans (id, currency, amount_minor, interval, name, created_at, updated_at)
+       VALUES (?, ?, ?, 'monthly', ?, ?, ?)`,
+      id,
       def.currency,
       def.amountMinor,
+      def.name,
+      ts,
+      ts,
     );
-    const ts = now();
-    if (!row) {
-      const id = newId("plan");
+    row = await getDb().get<PlanRow>("SELECT * FROM billing_plans WHERE id = ?", id);
+  }
+  if (!row) throw new Error(`Could not record the ${def.currency} billing plan`);
+
+  if (!row.paystack_plan_code && config.paystackSecretKey) {
+    try {
+      const data = await paystackRequest<any>("/plan", "POST", {
+        name: def.name,
+        interval: "monthly",
+        amount: def.amountMinor,
+        currency: def.currency,
+      });
+      const code = data?.plan_code ?? data?.planCode ?? null;
+      if (!code) throw new Error(`Paystack did not return a plan code for ${def.currency}`);
       await getDb().run(
-        `INSERT INTO billing_plans (id, currency, amount_minor, interval, name, created_at, updated_at)
-         VALUES (?, ?, ?, 'monthly', ?, ?, ?)`,
-        id,
-        def.currency,
-        def.amountMinor,
-        def.name,
-        ts,
-        ts,
+        "UPDATE billing_plans SET paystack_plan_code = ?, paystack_plan_id = ?, updated_at = ? WHERE id = ?",
+        code,
+        data?.id ?? null,
+        now(),
+        row.id,
       );
-      row = await getDb().get<PlanRow>("SELECT * FROM billing_plans WHERE id = ?", id);
-    }
-    if (!row!.paystack_plan_code && config.paystackSecretKey) {
+    } catch (createErr) {
+      // A previous deployment may already have made the remote plan. Look for
+      // it, but keep a combined error if that lookup also fails.
+      let list: any[] | null = null;
+      let lookupError: unknown = null;
       try {
-        const data = await paystackRequest<any>("/plan", "POST", {
-          name: def.name,
-          interval: "monthly",
-          amount: def.amountMinor,
-          currency: def.currency,
-        });
-        const code = data?.plan_code ?? data?.planCode ?? null;
-        const pid = data?.id ?? null;
+        list = await paystackRequest<any[]>("/plan");
+      } catch (err) {
+        lookupError = err;
+      }
+      const match = (list || []).find(
+        (p: any) =>
+          String(p?.currency).toUpperCase() === def.currency &&
+          Number(p?.amount) === def.amountMinor &&
+          String(p?.interval).toLowerCase() === "monthly",
+      );
+      if (match) {
         await getDb().run(
           "UPDATE billing_plans SET paystack_plan_code = ?, paystack_plan_id = ?, updated_at = ? WHERE id = ?",
-          code,
-          pid,
+          match.plan_code ?? match.planCode ?? null,
+          match.id ?? null,
           now(),
-          row!.id,
+          row.id,
         );
-      } catch (err) {
-        // Reconcile with existing remote plans.
-        try {
-          const list = await paystackRequest<any[]>("/plan");
-          const match = (list || []).find(
-            (p: any) =>
-              String(p?.currency).toUpperCase() === def.currency &&
-              Number(p?.amount) === def.amountMinor &&
-              String(p?.interval).toLowerCase() === "monthly",
-          );
-          if (match) {
-            await getDb().run(
-              "UPDATE billing_plans SET paystack_plan_code = ?, paystack_plan_id = ?, updated_at = ? WHERE id = ?",
-              match.plan_code ?? match.planCode ?? null,
-              match.id ?? null,
-              now(),
-              row!.id,
-            );
-          } else {
-            throw err;
-          }
-        } catch {
-          throw err;
-        }
+      } else {
+        const lookupNote = lookupError
+          ? ` Existing-plan lookup also failed: ${errorMessage(lookupError)}`
+          : "";
+        throw new Error(
+          `Paystack plan creation failed for ${def.currency}: ${errorMessage(createErr)}.${lookupNote}`,
+        );
       }
-      row = await getDb().get<PlanRow>("SELECT * FROM billing_plans WHERE id = ?", row!.id);
     }
-    out.push(row!);
+    row = await getDb().get<PlanRow>("SELECT * FROM billing_plans WHERE id = ?", row.id);
   }
-  return out;
+  return row!;
+}
+
+/**
+ * Reconcile both plans independently. A provider failure is recorded for that
+ * currency and never prevents the other plan or the billing status response.
+ */
+export async function syncPlans(): Promise<PlanSyncResult> {
+  const plans: PlanRow[] = [];
+  const errors: PlanSyncError[] = [];
+  for (const def of BILLING_PLANS) {
+    try {
+      plans.push(await syncPlan(def));
+    } catch (err) {
+      const message = errorMessage(err);
+      log.error("billing plan sync failed", { currency: def.currency, message });
+      errors.push({ currency: def.currency, message });
+      // Show the local price even when the provider rejected the plan.
+      const fallback = await getDb()
+        .get<PlanRow>(
+          "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = 'monthly'",
+          def.currency,
+          def.amountMinor,
+        )
+        .catch(() => null);
+      if (fallback) plans.push(fallback);
+    }
+  }
+  return { plans, errors };
+}
+
+/** Keep the old call shape; provider failures are logged by syncPlans. */
+export async function ensurePlans(): Promise<PlanRow[]> {
+  return (await syncPlans()).plans;
 }
 
 export async function getPlan(currency: string): Promise<PlanRow> {
-  await ensurePlans();
-  // More precise: match configured amount.
+  // Read only. Plan reconciliation belongs to syncPlans, so a status request
+  // cannot trigger a provider call or fail because Paystack is unavailable.
   const def = BILLING_PLANS.find((p) => p.currency === currency);
   if (!def) throw validationFailed("Unsupported currency");
   const precise = await getDb().get<PlanRow>(
@@ -212,8 +272,14 @@ export async function listPayments(userId: string): Promise<PaymentRow[]> {
 
 export async function initializeCheckout(user: UserRow, currency: string): Promise<{ authorizationUrl: string; reference: string; accessCode: string | null }> {
   if (!["USD", "NGN"].includes(currency)) throw validationFailed("Unsupported currency");
-  await ensurePlans();
+  const sync = await syncPlans();
   const plan = await getPlan(currency);
+  if (!plan.paystack_plan_code) {
+    const providerError = sync.errors.find((item) => item.currency === currency)?.message;
+    throw serviceUnavailable(
+      providerError ?? `${currency} payments are not available because the Paystack plan is not ready`,
+    );
+  }
   const existing = await getSubscription(user.id);
   if (existing && ["active", "past_due", "pending"].includes(existing.status)) {
     throw conflict("An active subscription already exists for this account");
@@ -429,7 +495,10 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
       case "subscription.create": {
         let sub = await findSubscriptionByCustomerOrCode(customerCode, subscriptionCode, userIdHint);
         if (!sub && data?.customer?.email) {
-          const u = await getDb().get<{ id: string }>("SELECT id FROM users WHERE email = ?", String(data.customer.email).toLowerCase());
+          const u = await getDb().get<{ id: string }>(
+            "SELECT id FROM users WHERE lower(email) = ? ORDER BY created_at ASC LIMIT 1",
+            String(data.customer.email).toLowerCase(),
+          );
           if (u) sub = await getSubscription(u.id);
         }
         if (sub) {

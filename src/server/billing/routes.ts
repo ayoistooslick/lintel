@@ -7,15 +7,13 @@ import { clientIp, type AppEnv } from "../http/app";
 import { rateLimit } from "../lib/ratelimit";
 import { recordAudit } from "../lib/audit";
 import {
-  BILLING_PLANS,
   cancelSubscription,
-  ensurePlans,
   getBillingSnapshot,
-  getPlan,
   initializeCheckout,
   isSubscriptionActive,
   normalizeStatus,
   requireActiveSubscription,
+  syncPlans,
   toSubscriptionDto,
   verifyCheckout,
   verifyLegacySignature,
@@ -41,32 +39,27 @@ function toPlanDto(plan: any) {
     interval: plan.interval,
     name: plan.name,
     paystackPlanCode: plan.paystack_plan_code,
+    available: Boolean(plan.paystack_plan_code),
   };
 }
 
 export function registerBillingRoutes(app: Hono<AppEnv>) {
   async function billingStatus(c: any) {
     const user = currentUser(c);
-    await ensurePlans();
+    // Plan reconciliation is best effort. A Paystack failure for one currency
+    // must not turn the whole status request into a 503.
+    const sync = await syncPlans();
     const snapshot = await getBillingSnapshot(user.id);
     const sub = snapshot.subscription;
-    const plans = (await (async () => {
-      const out = [];
-      for (const def of BILLING_PLANS) {
-        try {
-          out.push(await getPlan(def.currency));
-        } catch {
-          /* ignore */
-        }
-      }
-      return out;
-    })());
     return c.json({
       subscription: toSubscriptionDto(sub),
       status: sub?.status ?? "unpaid",
       active: isSubscriptionActive(sub),
-      plans: plans.map(toPlanDto),
-      billingPlans: plans.map(toPlanDto),
+      plans: sync.plans.map(toPlanDto),
+      billingPlans: sync.plans.map(toPlanDto),
+      // One entry per provider failure, so the client can say which currency is
+      // unavailable instead of hiding the problem.
+      planErrors: sync.errors,
       payments: snapshot.payments.map((p: any) => ({
         id: p.id,
         reference: p.paystack_reference,

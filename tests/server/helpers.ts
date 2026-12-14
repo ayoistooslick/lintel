@@ -13,6 +13,7 @@ import type { AiOperationDto } from "../../src/shared/types";
  * so this is the same database the running server uses.
  */
 export async function freshDb(): Promise<void> {
+  assertTestDatabase();
   await runMigrations();
   const db = getDb();
   for (const table of [
@@ -37,6 +38,17 @@ export async function freshDb(): Promise<void> {
     "users",
   ]) {
     await db.run(`DELETE FROM ${table}`);
+  }
+}
+
+export function assertTestDatabase(): void {
+  const url = process.env.LINTEL_TEST_DATABASE_URL ?? "";
+  if (!url || process.env.LINTEL_TEST_DATABASE_CONFIRM !== "1") {
+    throw new Error("Refusing to delete application data without a dedicated test database.");
+  }
+  const name = decodeURIComponent(new URL(url).pathname.replace(/^\//, ""));
+  if (!/(^|[_-])test([_-]|$)/i.test(name)) {
+    throw new Error(`Refusing to delete data in non-test database "${name}".`);
   }
 }
 

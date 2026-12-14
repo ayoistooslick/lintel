@@ -12,6 +12,7 @@ import { clientIp, type AppEnv } from "../http/app";
 import {
   assertValidSlug,
   createInstanceRow,
+  assertInstanceNotExpired,
   getInstance,
   listInstancesForUser,
   toInstanceDto,
@@ -33,7 +34,7 @@ import { tournamentUrlForSlug } from "../http/hosts";
 import { requireActiveSubscription } from "../billing/service";
 
 async function ownedInstance(
-  c: { req: { param: (k: string) => string } },
+  c: { req: { param: (k: string) => string; method?: string } },
   userId: string,
   isAdmin: boolean,
 ): Promise<InstanceRow> {
@@ -41,6 +42,10 @@ async function ownedInstance(
   const instance = await getInstance(id);
   if (!instance) throw notFound("Instance not found");
   if (instance.user_id !== userId && !isAdmin) throw forbidden("You do not have access to this instance");
+  // Expired tournaments are read-only: block writes, allow reads.
+  if (c.req.method && c.req.method.toUpperCase() !== "GET") {
+    assertInstanceNotExpired(instance);
+  }
   return instance;
 }
 

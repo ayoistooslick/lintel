@@ -4,7 +4,7 @@ import { badRequest, forbidden, notFound } from "../lib/errors";
 import { recordAudit } from "../lib/audit";
 import { currentUser, parseBody } from "../lib/guards";
 import { clientIp, type AppEnv } from "../http/app";
-import { getInstance } from "./service";
+import { getInstance, assertInstanceNotExpired } from "./service";
 import { requireActiveSubscription } from "../billing/service";
 import type { InstanceRow } from "./service";
 import {
@@ -42,7 +42,7 @@ import {
  */
 
 async function ownedInstance(
-  c: { req: { param: (k: string) => string } },
+  c: { req: { param: (k: string) => string; method?: string } },
   userId: string,
   isAdmin: boolean,
   roles: InstanceRow["status"][] = ["running", "stopped", "failed", "error"],
@@ -52,6 +52,10 @@ async function ownedInstance(
   if (instance.user_id !== userId && !isAdmin) throw forbidden("That tournament belongs to another account.");
   if (!roles.includes(instance.status)) {
     throw badRequest(`This tournament is ${instance.status}. Start it before managing its rounds or motions.`);
+  }
+  // Expired tournaments are read-only: block writes but allow reads.
+  if (c.req.method && c.req.method.toUpperCase() !== "GET") {
+    assertInstanceNotExpired(instance);
   }
   return instance;
 }

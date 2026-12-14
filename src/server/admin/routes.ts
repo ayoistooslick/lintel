@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { Hono } from "hono";
 import { statfsSync } from "node:fs";
 import { config } from "../config";
-import { getDb, parseJson } from "../db";
+import { getDb, now, parseJson } from "../db";
+import crypto from "node:crypto";
 import { forbidden, notFound } from "../lib/errors";
 import { recordAudit } from "../lib/audit";
 import { requireAdmin, parseBody } from "../lib/guards";
@@ -186,5 +187,40 @@ export function registerAdminRoutes(app: Hono<AppEnv>) {
       hostingAvailable: hostOk,
     };
     return c.json(payload);
+  });
+
+  app.post("/api/admin/invitations", async (c) => {
+    const admin = requireAdmin(c);
+    const body = await c.req.json().catch(() => ({}));
+    const email = String(body?.email ?? "").trim().toLowerCase();
+    const days = Number(body?.complimentaryDays ?? body?.days ?? 0);
+    const reason = String(body?.reason ?? "sibling testing").trim();
+    if (!email) throw (await import("../lib/errors")).validationFailed("email is required");
+    const rawToken = crypto.randomUUID() + crypto.randomUUID();
+    const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+    const ts = now();
+    const expiresAt = ts + 7 * 24 * 60 * 60 * 1000;
+    const id = (await import("../lib/ids")).newId("inv");
+    await getDb().run(
+      `INSERT INTO invitations (id, email, token_hash, created_by, created_at, expires_at, complimentary_days, complimentary_reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      email,
+      tokenHash,
+      admin.id,
+      ts,
+      expiresAt,
+      Number.isFinite(days) && days > 0 ? days : 0,
+      reason,
+    );
+    const link = `${config.baseUrl}/auth?invite=${rawToken}`;
+    recordAudit({ actorId: admin.id, actorEmail: admin.email, action: "admin.invitation.create", targetType: "invitation", targetId: id, ip: clientIp(c), meta: { email, days } });
+    return c.json({ id, email, expiresAt, link });
+  });
+
+  app.get("/api/admin/invitations", async (c) => {
+    requireAdmin(c);
+    const rows = await getDb().all<any>("SELECT id, email, created_at, expires_at, used_at, used_by_user_id, complimentary_days, complimentary_reason FROM invitations ORDER BY created_at DESC");
+    return c.json({ invitations: rows });
   });
 }

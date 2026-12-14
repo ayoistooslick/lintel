@@ -155,7 +155,8 @@ export function registerBillingRoutes(app: Hono<AppEnv>) {
     const parsed = currencySchema.safeParse(body ?? {});
     const currency = requestedCurrency(parsed.success ? parsed.data : body);
     const method = requestedMethod(parsed.success ? parsed.data : body);
-    const result = await initializeCheckout(user, currency, method);
+    const interval = String(body?.interval ?? body?.planInterval ?? "monthly").toLowerCase();
+    const result = await initializeCheckout(user, currency, method, interval);
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,

@@ -13,6 +13,7 @@ import { AccountPage } from "./pages/Account";
 import { AdminPage } from "./pages/Admin";
 import { AssistantPage } from "./pages/Assistant";
 import { SupportPage } from "./pages/Support";
+import { PricingPage } from "./pages/Pricing";
 
 export function App() {
   return (
@@ -20,6 +21,7 @@ export function App() {
       <Route path="/auth" element={<AuthPage />} />
       {/* The support page is public: a supporter should not need an account. */}
       <Route path="/support" element={<SupportPage />} />
+      <Route path="/pricing" element={<PricingPage />} />
       <Route
         element={
           <RequireAuth>

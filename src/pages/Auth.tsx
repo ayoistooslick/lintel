@@ -6,6 +6,7 @@ import { Button, ErrorBanner, Field, Input } from "../components/ui";
 import { LogoHorizontal } from "../components/Logo";
 import { safeReturnPath } from "../shared/preferences";
 import type { UserDto } from "../shared/types";
+import { LINTEL_PLANS } from "../shared/plans";
 
 export function AuthPage() {
   const { user, loading, setUser } = useAuth();
@@ -13,14 +14,16 @@ export function AuthPage() {
   // Only same-site paths are followed, so a crafted ?returnTo= link cannot send
   // a freshly signed-in person to another website.
   const returnTo = safeReturnPath(params.get("returnTo"));
+  const inviteToken = params.get("invite") ?? "";
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [registered, setRegistered] = useState(false);
 
-  if (!loading && user) return <Navigate to={returnTo} replace />;
+  if (!loading && user && !registered) return <Navigate to={returnTo} replace />;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -33,6 +36,10 @@ export function AuthPage() {
           ? await api.post<{ user: UserDto }>("/api/auth/login", { email, password })
           : await api.post<{ user: UserDto }>("/api/auth/register", { email, name, password });
       setUser(res.user);
+      if (mode === "register") {
+        setRegistered(true);
+        return;
+      }
       // A full navigation (rather than a client-side route change) makes sure
       // the new session cookie is in place for the page being opened.
       window.location.assign(returnTo);
@@ -46,6 +53,88 @@ export function AuthPage() {
       setBusy(false);
     }
   };
+
+  if (inviteToken) {
+    const accept = async (e: FormEvent) => {
+      e.preventDefault();
+      if (busy) return;
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await api.post<{ user: UserDto; complimentaryDays?: number }>(
+          "/api/auth/accept-invitation",
+          { token: inviteToken, name, password },
+        );
+        setUser(res.user);
+        window.location.assign(returnTo);
+      } catch (err) {
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : "Could not reach Lintel. Check your connection and try again.",
+        );
+      } finally {
+        setBusy(false);
+      }
+    };
+    return (
+      <div className="mx-auto max-w-md px-4 py-10">
+        <h1 className="text-2xl font-semibold">Accept your invitation</h1>
+        <p className="mt-2 text-sm text-haze">
+          Set your name and a password to create your account. This invitation can only be used once.
+        </p>
+        <form onSubmit={accept} className="panel mt-6 space-y-4 p-6">
+          <ErrorBanner message={error} />
+          <Field label="Your name">
+            <Input value={name} onChange={(e) => setName(e.target.value)} required autoComplete="name" maxLength={120} />
+          </Field>
+          <Field label="Password" hint="Make it at least 8 characters long.">
+            <Input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              autoComplete="new-password"
+            />
+          </Field>
+          <Button type="submit" disabled={busy} className="w-full">
+            {busy ? "Please wait…" : "Create account"}
+          </Button>
+        </form>
+      </div>
+    );
+  }
+
+  if (registered) {
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-10">
+        <h1 className="text-2xl font-semibold">Choose your plan</h1>
+        <p className="mt-2 text-sm text-haze">You can change this later in billing.</p>
+        <div className="mt-6 grid gap-4 md:grid-cols-3">
+          {LINTEL_PLANS.map((plan) => (
+            <div key={plan.id} className={`panel p-6 ${plan.recommended ? "ring-2 ring-signal" : ""}`}>
+              <h2 className="text-lg font-semibold">{plan.name}</h2>
+              <div className="mt-2 text-xl font-bold">{plan.priceLabel}</div>
+              <ul className="mt-3 space-y-1 text-sm text-haze">
+                {plan.features.map((f) => (
+                  <li key={f}>{f}</li>
+                ))}
+              </ul>
+              <button
+                className="mt-4 w-full rounded bg-signal px-3 py-2 text-sm font-semibold text-ink"
+                onClick={() => {
+                  if (plan.id === "free") window.location.assign(returnTo);
+                  else window.location.assign(`/billing?plan=${plan.id}`);
+                }}
+              >
+                {plan.id === "free" ? "Continue with Free" : "Choose and pay"}
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="grid min-h-screen lg:grid-cols-2">

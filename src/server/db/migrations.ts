@@ -361,4 +361,50 @@ ALTER TABLE billing_plans
   ADD COLUMN IF NOT EXISTS last_error_at BIGINT;
 `,
   },
+  {
+    version: 4,
+    name: "plans_invitations_complimentary_onboarding",
+    sql: `
+-- Complimentary (admin-granted) subscriptions must be distinguishable from
+-- paid ones, and carry who granted them, when, why and when they expire.
+ALTER TABLE billing_subscriptions
+  ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'paid',
+  ADD COLUMN IF NOT EXISTS granted_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS granted_at BIGINT,
+  ADD COLUMN IF NOT EXISTS grant_expires_at BIGINT,
+  ADD COLUMN IF NOT EXISTS grant_reason TEXT;
+CREATE INDEX IF NOT EXISTS idx_billing_subscriptions_source ON billing_subscriptions(source);
+
+-- Single-use invitations. The token is stored hashed; only the raw token is
+-- ever sent to the recipient.
+CREATE TABLE IF NOT EXISTS invitations (
+  id            TEXT PRIMARY KEY,
+  email         TEXT NOT NULL,
+  token_hash    TEXT NOT NULL UNIQUE,
+  created_by    TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at    BIGINT NOT NULL,
+  expires_at    BIGINT NOT NULL,
+  used_at       BIGINT,
+  used_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  complimentary_days INTEGER NOT NULL DEFAULT 0,
+  complimentary_reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_invitations_email ON invitations(email);
+
+-- Email verification for new accounts.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at BIGINT;
+
+-- Free-plan tournament lifetime.
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS expires_at BIGINT;
+CREATE INDEX IF NOT EXISTS idx_instances_expires ON instances(expires_at);
+
+-- Onboarding progress, persisted per user.
+CREATE TABLE IF NOT EXISTS onboarding_progress (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  checklist TEXT NOT NULL DEFAULT '{}',
+  tour_state TEXT NOT NULL DEFAULT '{}',
+  updated_at BIGINT NOT NULL
+);
+`,
+  },
 ];

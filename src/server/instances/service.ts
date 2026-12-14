@@ -1,13 +1,14 @@
 import { getDb, now, transaction, type DbClient } from "../db";
 import { config } from "../config";
 import { isValidSlug, newId } from "../lib/ids";
-import { conflict, validationFailed } from "../lib/errors";
+import { conflict, forbidden, validationFailed } from "../lib/errors";
 import { createLogger } from "../lib/logger";
 import { canRebuildInstance, readDeployStage } from "./stages";
 import type { HealthStatus, InstanceDto, InstanceStatus } from "../../shared/types";
 import { validateTournamentName } from "../../shared/preferences";
 import { APP_LEVEL_PATHS } from "../http/appLevelPaths";
 import { tournamentUrlForSlug } from "../http/hosts";
+import { isSubscriptionActive } from "../billing/service";
 
 const log = createLogger("instances");
 
@@ -37,6 +38,7 @@ export interface InstanceRow {
   updated_at: number;
   deleted_at: number | null;
   access_token: string;
+  expires_at: number | null;
 }
 
 /**
@@ -187,6 +189,21 @@ export async function createInstanceRow(input: {
     await transaction(async (tx) => {
       const existing = await tx.get("SELECT id FROM instances WHERE slug = ? AND deleted_at IS NULL", input.slug);
       if (existing) throw conflict(`An instance with the identifier "${input.slug}" already exists`);
+      // Free plan: at most one living (non-expired) tournament at a time.
+      const sub = await tx.get<any>("SELECT * FROM billing_subscriptions WHERE user_id = ?", input.userId);
+      const paid = isSubscriptionActive(sub as any);
+      if (!paid) {
+        const living = await tx.get<{ c: number }>(
+          "SELECT COUNT(*) AS c FROM instances WHERE user_id = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+          input.userId,
+          now(),
+        );
+        if (Number(living?.c ?? 0) >= 1) {
+          throw conflict(
+            "The Free plan allows one living tournament at a time. Wait for it to expire (48 hours) or upgrade your plan.",
+          );
+        }
+      }
       const active = await tx.get<{ c: number }>(
         "SELECT COUNT(*) AS c FROM instances WHERE user_id = ? AND deleted_at IS NULL",
         input.userId,
@@ -198,11 +215,13 @@ export async function createInstanceRow(input: {
       }
       const port = await allocatePortInTx(tx);
       const ts = now();
+      // Free tournaments expire 48 hours after creation.
+      const expiresAt = paid ? null : ts + 48 * 60 * 60 * 1000;
       await tx.run(
         `INSERT INTO instances (id, user_id, name, slug, tabbycat_version, rounds, port, status,
            pid, admin_username, admin_password_enc, is_public, dir, health_status, health_message,
-           health_checked_at, last_error, deploy_job_id, created_at, updated_at, deleted_at, access_token)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', NULL, 0, ?, 'unknown', '', NULL, NULL, NULL, ?, ?, NULL, ?)`,
+           health_checked_at, last_error, deploy_job_id, created_at, updated_at, deleted_at, access_token, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', NULL, 0, ?, 'unknown', '', NULL, NULL, NULL, ?, ?, NULL, ?, ?)`,
         id,
         input.userId,
         checkedName.value,
@@ -214,6 +233,7 @@ export async function createInstanceRow(input: {
         ts,
         ts,
         newId("atk"),
+        expiresAt,
       );
     });
   } catch (err) {
@@ -271,6 +291,16 @@ export async function setInstanceStatus(
   await updateInstance(id, lastError === undefined ? { status } : { status, last_error: lastError });
 }
 
+export function assertInstanceNotExpired(row: InstanceRow): void {
+  if (isInstanceExpired(row)) {
+    throw forbidden("This tournament has expired and is now read-only. Upgrade your plan to keep it active.");
+  }
+}
+
+export function isInstanceExpired(row: InstanceRow, nowMs = Date.now()): boolean {
+  return row.expires_at !== null && row.expires_at !== undefined && Number(row.expires_at) < nowMs;
+}
+
 export function toInstanceDto(row: InstanceRow): InstanceDto {
   // The tournament's own hostname is the canonical address. The legacy
   // `/t/<slug>/` path stays readable, but every link Lintel generates points
@@ -302,5 +332,7 @@ export function toInstanceDto(row: InstanceRow): InstanceDto {
     adminAccount: row.admin_username || null,
     deployStage: readDeployStage(row),
     canRebuild: canRebuildInstance(row),
+    expiresAt: row.expires_at ?? null,
+    expired: isInstanceExpired(row),
   };
 }

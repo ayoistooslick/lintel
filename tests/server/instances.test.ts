@@ -28,6 +28,7 @@ describe("instances service", () => {
 
   test("createInstanceRow allocates unique ports from the configured range", async () => {
     const userId = await insertUserDirect("ports@example.test");
+    await activateSubscription({ id: userId, email: "ports@example.test", cookie: "", role: "user" });
     const first = await createInstanceRow({
       userId,
       name: "First",
@@ -148,6 +149,7 @@ describe("instances service", () => {
 
   test("per-user instance cap is enforced", async () => {
     const userId = await insertUserDirect("capped@example.test");
+    await activateSubscription({ id: userId, email: "capped@example.test", cookie: "", role: "user" });
     for (let i = 0; i < config.maxInstances; i++) {
       await createInstanceRow({
         userId,
@@ -224,6 +226,7 @@ describe("instances service", () => {
 
   test("the panel's own port is never handed to a tournament", async () => {
     const userId = await insertUserDirect("panel-port@example.test");
+    await activateSubscription({ id: userId, email: "panel-port@example.test", cookie: "", role: "user" });
     const originalPort = config.port;
     config.port = config.portRangeStart + 2; // simulate the shared range
     try {

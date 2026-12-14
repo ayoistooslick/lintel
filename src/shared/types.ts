@@ -81,6 +81,10 @@ export interface InstanceDto {
   deployStage: DeployStageReport;
   /** Whether a rebuild preserves the tournament's data. */
   canRebuild: RebuildSafety;
+  /** Free-plan tournament expiry timestamp (ms), or null for paid/unlimited. */
+  expiresAt: number | null;
+  /** Whether the tournament has expired and is read-only. */
+  expired: boolean;
 }
 
 export type DeployStage =

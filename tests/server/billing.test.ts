@@ -179,7 +179,7 @@ describe("billing status", () => {
     const res = await api(app, "GET", "/api/billing/status", { user });
     expect(res.status).toBe(200);
     const body = (await res.json()) as BillingBody;
-    expect(body.plans.map((p) => p.currency).sort()).toEqual(["NGN", "USD"]);
+    expect(body.plans.map((p) => p.currency).sort()).toEqual(["NGN", "NGN", "USD"]);
     expect(body.planErrors).toEqual([]);
     expect(body.status).toBe("unpaid");
   });
@@ -246,9 +246,9 @@ describe("billing status", () => {
     const res = await api(app, "GET", "/api/billing/status", { user });
     expect(res.status).toBe(200);
     const body = (await res.json()) as BillingBody;
-    expect(body.plans).toHaveLength(2);
+    expect(body.plans).toHaveLength(3);
     expect(body.plans.every((p) => p.available === false)).toBe(true);
-    expect(body.planErrors.map((e) => e.currency).sort()).toEqual(["NGN", "USD"]);
+    expect(body.planErrors.map((e) => e.currency).sort()).toEqual(["NGN", "NGN", "USD"]);
   });
 });
 

@@ -86,7 +86,10 @@ export function BillingPage() {
   const subscription = data?.subscription ?? null;
   const plans = data?.plans ?? data?.billingPlans ?? [];
   const payments = data?.payments ?? data?.paymentHistory ?? [];
-  const ngnPlan = plans.find((plan) => plan.currency === "NGN");
+  const ngnPlans = plans.filter((plan) => plan.currency === "NGN");
+  const weeklyPlan = ngnPlans.find((plan) => plan.interval === "weekly");
+  const monthlyPlan = ngnPlans.find((plan) => plan.interval === "monthly") ?? ngnPlans[0];
+
   const usdPlan = plans.find((plan) => plan.currency === "USD");
   const usdError =
     data?.planErrors?.find((item) => item.currency === "USD")?.message ?? usdPlan?.error ?? null;
@@ -138,12 +141,12 @@ export function BillingPage() {
     })();
   }, [searchParams, setSearchParams, refresh, subscriptionState]);
 
-  const startCheckout = async () => {
+  const startCheckout = async (interval: "weekly" | "monthly" = "monthly") => {
     setBusy(true);
     try {
       const res = await api.post<{ authorizationUrl?: string; checkoutUrl?: string; url?: string }>(
         "/api/billing/checkout",
-        { currency: "NGN", method: "card" },
+        { currency: "NGN", method: "card", interval },
       );
       const url = res.authorizationUrl ?? res.checkoutUrl ?? res.url;
       if (!url) throw new Error("Paystack did not return a checkout address. Try again in a moment.");
@@ -316,16 +319,31 @@ export function BillingPage() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <button
                   type="button"
-                  disabled={busy || ngnPlan?.available === false}
-                  onClick={() => void startCheckout()}
+                  disabled={busy || weeklyPlan?.available === false}
+                  onClick={() => void startCheckout("weekly")}
                   className="rounded-lg border border-line-strong bg-ink-850 p-4 text-left hover:bg-ink-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <div className="text-sm font-medium text-mist">Nigeria — card payment</div>
-                  <div className="mt-1 text-xl font-semibold text-mist">{price.label}</div>
-                  <div className="text-xs text-haze">per month · NGN · paid by card</div>
-                  {ngnPlan?.available === false && (
+                  <div className="text-sm font-medium text-mist">Weekly — card payment</div>
+                  <div className="mt-1 text-xl font-semibold text-mist">{formatMoney(weeklyPlan?.amountMinor ?? 500000, "NGN")}</div>
+                  <div className="text-xs text-haze">per 7 days · NGN · paid by card</div>
+                  {weeklyPlan?.available === false && (
                     <div className="mt-2 text-xs text-amber-400">
-                      {ngnPlan.error ?? "Card checkout is paused while the plan is confirmed."}
+                      {weeklyPlan.error ?? "Card checkout is paused while the plan is confirmed."}
+                    </div>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || monthlyPlan?.available === false}
+                  onClick={() => void startCheckout("monthly")}
+                  className="rounded-lg border border-line-strong bg-ink-850 p-4 text-left hover:bg-ink-800 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <div className="text-sm font-medium text-mist">Monthly — card payment (best value)</div>
+                  <div className="mt-1 text-xl font-semibold text-mist">{formatMoney(monthlyPlan?.amountMinor ?? 1500000, "NGN")}</div>
+                  <div className="text-xs text-haze">per month · NGN · paid by card</div>
+                  {monthlyPlan?.available === false && (
+                    <div className="mt-2 text-xs text-amber-400">
+                      {monthlyPlan.error ?? "Card checkout is paused while the plan is confirmed."}
                     </div>
                   )}
                 </button>

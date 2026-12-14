@@ -10,8 +10,9 @@ import { PAID_FEATURES, subscriptionGateReason, type PaidFeatureId } from "../..
 const log = createLogger("billing");
 
 export const BILLING_PLANS = [
-  { currency: "USD", amountMinor: 1000, name: "Lintel Pro (USD)" },
-  { currency: "NGN", amountMinor: 1500000, name: "Lintel Pro (NGN)" },
+  { currency: "USD", amountMinor: 1000, interval: "monthly", name: "Lintel Pro (USD)" },
+  { currency: "NGN", amountMinor: 500000, interval: "weekly", name: "Lintel Weekly (NGN)" },
+  { currency: "NGN", amountMinor: 1500000, interval: "monthly", name: "Lintel Monthly (NGN)" },
 ] as const;
 
 const PAYSTACK_BASE = "https://api.paystack.co";
@@ -103,6 +104,11 @@ export interface SubscriptionRow {
   cancel_at_period_end: number;
   canceled_at: number | null;
   grace_until: number | null;
+  source: string;
+  granted_by: string | null;
+  granted_at: number | null;
+  grant_expires_at: number | null;
+  grant_reason: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -274,9 +280,10 @@ function errorMessage(err: unknown): string {
  */
 async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
   let row = await getDb().get<PlanRow>(
-    "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = 'monthly'",
+    "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = ?",
     def.currency,
     def.amountMinor,
+    def.interval,
   );
   if (!row) {
     const id = newId("plan");
@@ -285,19 +292,21 @@ async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
     // the loser then reads the winner instead of reporting a database error.
     await getDb().run(
       `INSERT INTO billing_plans (id, currency, amount_minor, interval, name, created_at, updated_at)
-       VALUES (?, ?, ?, 'monthly', ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (currency, amount_minor, interval) DO NOTHING`,
       id,
       def.currency,
       def.amountMinor,
+      def.interval,
       def.name,
       ts,
       ts,
     );
     row = await getDb().get<PlanRow>(
-      "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = 'monthly'",
+      "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = ?",
       def.currency,
       def.amountMinor,
+      def.interval,
     );
   }
   if (!row) throw new Error(`Could not record the ${def.currency} billing plan`);
@@ -309,7 +318,7 @@ async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
         "POST",
         {
           name: def.name,
-          interval: "monthly",
+          interval: def.interval,
           amount: def.amountMinor,
           currency: def.currency,
         },
@@ -346,7 +355,7 @@ async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
         (p: any) =>
           String(p?.currency ?? "").toUpperCase() === def.currency &&
           Number(p?.amount) === def.amountMinor &&
-          String(p?.interval ?? "").toLowerCase() === "monthly",
+          String(p?.interval ?? "").toLowerCase() === String(def.interval).toLowerCase(),
       );
       if (match) {
         const code = match.plan_code ?? match.planCode ?? null;
@@ -450,13 +459,13 @@ async function planCodeProblem(
       });
       return `The stored ${def.currency} plan at Paystack charges a different amount than the page shows, so ${def.currency} payments are paused.`;
     }
-    if (remoteInterval !== "" && remoteInterval !== "monthly") {
+    if (remoteInterval !== "" && remoteInterval !== String(def.interval).toLowerCase()) {
       log.error("stored plan interval does not match paystack", {
         currency: def.currency,
         planCode: code,
         remoteInterval,
       });
-      return `The stored ${def.currency} plan at Paystack is not monthly, so ${def.currency} payments are paused.`;
+      return `The stored ${def.currency} plan at Paystack is not ${def.interval}, so ${def.currency} payments are paused.`;
     }
     planCheckCache.set(cacheKey, Date.now());
     return null;
@@ -530,9 +539,10 @@ export async function syncPlans(): Promise<PlanSyncResult> {
       // Show the local price even when the provider rejected the plan.
       const fallback = await getDb()
         .get<PlanRow>(
-          "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = 'monthly'",
+          "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = ?",
           def.currency,
           def.amountMinor,
+          def.interval,
         )
         .catch(() => null);
       if (fallback) {
@@ -553,15 +563,16 @@ export async function ensurePlans(): Promise<PlanRow[]> {
   return (await syncPlans()).plans;
 }
 
-export async function getPlan(currency: string): Promise<PlanRow> {
+export async function getPlan(currency: string, interval: string = "monthly"): Promise<PlanRow> {
   // Read only. Plan reconciliation belongs to syncPlans, so a status request
   // cannot trigger a provider call or fail because Paystack is unavailable.
-  const def = BILLING_PLANS.find((p) => p.currency === currency);
-  if (!def) throw validationFailed("Unsupported currency");
+  const def = BILLING_PLANS.find((p) => p.currency === currency && p.interval === interval);
+  if (!def) throw validationFailed("Unsupported currency or interval");
   const precise = await getDb().get<PlanRow>(
-    "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = 'monthly'",
+    "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = ?",
     currency,
     def.amountMinor,
+    def.interval,
   );
   if (!precise) throw serviceUnavailable("Billing plan is not available");
   return precise;
@@ -573,6 +584,8 @@ export async function getSubscription(userId: string): Promise<SubscriptionRow |
 
 export function isSubscriptionActive(sub: SubscriptionRow | null, nowMs = Date.now()): boolean {
   if (!sub) return false;
+  // Complimentary grants expire on grant_expires_at even when marked active.
+  if ((sub as any).grant_expires_at && nowMs > Number((sub as any).grant_expires_at)) return false;
   if (sub.status === "active") {
     return sub.current_period_end === null || nowMs <= sub.current_period_end;
   }
@@ -840,10 +853,10 @@ function guardReference(reference: string): void {
  * Read the plan and confirm Paystack still knows the stored code. A plan that
  * the provider rejected must not reach a checkout request.
  */
-async function usablePlan(currency: string): Promise<PlanRow> {
-  const def = BILLING_PLANS.find((p) => p.currency === currency)!;
+async function usablePlan(currency: string, interval: string = "monthly"): Promise<PlanRow> {
+  const def = BILLING_PLANS.find((p) => p.currency === currency && p.interval === interval)!;
   const sync = await syncPlans();
-  const plan = await getPlan(currency);
+  const plan = await getPlan(currency, interval);
   const planProblem = await planCodeProblem(plan, def);
   if (planProblem) {
     const storedProviderError = sync.errors.find((item) => item.currency === currency)?.message;
@@ -867,10 +880,11 @@ export async function initializeCheckout(
   user: UserRow,
   currency: string,
   method: "card" | "direct_debit" = "card",
+  interval: string = "monthly",
 ): Promise<CheckoutStart> {
   if (!["USD", "NGN"].includes(currency)) throw validationFailed("Unsupported currency");
-  if (method === "direct_debit") return initializeDirectDebit(user, currency);
-  const plan = await usablePlan(currency);
+  if (method === "direct_debit") return initializeDirectDebit(user, currency, interval);
+  const plan = await usablePlan(currency, interval);
 
   const reference = newCheckoutReference();
   guardReference(reference);
@@ -942,11 +956,11 @@ export async function initializeCheckout(
  * Direct Debit is a merchant feature: Paystack enables it per business for
  * Nigerian accounts. A refusal here is reported, not hidden.
  */
-export async function initializeDirectDebit(user: UserRow, currency: string): Promise<CheckoutStart> {
+export async function initializeDirectDebit(user: UserRow, currency: string, interval: string = "monthly"): Promise<CheckoutStart> {
   if (currency !== "NGN") {
     throw validationFailed("Direct Debit is available for Nigerian (NGN) payments only");
   }
-  const plan = await usablePlan("NGN");
+  const plan = await usablePlan("NGN", interval);
   const reference = newCheckoutReference();
   guardReference(reference);
   const ts = now();

@@ -1,9 +1,10 @@
 import { z } from "zod";
+import crypto from "node:crypto";
 import type { Hono } from "hono";
 import { getDb, now, transaction } from "../db";
 import { hashPassword, verifyPassword } from "../lib/crypto";
 import { newId } from "../lib/ids";
-import { AppError, conflict, unauthorized } from "../lib/errors";
+import { AppError, badRequest, conflict, notFound, unauthorized, validationFailed } from "../lib/errors";
 import { createLogger } from "../lib/logger";
 import { rateLimit } from "../lib/ratelimit";
 import { recordAudit } from "../lib/audit";
@@ -180,6 +181,71 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
   app.get("/api/auth/me", (c) => {
     const user = currentUser(c);
     return c.json({ user: toUserDto(user) });
+  });
+
+  app.post("/api/auth/accept-invitation", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const token = String(body?.token ?? c.req.query("token") ?? "");
+    const name = String(body?.name ?? "").trim();
+    const password = String(body?.password ?? "");
+    if (!token) throw badRequest("invitation token is required");
+    if (name.length < 1) throw validationFailed("Name is required");
+    if (password.length < 8) throw validationFailed("Password must be at least 8 characters");
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    const inv = await getDb().get<any>("SELECT * FROM invitations WHERE token_hash = ?", tokenHash);
+    if (!inv) throw notFound("Invitation not found");
+    if (inv.used_at) throw conflict("This invitation has already been used");
+    if (Number(inv.expires_at) < now()) throw conflict("This invitation has expired");
+    const email = String(inv.email);
+    // create user
+    const id = newId("usr");
+    const ts = now();
+    await transaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at, email_verified_at)
+         VALUES (?, ?, ?, ?, 'user', 0, ?, ?, ?)`,
+        id,
+        email,
+        name,
+        hashPassword(password),
+        ts,
+        ts,
+        ts,
+      );
+      await tx.run(
+        "UPDATE invitations SET used_at = ?, used_by_user_id = ? WHERE id = ?",
+        ts,
+        id,
+        inv.id,
+      );
+      const days = Number(inv.complimentary_days ?? 0);
+      if (days > 0) {
+        const grantedBy = inv.created_by;
+        const grantExpires = ts + days * 24 * 60 * 60 * 1000;
+        const periodEnd = grantExpires;
+        await tx.run(
+          `INSERT INTO billing_subscriptions
+            (id, user_id, plan_id, currency, amount_minor, status, current_period_start, current_period_end, next_payment_date,
+             cancel_at_period_end, created_at, updated_at, source, granted_by, granted_at, grant_expires_at, grant_reason)
+           VALUES (?, ?, NULL, 'NGN', 0, 'active', ?, ?, ?, 0, ?, ?, 'complimentary', ?, ?, ?, ?)`,
+          `sub_${id}`,
+          id,
+          ts,
+          periodEnd,
+          periodEnd,
+          ts,
+          ts,
+          grantedBy,
+          ts,
+          grantExpires,
+          String(inv.complimentary_reason ?? "sibling testing"),
+        );
+      }
+    });
+    const { token: sessionToken } = await createSession(id, c.req.header("user-agent") ?? "");
+    const user = await getDb().get<UserRow>("SELECT * FROM users WHERE id = ?", id);
+    c.header("Set-Cookie", sessionCookie(sessionToken, Math.floor(config.sessionTtlMs / 1000)));
+    return c.json({ user: toUserDto(user!), complimentaryDays: Number(inv.complimentary_days ?? 0) }, 201);
   });
 }
 

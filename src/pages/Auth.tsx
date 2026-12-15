@@ -39,7 +39,9 @@ export function AuthPage() {
       setUser(res.user);
       if (mode === "register") {
         if (plan === "free") {
-          window.location.assign(returnTo || "/hosting");
+          // The default return path is Home; show the new-account guidance
+          // there instead of dropping the person on a plain dashboard.
+          window.location.assign(returnTo && returnTo !== "/" ? returnTo : "/?welcome=1");
         } else {
           window.location.assign(`/billing?plan=${plan}`);
         }
@@ -163,7 +165,7 @@ export function AuthPage() {
             <div className="flex items-start gap-3"><span className="mt-2 h-1 w-4 shrink-0 bg-signal" />Tested backups, clear health checks and safe updates.</div>
           </div>
         </div>
-        <div className="text-xs text-faint">Free for now, while Lintel is still in its first version.</div>
+        <div className="text-xs text-faint">Start free. Upgrade to Weekly or Monthly when you need more.</div>
       </div>
       <div className="flex items-center justify-center p-6">
         <form onSubmit={submit} className="panel w-full max-w-sm space-y-4 p-6">

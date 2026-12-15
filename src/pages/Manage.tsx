@@ -18,6 +18,7 @@ import type { InstanceDto } from "../shared/types";
 import { TournamentSetup } from "../components/TournamentSetup";
 import { toast, reportActionError } from "../components/Toast";
 import { useSubscriptionGate } from "../components/SubscriptionGate";
+import { PageHelp } from "../components/Help";
 
 interface RoundInfo {
   id: number;
@@ -156,6 +157,8 @@ export function ManagePage() {
         ) : null}
       </div>
 
+      <PageHelp topic="manage" tourContext={{ instanceId: info.id }} />
+
       {!canManage && (
         <ErrorBanner
           message={
@@ -182,7 +185,7 @@ export function ManagePage() {
 
           <MissingChecklist instanceId={info.id} overview={data} onGoRounds={() => setTab("rounds")} />
 
-          <div className="flex gap-1 rounded-lg border border-line bg-ink-900/60 p-1">
+          <div data-tour="manage-tabs" className="flex gap-1 rounded-lg border border-line bg-ink-900/60 p-1">
             {(
               [
                 { id: "motions", label: "Motions", icon: ScrollText },

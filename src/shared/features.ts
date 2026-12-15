@@ -79,6 +79,14 @@ export const PAID_FEATURES: Record<PaidFeatureId, PaidFeature> = {
   },
 };
 
+/**
+ * Free accounts keep every tournament tool for their one living tournament.
+ * Only the maintenance tools need a paid plan.
+ */
+export function featureRequiresPaidPlan(feature: PaidFeatureId): boolean {
+  return feature.startsWith("maintenance.");
+}
+
 /** What an active Lintel subscription unlocks, in the order the paywall shows. */
 export const SUBSCRIPTION_BENEFITS: string[] = [
   "Host and run real Tabbycat tournaments",

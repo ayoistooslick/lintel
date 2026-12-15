@@ -78,19 +78,31 @@ function Harness() {
   const { gate } = useSubscriptionGate();
   const [name, setName] = useState("Northern Open");
   const [runs, setRuns] = useState(0);
+  const [freeRuns, setFreeRuns] = useState(0);
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        void gate("tournament.create", async () => {
+        void gate("maintenance.backup", async () => {
           setRuns((value) => value + 1);
         });
       }}
     >
       <label htmlFor="name">Tournament name</label>
       <input id="name" aria-label="Tournament name" value={name} onChange={(event) => setName(event.target.value)} />
-      <button type="submit">Create tournament</button>
+      <button type="submit">Create backup</button>
+      <button
+        type="button"
+        onClick={() => {
+          void gate("tournament.create", async () => {
+            setFreeRuns((value) => value + 1);
+          });
+        }}
+      >
+        Run tournament tool
+      </button>
       <output data-testid="runs">{runs}</output>
+      <output data-testid="free-runs">{freeRuns}</output>
     </form>
   );
 }
@@ -136,11 +148,11 @@ describe("subscription gate", () => {
     await waitForAccess();
     const input = screen.getByLabelText("Tournament name") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "Regent Open" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create tournament" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create backup" }));
 
     const sheet = await screen.findByTestId("subscription-paywall");
     expect(sheet).toHaveTextContent("Lintel Pro");
-    expect(sheet).toHaveTextContent("You tried to create a tournament.");
+    expect(sheet).toHaveTextContent("You tried to create a backup.");
     expect(sheet).toHaveTextContent("₦15,000");
     expect(sheet).toHaveTextContent(/active subscription/i);
     expect(screen.getByTestId("runs").textContent).toBe("0");
@@ -152,15 +164,23 @@ describe("subscription gate", () => {
     expect(screen.getByTestId("runs").textContent).toBe("0");
   });
 
+  it("allows every tournament tool on the Free plan without a paywall", async () => {
+    renderApp();
+    await waitForAccess();
+    fireEvent.click(screen.getByRole("button", { name: "Run tournament tool" }));
+    await waitFor(() => expect(screen.getByTestId("free-runs").textContent).toBe("1"));
+    expect(screen.queryByTestId("subscription-paywall")).toBeNull();
+  });
+
   it("reopens when the same locked action is clicked again", async () => {
     renderApp();
     await waitForAccess();
-    fireEvent.click(screen.getByRole("button", { name: "Create tournament" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create backup" }));
     await screen.findByTestId("subscription-paywall");
     fireEvent.click(screen.getByRole("button", { name: "Not now" }));
     await waitFor(() => expect(screen.queryByTestId("subscription-paywall")).toBeNull());
 
-    fireEvent.click(screen.getByRole("button", { name: "Create tournament" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create backup" }));
     expect(await screen.findByTestId("subscription-paywall")).toBeInTheDocument();
     expect(screen.getByTestId("runs").textContent).toBe("0");
   });
@@ -169,7 +189,7 @@ describe("subscription gate", () => {
     currentAccess = access({ status: "active", active: true });
     renderApp();
     await waitForAccess();
-    fireEvent.click(screen.getByRole("button", { name: "Create tournament" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create backup" }));
     await waitFor(() => expect(screen.getByTestId("runs").textContent).toBe("1"));
     expect(screen.queryByTestId("subscription-paywall")).toBeNull();
   });
@@ -178,7 +198,7 @@ describe("subscription gate", () => {
     currentAccess = access({ status: "past_due", active: true, graceUntil: Date.now() + 86_400_000 });
     renderApp();
     await waitForAccess();
-    fireEvent.click(screen.getByRole("button", { name: "Create tournament" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create backup" }));
     await waitFor(() => expect(screen.getByTestId("runs").textContent).toBe("1"));
     expect(screen.queryByTestId("subscription-paywall")).toBeNull();
   });
@@ -187,7 +207,7 @@ describe("subscription gate", () => {
     currentAccess = access({ status: "expired", active: false });
     renderApp();
     await waitForAccess();
-    fireEvent.click(screen.getByRole("button", { name: "Create tournament" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create backup" }));
     const sheet = await screen.findByTestId("subscription-paywall");
     expect(sheet).toHaveTextContent("Your subscription has ended.");
     expect(sheet).toHaveTextContent(/public tournament pages stay available/i);
@@ -198,7 +218,7 @@ describe("subscription gate", () => {
     currentAccess = access({ status: "pending", active: false });
     renderApp();
     await waitForAccess();
-    fireEvent.click(screen.getByRole("button", { name: "Create tournament" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create backup" }));
     const sheet = await screen.findByTestId("subscription-paywall");
     expect(sheet).toHaveTextContent(/payment is still being confirmed/i);
     expect(screen.getByRole("button", { name: "Check status" })).toBeInTheDocument();
@@ -207,7 +227,7 @@ describe("subscription gate", () => {
   it("offers Continue after the subscription becomes active, without auto-running", async () => {
     renderApp();
     await waitForAccess();
-    fireEvent.click(screen.getByRole("button", { name: "Create tournament" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create backup" }));
     await screen.findByTestId("subscription-paywall");
 
     currentAccess = access({ status: "active", active: true });

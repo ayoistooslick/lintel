@@ -7,6 +7,7 @@ import { Card, SubscriptionWarning } from "../components/ui";
 import { toast, reportActionError } from "../lib/toast";
 import { useSubscription, planPrice } from "../lib/subscription";
 import { PAID_FEATURES, subscriptionGateReason, type PaidFeatureId } from "../shared/features";
+import { HelpTip, PageHelp } from "../components/Help";
 
 interface Plan {
   currency: string;
@@ -34,6 +35,10 @@ interface Subscription {
   graceUntil: number | null;
   paymentMethod?: string;
   mandateStatus?: string | null;
+  source?: string;
+  planId?: string;
+  planName?: string;
+  planInterval?: string;
 }
 
 interface Payment {
@@ -108,6 +113,17 @@ export function BillingPage() {
     currentPeriodEnd: subscription?.currentPeriodEnd ?? subscriptionState.access?.currentPeriodEnd ?? null,
   });
   const status = data?.status ?? subscriptionState.status;
+  const currentPlanId = subscription?.planId ?? "free";
+  const currentPlanName =
+    !subscription || currentPlanId === "free"
+      ? "Free"
+      : currentPlanId === "complimentary"
+        ? "Complimentary"
+        : currentPlanId === "weekly"
+          ? "Weekly"
+          : "Monthly";
+  const currentInterval = subscription?.planInterval ?? (currentPlanId === "weekly" ? "weekly" : currentPlanId === "free" ? "free" : "monthly");
+  const periodSuffix = currentInterval === "weekly" ? "per 7 days" : currentInterval === "monthly" ? "per month" : "";
 
   // Paystack sends the browser back here with the transaction reference. The
   // server verifies it with Paystack; the query string alone proves nothing.
@@ -181,6 +197,8 @@ export function BillingPage() {
         <p className="mt-1 text-sm text-haze">Manage your Lintel subscription.</p>
       </div>
 
+      <PageHelp topic="billing" />
+
       {feature && (
         <SubscriptionWarning
           message={`Subscribe to ${feature.label}. ${feature.summary}`}
@@ -243,7 +261,14 @@ export function BillingPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <CreditCard className="h-5 w-5 text-accent" />
-                <h2 className="text-lg font-semibold text-mist">Current subscription</h2>
+                <h2 className="inline-flex items-center gap-1.5 text-lg font-semibold text-mist">
+                  Current subscription
+                  <HelpTip title="When access starts" search="billing">
+                    Weekly and Monthly access starts only after Paystack confirms your payment. A pending or cancelled
+                    checkout does not unlock paid tools. If you upgrade from Free, your living tournament stops expiring
+                    as soon as the payment is verified.
+                  </HelpTip>
+                </h2>
               </div>
               <button
                 type="button"
@@ -263,18 +288,14 @@ export function BillingPage() {
               </div>
               <div>
                 <dt className="text-xs text-haze">Plan</dt>
-                <dd className="text-sm font-medium text-mist">
-                  {subscription && subscription.amountMinor > 0
-                    ? `${subscription.currency} ${subscription.amountMinor === 500000 ? "Weekly" : "Monthly"}`
-                    : "Free"}
-                </dd>
+                <dd className="text-sm font-medium text-mist">{currentPlanName}</dd>
               </div>
               <div>
                 <dt className="text-xs text-haze">Price</dt>
                 <dd className="text-sm font-medium text-mist">
-                  {subscription
-                    ? `${formatMoney(subscription.amountMinor ?? subscription.amount, subscription.currency)} per month`
-                    : `${price.label} per month`}
+                  {subscription && currentPlanId !== "free"
+                    ? `${formatMoney(subscription.amountMinor ?? subscription.amount, subscription.currency)} ${periodSuffix}`
+                    : "₦0 — one living tournament, 48 hours"}
                 </dd>
               </div>
               <div>
@@ -408,7 +429,7 @@ export function BillingPage() {
 
           <div className="flex items-center gap-2 text-xs text-haze">
             <ExternalLink className="h-3.5 w-3.5" />
-            Subscriptions renew monthly. Cancel anytime; access continues until the paid period ends.
+            Weekly subscriptions renew every 7 days; Monthly subscriptions renew every month. Cancel anytime; access continues until the paid period ends.
           </div>
         </>
       )}

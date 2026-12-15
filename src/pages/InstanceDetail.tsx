@@ -6,6 +6,7 @@ import { Button, Card, ConfirmDialog, ErrorBanner, KeyValue, Spinner, StatusPill
 import { JobProgress } from "../components/JobProgress";
 import { toast, reportActionError } from "../components/Toast";
 import { useSubscriptionGate } from "../components/SubscriptionGate";
+import { PageHelp } from "../components/Help";
 import type { InstanceDto, JobDto } from "../shared/types";
 
 function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
@@ -166,7 +167,7 @@ export function InstanceDetailPage() {
         Back to hosting
       </Link>
 
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div data-tour="tournament-header" className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 basis-64">
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             <h1 className="min-w-0 break-words text-xl font-semibold tracking-tight">{instance.name}</h1>
@@ -229,6 +230,8 @@ export function InstanceDetailPage() {
         </div>
       </div>
 
+      <PageHelp topic="tournament" tourContext={{ instanceId: instance.id }} />
+
       {instance.lastError && instance.status !== "running" && (
         <div className="space-y-2">
           <ErrorBanner message={instance.lastError} />
@@ -255,7 +258,7 @@ export function InstanceDetailPage() {
       )}
 
       {instance.status === "running" && (
-        <Card title="Getting started" className="border-signal/30">
+        <Card data-tour="getting-started" title="Getting started" className="border-signal/30">
           <p className="text-sm text-haze">
             Ready to run. It starts empty — add people, then rounds and motions. Nothing is broken.
           </p>
@@ -392,7 +395,7 @@ export function InstanceDetailPage() {
           </div>
         </Card>
 
-        <Card title="Tabbycat credentials">
+        <Card data-tour="tabbycat-credentials" title="Tabbycat credentials">
           <div className="space-y-3">
             <p className="text-xs text-haze">
               These credentials are for Tabbycat, not Lintel. Open the login URL and sign in yourself.

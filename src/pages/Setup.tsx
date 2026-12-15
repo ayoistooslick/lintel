@@ -17,6 +17,7 @@ import { JobProgress } from "../components/JobProgress";
 import { toast, reportActionError } from "../components/Toast";
 import { useSubscriptionGate } from "../components/SubscriptionGate";
 import { TournamentSettings } from "../components/TournamentSettings";
+import { PageHelp } from "../components/Help";
 import type { InstanceDto, JobDto, SetupRequestDto, ValidationReport } from "../shared/types";
 
 const READY_STATUSES = ["running", "stopped", "error"];
@@ -47,7 +48,7 @@ export function SetupPage() {
   }, [instance, requested, setParams]);
 
   return (
-    <div className="space-y-6">
+    <div data-tour="setup-page" className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight text-mist">Setup</h1>
@@ -73,6 +74,8 @@ export function SetupPage() {
         )}
       </div>
 
+      <PageHelp topic="setup" />
+
       {instances.loading && <Spinner label="Loading tournaments…" />}
       {instances.error && <ErrorBanner message={instances.error} />}
 
@@ -93,7 +96,7 @@ export function SetupPage() {
 
       {instance && (
         <>
-          <div className="flex gap-1 rounded-lg border border-line bg-ink-900/60 p-1">
+          <div data-tour="setup-tabs" className="flex gap-1 rounded-lg border border-line bg-ink-900/60 p-1">
             {(
               [
                 { id: "settings", label: "Settings", icon: Settings2 },

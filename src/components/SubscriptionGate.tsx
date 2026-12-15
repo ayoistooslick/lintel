@@ -14,6 +14,7 @@ import { SubscriptionWarning } from "../components/ui";
 import {
   PAID_FEATURES,
   SUBSCRIPTION_BENEFITS,
+  featureRequiresPaidPlan,
   subscriptionGateReason,
   type PaidFeatureId,
 } from "../shared/features";
@@ -68,6 +69,12 @@ export function SubscriptionGateProvider({ children }: { children: ReactNode }) 
 
   const gate = useCallback(
     async (feature: PaidFeatureId, action?: () => void | Promise<void>): Promise<boolean> => {
+      // Free accounts have every tournament tool for their one living
+      // tournament. Only maintenance tools need a paid plan.
+      if (!featureRequiresPaidPlan(feature)) {
+        await action?.();
+        return true;
+      }
       let active = subscription.active;
       // The state may not have loaded yet. Ask once rather than block a paid
       // account that is simply waiting for its first response.
@@ -365,9 +372,9 @@ export function PaidLock({ className = "" }: { className?: string }) {
   const { active } = useSubscriptionGate();
   if (active) return null;
   return (
-    <span className={`inline-flex items-center ${className}`} title="Needs an active Lintel Pro plan">
+    <span className={`inline-flex items-center ${className}`} title="Needs a Weekly or Monthly plan">
       <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
-      <span className="sr-only">Needs an active Lintel Pro plan</span>
+      <span className="sr-only">Needs a Weekly or Monthly plan</span>
     </span>
   );
 }

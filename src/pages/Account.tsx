@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Button, Card, Field, Input, Select } from "../components/ui";
 import { toast, reportActionError } from "../components/Toast";
+import { PageHelp } from "../components/Help";
 
 function browserTimezone(): string {
   try {
@@ -80,6 +81,8 @@ export function AccountPage() {
           {user?.email} · {user?.role === "admin" ? "administrator" : "organiser"}
         </p>
       </div>
+
+      <PageHelp topic="account" />
 
       <Card title="Profile">
         <form onSubmit={saveProfile} className="space-y-4">

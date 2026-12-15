@@ -21,7 +21,63 @@ const passwordChangeSchema = z.object({
   newPassword: passwordSchema,
 });
 
+const onboardingSchema = z.object({
+  checklist: z.record(z.boolean()).optional(),
+  tourState: z.record(z.unknown()).optional(),
+});
+
+function parseStoredObject<T>(value: unknown, fallback: T): T {
+  if (typeof value !== "string" || value === "") return fallback;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 export function registerAccountRoutes(app: Hono<AppEnv>) {
+  app.get("/api/onboarding", async (c) => {
+    const user = currentUser(c);
+    const row = await getDb().get<{ checklist: string; tour_state: string; updated_at: number }>(
+      "SELECT checklist, tour_state, updated_at FROM onboarding_progress WHERE user_id = ?",
+      user.id,
+    );
+    return c.json({
+      checklist: parseStoredObject<Record<string, boolean>>(row?.checklist, {}),
+      tourState: parseStoredObject<Record<string, unknown>>(row?.tour_state, {}),
+      updatedAt: row?.updated_at ?? null,
+    });
+  });
+
+  app.patch("/api/onboarding", async (c) => {
+    const user = currentUser(c);
+    const body = parseBody(onboardingSchema, await c.req.json().catch(() => ({})));
+    const existing = await getDb().get<{ checklist: string; tour_state: string }>(
+      "SELECT checklist, tour_state FROM onboarding_progress WHERE user_id = ?",
+      user.id,
+    );
+    const checklist = {
+      ...parseStoredObject<Record<string, boolean>>(existing?.checklist, {}),
+      ...(body.checklist ?? {}),
+    };
+    const tourState = {
+      ...parseStoredObject<Record<string, unknown>>(existing?.tour_state, {}),
+      ...(body.tourState ?? {}),
+    };
+    const ts = now();
+    await getDb().run(
+      `INSERT INTO onboarding_progress (user_id, checklist, tour_state, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (user_id) DO UPDATE SET
+         checklist = excluded.checklist, tour_state = excluded.tour_state, updated_at = excluded.updated_at`,
+      user.id,
+      JSON.stringify(checklist),
+      JSON.stringify(tourState),
+      ts,
+    );
+    return c.json({ checklist, tourState, updatedAt: ts });
+  });
+
   app.patch("/api/account", async (c) => {
     const user = currentUser(c);
     const body = parseBody(profileSchema, await c.req.json().catch(() => ({})));

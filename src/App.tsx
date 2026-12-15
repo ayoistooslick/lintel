@@ -15,6 +15,7 @@ import { AssistantPage } from "./pages/Assistant";
 import { SupportPage } from "./pages/Support";
 import { PricingPage } from "./pages/Pricing";
 import { HelpPage } from "./pages/Help";
+import { TourProvider } from "./lib/tour";
 
 export function App() {
   return (
@@ -26,7 +27,9 @@ export function App() {
       <Route
         element={
           <RequireAuth>
-            <AppShell />
+            <TourProvider>
+              <AppShell />
+            </TourProvider>
           </RequireAuth>
         }
       >

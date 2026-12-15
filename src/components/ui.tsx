@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 import { Loader2, TriangleAlert, X } from "lucide-react";
 
 export function Button({
@@ -24,9 +24,9 @@ export function Button({
   );
 }
 
-export function Card({ title, actions, children, className = "" }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
+export function Card({ title, actions, children, className = "", ...rest }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string } & Omit<HTMLAttributes<HTMLElement>, "title">) {
   return (
-    <section className={`panel min-w-0 p-4 sm:p-5 ${className}`}>
+    <section className={`panel min-w-0 p-4 sm:p-5 ${className}`} {...rest}>
       {(title || actions) && (
         <header className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
           {typeof title === "string" ? (

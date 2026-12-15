@@ -6,16 +6,19 @@ import { currentUser } from "../lib/guards";
 import { clientIp, type AppEnv } from "../http/app";
 import { rateLimit } from "../lib/ratelimit";
 import { recordAudit } from "../lib/audit";
-import { LINTEL_PLAN } from "../../shared/features";
+import { getPlanDefinition } from "../../shared/plans";
 import {
   cancelSubscription,
+  entitlementsForSubscription,
   getBillingSnapshot,
   getSubscription,
   initializeCheckout,
   initializeDirectDebit,
+  isPaidSubscription,
   isSubscriptionActive,
   normalizeStatus,
   requireActiveSubscription,
+  subscriptionPlanId,
   syncPlans,
   toSubscriptionDto,
   verifyCheckout,
@@ -71,6 +74,7 @@ export function registerBillingRoutes(app: Hono<AppEnv>) {
       subscription: toSubscriptionDto(sub),
       status: sub?.status ?? "unpaid",
       active: isSubscriptionActive(sub),
+      entitlements: entitlementsForSubscription(sub),
       plans: sync.plans.map(toPlanDto),
       billingPlans: sync.plans.map(toPlanDto),
       // One entry per provider failure, so the client can say which currency is
@@ -114,28 +118,49 @@ export function registerBillingRoutes(app: Hono<AppEnv>) {
    */
   app.get("/api/billing/access", async (c) => {
     const user = currentUser(c);
-    const sub = await getSubscription(user.id);
-    const planRow = await getDb().get<any>(
-      "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = 'monthly'",
-      LINTEL_PLAN.currency,
-      LINTEL_PLAN.amountMinor,
-    );
-    const active = isSubscriptionActive(sub);
+    const raw = await getSubscription(user.id);
+    const sub = normalizeStatus(raw);
+    const active = isPaidSubscription(sub);
+    const entitlements = entitlementsForSubscription(sub);
+    const planId = subscriptionPlanId(sub);
+    // The user row mirrors the effective plan for display only. Access always
+    // comes from the subscription record above.
+    const mirror = planId === "weekly" ? "weekly" : entitlements.paid ? "monthly" : "free";
+    if ((user.plan ?? "free") !== mirror) {
+      await getDb()
+        .run("UPDATE users SET plan = ?, updated_at = ? WHERE id = ?", mirror, now(), user.id)
+        .catch(() => undefined);
+    }
     const stored = sub?.status ?? "unpaid";
     // A cancelled subscription past its paid period reads as expired, which is
     // the state the person experiences.
     const status = stored === "cancelled" && !active ? "expired" : stored;
+    // Offer the plan the account is asking for: the active interval, the plan
+    // named in the query string (from signup), or Monthly as the default.
+    const requested = String(c.req.query("plan") ?? "").toLowerCase();
+    const interval = active ? (planId === "weekly" ? "weekly" : "monthly") : requested === "weekly" ? "weekly" : "monthly";
+    const planDef = getPlanDefinition(interval) ?? getPlanDefinition("monthly")!;
+    const planRow = await getDb().get<any>(
+      "SELECT * FROM billing_plans WHERE currency = ? AND amount_minor = ? AND interval = ?",
+      planDef.currency,
+      planDef.amountMinor,
+      planDef.interval,
+    );
     return c.json({
       status,
       active,
+      // `active` is the paid-tools entitlement. Free accounts still get all
+      // tournament tools under their limits, shown explicitly here.
+      entitlements,
       graceUntil: sub?.grace_until ?? null,
       currentPeriodEnd: sub?.current_period_end ?? null,
       cancelAtPeriodEnd: Boolean(sub?.cancel_at_period_end),
+      planName: entitlements.planName,
       plan: {
-        currency: LINTEL_PLAN.currency,
-        amountMinor: LINTEL_PLAN.amountMinor,
-        interval: LINTEL_PLAN.interval,
-        label: LINTEL_PLAN.label,
+        currency: planDef.currency,
+        amountMinor: planDef.amountMinor,
+        interval: planDef.interval,
+        label: planDef.priceLabel,
         // A plan Paystack rejected is never offered.
         available: Boolean(planRow?.paystack_plan_code) && !planRow?.last_error,
         error: planRow?.last_error || null,

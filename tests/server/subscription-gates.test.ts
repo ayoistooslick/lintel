@@ -4,6 +4,7 @@ import { api, createUser, freshDb, makeApp, activateSubscription } from "./helpe
 import { config } from "../../src/server/config";
 import { createInstanceRow, getInstance, updateInstance } from "../../src/server/instances/service";
 import { getDb } from "../../src/server/db";
+import { requireActiveSubscription } from "../../src/server/billing/service";
 
 async function deployedInstance(userId: string, slug: string) {
   const instance = await createInstanceRow({
@@ -55,39 +56,47 @@ async function refundRefusal(res: Response) {
 describe("subscription gates", () => {
   beforeEach(async () => await freshDb());
 
-  test("an unpaid account cannot create a tournament and is told which feature", async () => {
+  test("a Free account can create one living tournament, and the second is refused by the Free limit", async () => {
     const app = makeApp();
-    const user = await createUser(app, { email: "unpaid-create@example.test" });
+    const user = await createUser(app, { email: "free-create@example.test" });
 
-    const res = await api(app, "POST", "/api/instances", {
+    const first = await api(app, "POST", "/api/instances", {
       user,
-      body: { name: "Blocked Cup", rounds: 3 },
+      body: { name: "Free Cup", slug: "free-cup", rounds: 3 },
     });
-    expect(res.status).toBe(403);
-    const error = await refundRefusal(res);
-    expect(error.code).toBe("subscription_required");
-    expect(error.details?.feature).toBe("tournament.create");
-    expect(error.details?.subscriptionStatus).toBe("unpaid");
-    expect(error.message).toContain("subscription");
+    expect(first.status).not.toBe(403);
+    const rows = await getDb().query("SELECT id, expires_at FROM instances WHERE user_id = ?").all(user.id) as any[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0].expires_at).not.toBeNull();
 
-    const rows = await getDb().query("SELECT id FROM instances WHERE user_id = ?").all(user.id);
-    expect(rows).toHaveLength(0);
+    const second = await api(app, "POST", "/api/instances", {
+      user,
+      body: { name: "Free Cup Two", slug: "free-cup-two", rounds: 3 },
+    });
+    expect(second.status).toBe(409);
+    expect(await second.text()).toContain("one living tournament");
   });
 
-  test("unpaid accounts are refused on every paid route, with its feature name", async () => {
+  test("Free accounts keep tournament tools, while every maintenance route needs a paid plan", async () => {
     const app = makeApp();
-    const user = await createUser(app, { email: "unpaid-actions@example.test" });
-    const instance = await deployedInstance(user.id, "unpaid-actions");
+    const user = await createUser(app, { email: "free-actions@example.test" });
+    const instance = await deployedInstance(user.id, "free-actions");
+
+    // Tournament tools work without a paid subscription.
+    const patch = await api(app, "PATCH", `/api/instances/${instance.id}`, {
+      user,
+      body: { isPublic: true },
+    });
+    expect(patch.status).toBe(200);
+    const action = await api(app, "POST", `/api/instances/${instance.id}/actions`, {
+      user,
+      body: { action: "stop" },
+    });
+    expect(action.status).toBe(201);
 
     const cases: { method: string; path: string; body?: unknown; feature: string }[] = [
-      { method: "PATCH", path: `/api/instances/${instance.id}`, body: { isPublic: true }, feature: "tournament.settings" },
-      { method: "POST", path: `/api/instances/${instance.id}/actions`, body: { action: "stop" }, feature: "tournament.operate" },
-      { method: "POST", path: `/api/instances/${instance.id}/tabbycat-session`, feature: "tournament.signin" },
-      { method: "POST", path: `/api/instances/${instance.id}/setup/requests`, body: { kind: "configure", changes: [] }, feature: "tournament.setup" },
-      { method: "POST", path: `/api/instances/${instance.id}/motions`, body: { reference: "THW x", text: "text" }, feature: "tournament.content" },
       { method: "POST", path: `/api/instances/${instance.id}/backups`, feature: "maintenance.backup" },
       { method: "POST", path: `/api/instances/${instance.id}/update`, body: { targetVersion: "v9.9", confirm: instance.slug }, feature: "maintenance.update" },
-      { method: "DELETE", path: `/api/instances/${instance.id}`, body: { confirm: instance.slug }, feature: "tournament.delete" },
     ];
 
     for (const item of cases) {
@@ -129,20 +138,14 @@ describe("subscription gates", () => {
       periodEnd: Date.now() - 86_400_000,
       graceUntil: Date.now() + 2 * 86_400_000,
     });
-    const inside = await api(app, "POST", `/api/instances/${instance.id}/actions`, {
-      user,
-      body: { action: "stop" },
-    });
-    expect(inside.status).toBe(201);
+    const insideUser = (await getDb().get<any>("SELECT * FROM users WHERE id = ?", user.id))!;
+    await expect(requireActiveSubscription(insideUser, "maintenance.backup")).resolves.toBeUndefined();
 
     await setSubscription(user.id, "past_due", {
       periodEnd: Date.now() - 5 * 86_400_000,
       graceUntil: Date.now() - 86_400_000,
     });
-    const outside = await api(app, "POST", `/api/instances/${instance.id}/actions`, {
-      user,
-      body: { action: "start" },
-    });
+    const outside = await api(app, "POST", `/api/instances/${instance.id}/backups`, { user });
     expect(outside.status).toBe(403);
     const error = await refundRefusal(outside);
     expect(error.details?.subscriptionStatus).toBe("past_due");
@@ -155,17 +158,11 @@ describe("subscription gates", () => {
     const instance = await deployedInstance(user.id, "cancelled-tourn");
 
     await setSubscription(user.id, "cancelled", { periodEnd: Date.now() + 5 * 86_400_000 });
-    const inside = await api(app, "POST", `/api/instances/${instance.id}/actions`, {
-      user,
-      body: { action: "stop" },
-    });
-    expect(inside.status).toBe(201);
+    const insideUser = (await getDb().get<any>("SELECT * FROM users WHERE id = ?", user.id))!;
+    await expect(requireActiveSubscription(insideUser, "maintenance.backup")).resolves.toBeUndefined();
 
     await setSubscription(user.id, "cancelled", { periodEnd: Date.now() - 86_400_000 });
-    const outside = await api(app, "POST", `/api/instances/${instance.id}/actions`, {
-      user,
-      body: { action: "start" },
-    });
+    const outside = await api(app, "POST", `/api/instances/${instance.id}/backups`, { user });
     expect(outside.status).toBe(403);
     const access = await api(app, "GET", "/api/billing/access", { user });
     const body = (await access.json()) as { status: string; active: boolean };
@@ -208,9 +205,11 @@ describe("subscription gates", () => {
     const before = (await unpaid.json()) as any;
     expect(before.status).toBe("unpaid");
     expect(before.active).toBe(false);
-    expect(before.plan.label).toBe("₦15,000");
+    expect(before.plan.label).toBe("₦15,000 / month");
     expect(before.plan.currency).toBe("NGN");
     expect(before.plan.amountMinor).toBe(1500000);
+    expect(before.entitlements.tournamentTools).toBe(true);
+    expect(before.entitlements.maintenanceTools).toBe(false);
     // No Paystack plan code exists without a provider key, so it is not offered.
     expect(before.plan.available).toBe(false);
 
@@ -219,5 +218,6 @@ describe("subscription gates", () => {
     const after = (await paid.json()) as any;
     expect(after.active).toBe(true);
     expect(after.status).toBe("active");
+    expect(after.entitlements.maintenanceTools).toBe(true);
   });
 });

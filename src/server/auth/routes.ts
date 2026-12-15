@@ -87,7 +87,9 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
           hashPassword(body.password),
           ts,
           ts,
-          body.plan ?? "free",
+          // A selected paid plan is an intent, not an entitlement. The mirror
+          // becomes Weekly or Monthly only after Paystack verification.
+          "free",
         );
         // First account becomes the platform administrator. There is no default
         // admin password: the role is granted only through this bootstrap or an

@@ -19,9 +19,21 @@ import { LINTEL_PLAN } from "../shared/features";
  * so a cancelled plan inside its paid period still counts as usable.
  */
 
+export interface AccountEntitlements {
+  planId: "free" | "weekly" | "monthly" | "complimentary";
+  planName: string;
+  paid: boolean;
+  tournamentTools: boolean;
+  maintenanceTools: boolean;
+  maxLivingTournaments: number | null;
+  tournamentLifetimeHours: number | null;
+}
+
 export interface BillingAccess {
   status: string;
   active: boolean;
+  entitlements?: AccountEntitlements;
+  planName?: string;
   graceUntil: number | null;
   currentPeriodEnd: number | null;
   cancelAtPeriodEnd: boolean;
@@ -38,6 +50,16 @@ export interface BillingAccess {
 const FALLBACK_ACCESS: BillingAccess = {
   status: "unpaid",
   active: false,
+  entitlements: {
+    planId: "free",
+    planName: "Free",
+    paid: false,
+    tournamentTools: true,
+    maintenanceTools: false,
+    maxLivingTournaments: 1,
+    tournamentLifetimeHours: 48,
+  },
+  planName: "Free",
   graceUntil: null,
   currentPeriodEnd: null,
   cancelAtPeriodEnd: false,

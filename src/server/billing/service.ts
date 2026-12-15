@@ -5,7 +5,8 @@ import { newId } from "../lib/ids";
 import { AppError, badRequest, conflict, forbidden, notFound, providerError, serviceUnavailable, validationFailed } from "../lib/errors";
 import { createLogger } from "../lib/logger";
 import type { UserRow } from "../auth/sessions";
-import { PAID_FEATURES, subscriptionGateReason, type PaidFeatureId } from "../../shared/features";
+import { PAID_FEATURES, featureRequiresPaidPlan, subscriptionGateReason, type PaidFeatureId } from "../../shared/features";
+import { getPlanDefinition } from "../../shared/plans";
 
 const log = createLogger("billing");
 
@@ -617,6 +618,83 @@ export function isPaidSubscription(sub: SubscriptionRow | null, nowMs = Date.now
 }
 
 /**
+ * What the account can do right now, derived from its subscription record.
+ * Free is the absence of an active paid subscription, so the access endpoint
+ * and the server gates can never disagree because of `users.plan`.
+ */
+export interface AccountEntitlements {
+  planId: "free" | "weekly" | "monthly" | "complimentary";
+  planName: string;
+  paid: boolean;
+  tournamentTools: boolean;
+  maintenanceTools: boolean;
+  maxLivingTournaments: number | null;
+  tournamentLifetimeHours: number | null;
+}
+
+export function planDaysForSubscription(sub: Pick<SubscriptionRow, "currency" | "amount_minor">): number {
+  const def = BILLING_PLANS.find(
+    (plan) => plan.currency === sub.currency && plan.amountMinor === Number(sub.amount_minor),
+  );
+  return def?.interval === "weekly" ? 7 : PERIOD_DAYS;
+}
+
+/** The plan interval shown for an account: free, weekly or monthly. */
+export function subscriptionPlanId(sub: SubscriptionRow | null, nowMs = Date.now()): AccountEntitlements["planId"] {
+  if (!isPaidSubscription(sub, nowMs) || !sub) return "free";
+  if (String((sub as any).source ?? "paid") === "complimentary") return "complimentary";
+  const def = BILLING_PLANS.find(
+    (plan) => plan.currency === sub.currency && plan.amountMinor === Number(sub.amount_minor),
+  );
+  return def?.interval === "weekly" ? "weekly" : "monthly";
+}
+
+export function entitlementsForSubscription(sub: SubscriptionRow | null, nowMs = Date.now()): AccountEntitlements {
+  const planId = subscriptionPlanId(sub, nowMs);
+  const paid = planId !== "free";
+  if (!paid) {
+    const free = getPlanDefinition("free")!;
+    return {
+      planId: "free",
+      planName: free.name,
+      paid: false,
+      tournamentTools: true,
+      maintenanceTools: false,
+      maxLivingTournaments: free.limits.maxLivingTournaments,
+      tournamentLifetimeHours: free.limits.tournamentLifetimeHours,
+    };
+  }
+  const monthly = getPlanDefinition("monthly")!;
+  const weekly = getPlanDefinition("weekly")!;
+  const name = planId === "weekly" ? weekly.name : planId === "complimentary" ? "Complimentary" : monthly.name;
+  return {
+    planId,
+    planName: name,
+    paid: true,
+    tournamentTools: true,
+    maintenanceTools: true,
+    maxLivingTournaments: null,
+    tournamentLifetimeHours: null,
+  };
+}
+
+/** Keep `users.plan` aligned with the effective plan; it is only a mirror. */
+async function mirrorUserPlan(userId: string, plan: string): Promise<void> {
+  await getDb()
+    .run("UPDATE users SET plan = ?, updated_at = ? WHERE id = ? AND plan <> ?", plan, now(), userId, plan)
+    .catch(() => undefined);
+}
+
+/** A paid account removes the Free-plan lifetime from its living tournaments. */
+async function clearFreeExpiry(tx: { run: (sql: string, ...params: unknown[]) => Promise<number> }, userId: string): Promise<void> {
+  await tx.run(
+    "UPDATE instances SET expires_at = NULL, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL AND expires_at IS NOT NULL",
+    now(),
+    userId,
+  );
+}
+
+/**
  * The single subscription rule for the whole API.
  *
  * A refusal is a structured error: `subscription_required` names the feature
@@ -627,11 +705,11 @@ export async function requireActiveSubscription(
   user: UserRow,
   feature: PaidFeatureId,
 ): Promise<void> {
+  // Free accounts keep every tournament tool. The one-living-tournament and
+  // 48-hour limits are enforced when a tournament is created, not here.
+  if (!featureRequiresPaidPlan(feature)) return;
   const sub = await getSubscription(user.id);
-  // Free accounts keep full tournament tools for their one living tournament;
-  // only maintenance features need a paid plan.
-  const needsPaid = feature.startsWith("maintenance.");
-  if (isSubscriptionActive(sub) && (!needsPaid || isPaidSubscription(sub))) return;
+  if (isPaidSubscription(sub)) return;
   const definition = PAID_FEATURES[feature];
   const state = sub?.status ?? "unpaid";
   const reason = subscriptionGateReason(state, {
@@ -904,6 +982,10 @@ export async function initializeCheckout(
   interval: string = "monthly",
 ): Promise<CheckoutStart> {
   if (!["USD", "NGN"].includes(currency)) throw validationFailed("Unsupported currency");
+  if (currency === "NGN" && !["weekly", "monthly"].includes(interval)) {
+    throw validationFailed("Choose the Weekly or Monthly plan");
+  }
+  if (currency === "USD" && interval !== "monthly") throw validationFailed("USD is available monthly only");
   if (method === "direct_debit") return initializeDirectDebit(user, currency, interval);
   const plan = await usablePlan(currency, interval);
 
@@ -1236,20 +1318,31 @@ async function deactivateMandate(sub: SubscriptionRow): Promise<void> {
 }
 
 export async function verifyCheckout(user: UserRow, reference: string): Promise<SubscriptionRow> {
-  const sub = await getDb().get<SubscriptionRow>(
-    "SELECT * FROM billing_subscriptions WHERE checkout_reference = ?",
-    reference,
-  );
   const payment = await getDb().get<PaymentRow>(
     "SELECT * FROM billing_payments WHERE paystack_reference = ?",
     reference,
   );
-  if (!sub || !payment) throw notFound("Payment not found");
+  if (!payment) throw notFound("Payment not found");
+  // After a successful verification the subscription's checkout_reference is
+  // cleared, so a second redirect (refresh or back button) must find the
+  // subscription through the payment's own link.
+  const sub =
+    (payment.subscription_id
+      ? await getDb().get<SubscriptionRow>("SELECT * FROM billing_subscriptions WHERE id = ?", payment.subscription_id)
+      : null) ??
+    (await getDb().get<SubscriptionRow>(
+      "SELECT * FROM billing_subscriptions WHERE checkout_reference = ?",
+      reference,
+    ));
+  if (!sub) throw notFound("Payment not found");
   if (sub.user_id !== user.id || payment.user_id !== user.id) throw forbidden("This payment does not belong to your account");
 
   // Idempotent: already verified.
-  if (payment.status === "success" && sub.status === "active") {
-    return (await getSubscription(user.id))!;
+  if (payment.status === "success" && isPaidSubscription(sub)) {
+    const current = (await getSubscription(user.id))!;
+    await mirrorUserPlan(user.id, subscriptionPlanId(current) === "weekly" ? "weekly" : "monthly");
+    await clearFreeExpiry(getDb(), user.id);
+    return current;
   }
 
   const data = await paystackRequest<any>(`/transaction/verify/${encodeURIComponent(reference)}`, "GET", undefined, {
@@ -1269,7 +1362,7 @@ export async function verifyCheckout(user: UserRow, reference: string): Promise<
   }
 
   const ts = now();
-  const periodEnd = ts + PERIOD_DAYS * 24 * 60 * 60 * 1000;
+  const periodEnd = ts + planDaysForSubscription(sub) * 24 * 60 * 60 * 1000;
   const customerCode =
     typeof data.customer === "string" ? data.customer : data.customer?.customer_code ?? data.customer?.code ?? sub.paystack_customer_code;
   const subscriptionCode = data.subscription_code ?? data.subscription?.subscription_code ?? sub.paystack_subscription_code;
@@ -1298,6 +1391,12 @@ export async function verifyCheckout(user: UserRow, reference: string): Promise<
       String(data.currency).toUpperCase(),
       reference,
     );
+    // A verified payment changes access in the same transaction: the mirror
+    // on the user row is updated and Free tournament expiry is removed.
+    const paidPlan = subscriptionPlanId({ ...sub, status: "active", current_period_end: periodEnd, amount_minor: Number(data.amount) }, ts);
+    const mirrored = paidPlan === "weekly" ? "weekly" : "monthly";
+    await tx.run("UPDATE users SET plan = ?, updated_at = ? WHERE id = ?", mirrored, ts, user.id);
+    await clearFreeExpiry(tx, user.id);
   });
 
   return (await getSubscription(user.id))!;
@@ -1568,7 +1667,7 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
               const ts = now();
               const periodEnd = (sub.current_period_end ?? ts) < ts ? ts + PERIOD_DAYS * 86400000 : (sub.current_period_end as number);
               // Extend if this is a new period.
-              const newEnd = Math.max(periodEnd, ts + PERIOD_DAYS * 86400000);
+              const newEnd = Math.max(periodEnd, ts + planDaysForSubscription(sub) * 86400000);
               await getDb().run(
                 `UPDATE billing_subscriptions SET status='active', current_period_start=COALESCE(current_period_start,current_period_start), current_period_end=?, next_payment_date=?, updated_at=? WHERE id=?`,
                 newEnd,
@@ -1576,6 +1675,8 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
                 ts,
                 sub.id,
               );
+              await mirrorUserPlan(sub.user_id, subscriptionPlanId({ ...sub, status: "active" }, ts) === "weekly" ? "weekly" : "monthly");
+              await clearFreeExpiry(getDb(), sub.user_id);
             }
             break;
           }
@@ -1584,7 +1685,7 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
           const ts = now();
           const amount = Number(data?.amount ?? sub.amount_minor);
           const currency = String(data?.currency ?? sub.currency).toUpperCase();
-          const periodEnd = ts + PERIOD_DAYS * 86400000;
+          const periodEnd = ts + planDaysForSubscription(sub) * 86400000;
           await transaction(async (tx) => {
             if (reference) {
               await tx.run(
@@ -1612,6 +1713,14 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
               ts,
               sub!.id,
             );
+            const paidPlan = subscriptionPlanId({ ...sub!, status: "active", amount_minor: amount, current_period_end: periodEnd }, ts);
+            await tx.run(
+              "UPDATE users SET plan = ?, updated_at = ? WHERE id = ?",
+              paidPlan === "weekly" ? "weekly" : "monthly",
+              ts,
+              sub!.user_id,
+            );
+            await clearFreeExpiry(tx, sub!.user_id);
           });
           if (sub) {
             // The confirmed charge also finishes a mandate awaiting its first
@@ -1749,6 +1858,8 @@ export async function getBillingSnapshot(userId: string) {
     // Persist expiry lazily.
     await getDb().run("UPDATE billing_subscriptions SET status = ?, updated_at = ? WHERE id = ?", sub.status, now(), sub.id).catch(() => undefined);
   }
+  if (!isPaidSubscription(sub)) await mirrorUserPlan(userId, "free");
+  else await mirrorUserPlan(userId, subscriptionPlanId(sub) === "weekly" ? "weekly" : "monthly");
   const payments = await listPayments(userId);
   return { subscription: sub, payments };
 }
@@ -1774,6 +1885,10 @@ export function toSubscriptionDto(sub: SubscriptionRow | null) {
     mandateLast4: sub.mandate_last4,
     paystackSubscriptionCode: sub.paystack_subscription_code,
     paystackCustomerCode: sub.paystack_customer_code,
+    source: sub.source ?? "paid",
+    planId: subscriptionPlanId(sub),
+    planName: entitlementsForSubscription(sub).planName,
+    planInterval: subscriptionPlanId(sub) === "weekly" ? "weekly" : subscriptionPlanId(sub) === "free" ? "free" : "monthly",
   };
 }
 export function verifyPaystackSignature(raw: string, header: string, secret: string): boolean {

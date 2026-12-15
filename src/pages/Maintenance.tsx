@@ -17,6 +17,7 @@ import {
 import { JobProgress } from "../components/JobProgress";
 import { toast, reportActionError } from "../components/Toast";
 import { useSubscriptionGate } from "../components/SubscriptionGate";
+import { PageHelp } from "../components/Help";
 import type { BackupDto, HealthCheckItem, HealthReport, InstanceDto, JobDto, MaintenanceTaskDto, ScheduleDto } from "../shared/types";
 
 /** Plain-English names for background operations, so the log is readable. */
@@ -168,7 +169,7 @@ export function MaintenancePage() {
   if (instances.loading) return <Spinner label="Loading instances…" />;
 
   return (
-    <div className="space-y-6">
+    <div data-tour="maintenance-page" className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-mist">Health & backups</h1>
@@ -186,6 +187,8 @@ export function MaintenancePage() {
           </div>
         )}
       </div>
+
+      <PageHelp topic="maintenance" />
 
       {list.length === 0 && (
         <EmptyState
@@ -217,6 +220,7 @@ export function MaintenancePage() {
 
           <div className="grid gap-4 lg:grid-cols-3">
             <Card
+              data-tour="maintenance-health"
               title="Health"
               actions={
                 <Button size="sm" variant="secondary" onClick={() => void runDiagnostics()} disabled={checking}>

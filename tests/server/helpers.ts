@@ -31,6 +31,8 @@ export async function freshDb(): Promise<void> {
     "ai_usage",
     "ai_replies",
     "instances",
+    "invitations",
+    "onboarding_progress",
     "billing_payments",
     "billing_webhook_events",
     "billing_subscriptions",
@@ -61,7 +63,7 @@ export interface TestUser {
 
 export async function createUser(
   app: Hono<AppEnv>,
-  opts: { email?: string; password?: string; role?: "user" | "admin" } = {},
+  opts: { email?: string; password?: string; role?: "user" | "admin"; plan?: "free" | "weekly" | "monthly" } = {},
 ): Promise<TestUser> {
   const email = opts.email ?? `user-${newId("u").slice(2)}@example.test`;
   const password = opts.password ?? "hunter2hunter2";
@@ -71,7 +73,7 @@ export async function createUser(
       "Content-Type": "application/json",
       "x-forwarded-for": `10.8.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}`,
     },
-    body: JSON.stringify({ email, name: "Test User", password }),
+    body: JSON.stringify({ email, name: "Test User", password, plan: opts.plan }),
   });
   if (res.status !== 201) {
     throw new Error(`register failed: ${res.status} ${await res.text()}`);

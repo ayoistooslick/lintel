@@ -2,10 +2,11 @@ import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ExternalLink, Plus } from "lucide-react";
 import { api, useApi } from "../lib/api";
-import { Button, Card, EmptyState, ErrorBanner, Field, Input, Select, Spinner, StatusPill, SubscriptionWarning, timeAgo } from "../components/ui";
+import { Button, Card, EmptyState, ErrorBanner, Field, Input, Select, Spinner, StatusPill, timeAgo } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
 import { toast, reportActionError } from "../components/Toast";
-import { PaidLock, useSubscriptionGate } from "../components/SubscriptionGate";
+import { useSubscriptionGate } from "../components/SubscriptionGate";
+import { HelpTip, PageHelp } from "../components/Help";
 import type { InstanceDto, JobDto } from "../shared/types";
 
 export function HostingPage() {
@@ -56,6 +57,16 @@ export function HostingPage() {
     await gate("tournament.create", createTournament);
   };
 
+  const createTitle = (
+    <span className="inline-flex items-center gap-1.5">
+      Create a tournament
+      <HelpTip title="Free plan limits" search="free plan">
+        Free allows one living tournament at a time. It is deleted automatically 48 hours after creation, including
+        its data. Weekly and Monthly have no such limit.
+      </HelpTip>
+    </span>
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -63,18 +74,20 @@ export function HostingPage() {
           <h1 className="text-xl font-semibold tracking-tight">Your tournaments</h1>
           <p className="mt-1 text-sm text-haze">Each one is a real Tabbycat site with its own address and data.</p>
         </div>
-        <Button onClick={() => setShowCreate((v) => !v)}>
+        <Button data-tour="new-tournament" onClick={() => setShowCreate((v) => !v)}>
           <Plus className="h-4 w-4" />
           New tournament
-          <PaidLock className="text-haze" />
         </Button>
       </div>
 
+      <PageHelp topic="hosting" />
+
       {showCreate && (
-        <Card title="Create a tournament">
+        <Card title={createTitle}>
           {!active && !accessLoading && (
-            <div className="mb-3">
-              <SubscriptionWarning message="You can fill this in now. Creating the tournament needs an active Lintel Pro plan. We will show the plan before anything is sent." />
+            <div className="mb-3 text-xs leading-relaxed text-haze">
+              Free plan: one living tournament at a time. It is deleted 48 hours after creation. Weekly and Monthly
+              plans remove this limit.
             </div>
           )}
           <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
@@ -140,7 +153,7 @@ export function HostingPage() {
         />
       )}
 
-      <div className="grid gap-3">
+      <div data-tour="tournament-list" className="grid gap-3">
         {instances.map((instance) => (
           <div key={instance.id} className="panel flex min-w-0 flex-wrap items-center justify-between gap-3 p-4">
             <div className="min-w-0 flex-1 basis-56">

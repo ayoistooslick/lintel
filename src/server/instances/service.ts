@@ -293,7 +293,7 @@ export async function setInstanceStatus(
 
 export function assertInstanceNotExpired(row: InstanceRow): void {
   if (isInstanceExpired(row)) {
-    throw forbidden("This tournament has expired and is now read-only. Upgrade your plan to keep it active.");
+    throw forbidden("This tournament has expired. It is removed automatically and cannot be changed.");
   }
 }
 

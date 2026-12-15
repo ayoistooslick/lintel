@@ -93,6 +93,22 @@ describe("rebuild safety", () => {
     expect(safety.reason).toContain("keeps the tournament database");
   });
 
+  test("a late failed first deployment keeps its data even without deployed.json", async () => {
+    const userId = await insertUserDirect("rebuild-late-fail@example.test");
+    const dir = mkdtempSync(path.join(tmpdir(), "lintel-rebuild-"));
+    const row = await instance(userId, dir);
+    await recordDeployStage(row.id, "record");
+    await recordDeployStage(row.id, "database");
+    await recordDeployStage(row.id, "tournament");
+    await recordDeployStage(row.id, "health");
+    await failDeployStage(row.id, "health", "health check failed");
+    const failed = { ...(await getInstance(row.id))!, status: "failed" as const };
+    const safety = canRebuildInstance(failed);
+    expect(safety.safe).toBe(true);
+    expect(safety.preservesData).toBe(true);
+    expect(safety.reason).toContain("keeps the tournament database");
+  });
+
   test("a deployment in progress is not rebuilt on top of itself", async () => {
     const userId = await insertUserDirect("rebuild-busy@example.test");
     const dir = mkdtempSync(path.join(tmpdir(), "lintel-rebuild-"));

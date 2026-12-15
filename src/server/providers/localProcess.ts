@@ -3,7 +3,13 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, r
 import { config } from "../config";
 import { runCommand, runCommandOrThrow } from "../tabbycat/exec";
 import { ensureVersionReady, checkoutDir, venvDir, type Emit } from "../tabbycat/prepare";
-import { failDeployStage, recordDeployStage, resetDeployStages, type DeployStage } from "../instances/stages";
+import {
+  failDeployStage,
+  hasPersistedTournamentState,
+  recordDeployStage,
+  resetDeployStages,
+  type DeployStage,
+} from "../instances/stages";
 import {
   instanceEnv,
   instancePaths,
@@ -150,8 +156,10 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
 
   const previousStatus = instance.status;
   // A rebuild of a tournament that already exists must keep its database and
-  // media. Only a first-time deployment starts from a clean database.
-  const everDeployed = existsSync(path.join(paths.root, "deployed.json"));
+  // media. Only a first-time deployment starts from a clean database. Use the
+  // persisted stage history as well as the local marker: hosted instances lose
+  // their disk, and a failed first deployment may already have created data.
+  const everDeployed = hasPersistedTournamentState(instance);
   const recreate = !everDeployed && (previousStatus === "failed" || previousStatus === "error");
   try {
     await setStep({ status: "deploying", last_error: null });

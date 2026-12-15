@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import path from "node:path";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { config } from "../../src/server/config";
 import { getDb } from "../../src/server/db";
 import { runMigrations } from "../../src/server/db/migrate";
@@ -242,8 +242,11 @@ describe("real Tabbycat deployment lifecycle", () => {
     await runInstanceSql(dbName, "UPDATE tournaments_tournament SET name = 'REBUILD-KEEP'");
     expect(await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament")).toBe("REBUILD-KEEP");
 
-    // Fail the record the way a late deployment failure would, then rebuild.
+    // Fail the record the way a late deployment failure would, and remove the
+    // local marker to simulate a hosted instance that lost its disk. The
+    // persisted stage history must still protect the existing database.
     await updateInstance(instanceId, { status: "failed", pid: null, last_error: "forced failure for the rebuild test" });
+    rmSync(path.join(running.dir, "deployed.json"), { force: true });
     await deployInstance(instanceId, emit);
 
     const after = (await getInstance(instanceId))!;
@@ -252,8 +255,8 @@ describe("real Tabbycat deployment lifecycle", () => {
     expect(await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament")).toBe("REBUILD-KEEP");
     // The importer must not have re-run and reset the tournament.
     expect(existsSync(path.join(after.dir, "deployed.json"))).toBe(true);
-    expect(existsSync(path.join(after.dir, "deployed.json"))).toBe(true);
     expect(after.deploy_stage).toBe("health");
+    expect(after.health_status).toBe("healthy");
   }, 600_000);
 
   test("backs up, verifies, and restores the tournament data", async () => {

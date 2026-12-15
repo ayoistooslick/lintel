@@ -106,6 +106,30 @@ export async function failDeployStage(
   });
 }
 
+/** Stages recorded only after the instance database has been provisioned. */
+const DATA_STAGES = new Set<DeployStage>([
+  "database",
+  "migrate",
+  "static",
+  "tournament",
+  "start",
+  "health",
+]);
+
+/**
+ * Whether this instance may already hold tournament data or credentials.
+ *
+ * The on-disk deployed.json marker is not enough: hosted instances have an
+ * ephemeral disk, and a late first deployment can fail after creating the
+ * database and the tournament but before writing that marker. The recorded
+ * stage history lives in the application database, so it survives a restart.
+ */
+export function hasPersistedTournamentState(instance: InstanceRow): boolean {
+  if (existsSync(path.join(instance.dir, "deployed.json"))) return true;
+  if (instance.admin_username || instance.admin_password_enc) return true;
+  return readDeployStage(instance).history.some((entry) => DATA_STAGES.has(entry.stage));
+}
+
 export function readDeployStage(instance: InstanceRow): {
   stage: DeployStage | null;
   label: string | null;
@@ -134,8 +158,7 @@ export function canRebuildInstance(instance: InstanceRow): {
   reason: string;
   preservesData: boolean;
 } {
-  const marker = path.join(instance.dir, "deployed.json");
-  const everDeployed = existsSync(marker);
+  const everDeployed = hasPersistedTournamentState(instance);
   const status = instance.status;
   if (status === "deploying" || status === "deleting") {
     return {

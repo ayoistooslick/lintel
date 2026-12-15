@@ -140,7 +140,7 @@ async function runManage(
  * failure throws with a meaningful message after cleaning up the process.
  */
 export async function deployInstance(instanceId: string, emit: Emit): Promise<{ url: string; pid: number }> {
-  const instance = await getInstance(instanceId);
+  let instance = await getInstance(instanceId);
   if (!instance) throw new Error("Instance record not found");
   const paths = instancePaths(instance);
 
@@ -227,6 +227,10 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
         admin_password_enc: finalPasswordEnc,
       });
     }
+    // The deployment checks below run inside this same function. Keep the
+    // in-memory row in step with the row just saved, or the credential check
+    // reads the old null value and fails even though the password is stored.
+    instance = { ...instance, admin_username: instance.slug, admin_password_enc: finalPasswordEnc };
     emit(
       admin.created
         ? "Created the tournament administrator account"

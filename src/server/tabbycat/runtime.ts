@@ -194,7 +194,9 @@ export async function probeInstance(instance: InstanceRow): Promise<ProbeResult>
     return { ok: false, httpStatus: null, message: "Process is not running" };
   }
   try {
-    const res = await fetch(`http://127.0.0.1:${instance.port}/`, {
+    // Probe the tournament's own base path, not the Django site index. The
+    // site index can answer while this tournament's pages are broken.
+    const res = await fetch(`http://127.0.0.1:${instance.port}/${instance.slug}/`, {
       redirect: "manual",
       signal: AbortSignal.timeout(5000),
     });

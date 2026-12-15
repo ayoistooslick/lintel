@@ -5,7 +5,8 @@ import { freshDb, insertUserDirect } from "./helpers";
 import { config } from "../../src/server/config";
 import { createInstanceRow, getInstanceBySlug, updateInstance, type InstanceRow } from "../../src/server/instances/service";
 import { handleTournamentRequest } from "../../src/server/http/proxy";
-import { probePublicRoute, probeTournamentAccess } from "../../src/server/tabbycat/access";
+import { loginToTabbycatManually, probePublicRoute, probeTournamentAccess } from "../../src/server/tabbycat/access";
+import { probeInstance } from "../../src/server/tabbycat/runtime";
 import {
   scopeCookieToTournament,
   serializeTournamentSessionCookie,
@@ -291,6 +292,56 @@ describe("public tournament routing", () => {
   });
 });
 
+describe("manual Tabbycat login for health checks", () => {
+  beforeEach(async () => await freshDb());
+
+  test("signs in through the login form with a content-length and keeps the session cookie", async () => {
+    const loginPage = `<!doctype html><html><body>
+<form method="post"><input type="hidden" name="csrfmiddlewaretoken" value="token-123">
+<input name="username"><input name="password" type="password"></form></body></html>`;
+    const { server, seen, port } = startMockTabbycat(async (req, url) => {
+      if (url.pathname === "/accounts/login/" && req.method === "GET") {
+        return new Response(loginPage, {
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Set-Cookie": `csrftoken_${SLUG}=cookie-123; Path=/t; SameSite=Lax`,
+          },
+        });
+      }
+      if (url.pathname === "/accounts/login/" && req.method === "POST") {
+        const raw = await req.text();
+        const form = new URLSearchParams(raw);
+        const length = req.headers.get("content-length");
+        const ok =
+          length !== null &&
+          Number(length) === Buffer.byteLength(raw) &&
+          form.get("username") === SLUG &&
+          form.get("password") === "correct-horse-battery" &&
+          form.get("csrfmiddlewaretoken") === "token-123" &&
+          (req.headers.get("cookie") ?? "").includes(`csrftoken_${SLUG}=cookie-123`);
+        if (!ok) return new Response("CSRF failed", { status: 403 });
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: `/t/${SLUG}/admin/`,
+            "Set-Cookie": `sessionid_${SLUG}=session-456; Path=/t; HttpOnly; SameSite=Lax`,
+          },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+    servers.push(server);
+    const instance = await makeInstance(port);
+
+    const session = await loginToTabbycatManually(instance, "correct-horse-battery");
+    expect(session.cookie).toBe(`sessionid_${SLUG}=session-456`);
+    const post = seen.find((entry) => entry.path === "/accounts/login/" && entry.contentLength !== null);
+    expect(post).toBeTruthy();
+    expect(Number(post!.contentLength)).toBeGreaterThan(0);
+    expect(seen.at(-1)?.path).toBe("/accounts/login/");
+  });
+});
+
 describe("Tabbycat session cookie", () => {
   test("is scoped to the Tabbycat mount, HttpOnly, SameSite and Secure", async () => {
     const header = serializeTournamentSessionCookie({
@@ -335,12 +386,18 @@ describe("health checks see the public interface, not just the process", () => {
   beforeEach(async () => await freshDb());
 
   test("healthy only when /t/<slug>/ really returns Tabbycat", async () => {
-    const { server, port } = startMockTabbycat();
+    const { server, seen, port } = startMockTabbycat();
     servers.push(server);
     const instance = await makeInstance(port);
     const layer = await probePublicRoute(instance);
     expect(layer.status).toBe("ok");
     expect(layer.detail).toContain("Tabbycat");
+
+    // The process probe asks for this tournament's base path, not the site
+    // index, so a broken tournament route cannot look healthy.
+    const probe = await probeInstance(instance);
+    expect(probe.ok).toBe(true);
+    expect(seen.at(-1)?.path).toBe(`/${SLUG}/`);
   });
 
   test("a live process with an unreachable interface is not healthy", async () => {

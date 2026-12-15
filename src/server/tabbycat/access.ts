@@ -104,15 +104,21 @@ export async function loginToTabbycatManually(
     csrfmiddlewaretoken: formToken,
     next: `/t/${instance.slug}/admin/`,
   });
+  const formBody = form.toString();
   const headers: Record<string, string> = {
     "user-agent": "lintel-health-check",
     "content-type": "application/x-www-form-urlencoded",
+    // Django reads exactly CONTENT_LENGTH bytes from a form body. A Request
+    // built from a string has no content-length header, so without this the
+    // proxy sends a chunked body, Django sees an empty form, and the CSRF
+    // check rejects the sign-in with HTTP 403.
+    "content-length": String(Buffer.byteLength(formBody)),
     origin: config.baseUrl,
     referer: `http://127.0.0.1${loginPath}`,
   };
   if (csrfCookie) headers.cookie = csrfCookie;
   const postRes = await handleTournamentRequest(
-    new Request(postUrl, { method: "POST", headers, body: form.toString() }),
+    new Request(postUrl, { method: "POST", headers, body: formBody }),
     postUrl,
     { instance, internal: true },
   );
@@ -120,10 +126,10 @@ export async function loginToTabbycatManually(
   const cookies = responseCookies(postRes);
   const sessionCookie = cookiePair(cookies, names.session);
   if (!sessionCookie) {
-    if (postRes.status >= 300 && postRes.status < 400) {
-      throw new Error("Tabbycat rejected the stored username and password at its login page.");
+    if (postRes.status >= 400) {
+      throw new Error(`Tabbycat did not create a session at login (HTTP ${postRes.status}).`);
     }
-    throw new Error(`Tabbycat did not create a session at login (HTTP ${postRes.status}).`);
+    throw new Error("Tabbycat rejected the stored username and password at its login page.");
   }
   return { cookie: sessionCookie, username: instance.slug };
 }

@@ -14,12 +14,14 @@ import {
   writeInstanceSettings,
 } from "../tabbycat/runtime";
 import { getInstance, updateInstance, type InstanceRow } from "../instances/service";
-import { encryptSecret, decryptSecret } from "../lib/crypto";
-import { getDb } from "../db";
 import { dropInstanceDatabase, ensureInstanceDatabase, ensurePostgresReady, postgresAcceptingConnectionsLocal } from "../tabbycat/postgres";
-import { ensureTabbycatAdmin } from "../tabbycat/admin";
+import { ensureTabbycatAdmin, verifyTabbycatAdminCredentials } from "../tabbycat/admin";
 import { probeTournamentAccess } from "../tabbycat/access";
-import { createTabbycatSignIn } from "../tabbycat/admin";
+import {
+  decryptTabbycatPassword,
+  encryptTabbycatPassword,
+  generateUniqueTabbycatPassword,
+} from "../tabbycat/credentials";
 import { tabbycatShortName } from "../../shared/preferences";
 
 const GIT_ENV = {
@@ -201,40 +203,30 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
     await runManage(instance, ["collectstatic", "--noinput"], emit, "static");
 
     emit("Creating the Tabbycat administrator account", { step: "admin" });
-    // Tabbycat username is always the tournament slug. Reuse a stored password
-    // when one exists so redeployments do not rotate credentials unexpectedly;
-    // otherwise generate a strong unique one and persist it encrypted.
-    let tabbycatPassword: string;
-    if (instance.admin_password_enc) {
-      try {
-        tabbycatPassword = decryptSecret(instance.admin_password_enc);
-      } catch {
-        tabbycatPassword = "";
-      }
-    } else {
-      tabbycatPassword = "";
+    // Tabbycat username is always the tournament slug. Reuse the stored
+    // password when one exists so restarts and redeployments never rotate it;
+    // only a tournament without a stored credential gets a new unique one.
+    const hadStoredCredential = Boolean(instance.admin_password_enc);
+    const tabbycatPassword = hadStoredCredential
+      ? decryptTabbycatPassword(instance.admin_password_enc!)
+      : await generateUniqueTabbycatPassword(instance.id);
+    const admin = await ensureTabbycatAdmin(
+      { ...instance, admin_username: instance.slug, slug: instance.slug },
+      tabbycatPassword,
+    );
+    const finalPassword = admin.password;
+    const finalPasswordEnc = hadStoredCredential
+      ? instance.admin_password_enc!
+      : encryptTabbycatPassword(finalPassword);
+    if (!hadStoredCredential) {
+      // Save immediately after the account is usable. A later deployment step
+      // may fail, but the credential that now controls the account is already
+      // durable and encrypted, so the next deploy reuses the same password.
+      await updateInstance(instanceId, {
+        admin_username: instance.slug,
+        admin_password_enc: finalPasswordEnc,
+      });
     }
-    if (!tabbycatPassword) {
-      const { randomToken } = await import("../lib/ids");
-      // Check for collisions against other Lintel-managed tournaments.
-      const existing = await getDb().all<{ admin_password_enc: string | null }>(
-        "SELECT admin_password_enc FROM instances WHERE id <> ? AND admin_password_enc IS NOT NULL",
-        instance.id,
-      );
-      const used = new Set<string>();
-      for (const row of existing) {
-        try {
-          if (row.admin_password_enc) used.add(decryptSecret(row.admin_password_enc));
-        } catch {
-          /* ignore */
-        }
-      }
-      do {
-        tabbycatPassword = randomToken(24);
-      } while (used.has(tabbycatPassword));
-    }
-    const admin = await ensureTabbycatAdmin({ ...instance, admin_username: instance.slug, slug: instance.slug }, tabbycatPassword);
-    const finalPassword = admin.password ?? tabbycatPassword;
     emit(
       admin.created
         ? "Created the tournament administrator account"
@@ -299,17 +291,18 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
       "tournament",
     );
 
-    // Mint the verification session while gunicorn is still stopped. Each
-    // Django call is a separate Python process; on the free plan one spawned
-    // alongside gunicorn can exhaust the service's memory and get it killed
-    // mid-deploy, which then looks like "interrupted by a server restart".
-    emit("Checking that Lintel can sign in to the tournament", { step: "verify" });
-    let verifySignIn;
+    // Verify the stored password and administrator permissions while gunicorn
+    // is still stopped. This uses Tabbycat's own password hash and permission
+    // checks; no automatic login session is minted.
+    emit("Checking the stored Tabbycat credentials", { step: "verify" });
     try {
-      verifySignIn = await createTabbycatSignIn(instance);
+      const verified = await verifyTabbycatAdminCredentials(instance, finalPassword);
+      if (!verified.ok) {
+        throw new Error(verified.error ?? "Tabbycat rejected the stored administrator credentials.");
+      }
     } catch (err) {
       throw new Error(
-        `The tournament was created, but Lintel cannot sign in to it: ${err instanceof Error ? err.message : String(err)}`,
+        `The tournament was created, but its stored Tabbycat credentials could not be verified: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
 
@@ -328,7 +321,7 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
     // A listening gunicorn is not enough: the browser must receive Tabbycat
     // through /t/<slug>/ and Lintel must be able to sign in to it. Fail the
     // deployment here rather than report a healthy tournament nobody can open.
-    const access = await probeTournamentAccess({ ...instance, pid, status: "running" }, { signIn: verifySignIn });
+    const access = await probeTournamentAccess({ ...instance, pid, status: "running" });
     emit(access.summary, { step: "verify", level: access.layers.publicRoute.status === "failing" ? "error" : "info" });
     if (access.layers.publicRoute.status === "failing") {
       throw new Error(`The tournament started but its address is not serving Tabbycat: ${access.layers.publicRoute.detail}`);
@@ -345,7 +338,7 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
       status: "running",
       pid,
       admin_username: instance.slug,
-      admin_password_enc: encryptSecret(finalPassword),
+      admin_password_enc: finalPasswordEnc,
       health_status: "healthy",
       health_message: access.summary,
       health_checked_at: Date.now(),

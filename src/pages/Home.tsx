@@ -43,7 +43,7 @@ export function HomePage() {
   const [params] = useSearchParams();
   const welcome = params.get("welcome") === "1";
   const subscription = useSubscription();
-  const { state, activeTour, start, restart, resume, skip } = useTour();
+  const { state, activeTour, start, restart, resume, skip, dismissedAt, dismissOnboarding } = useTour();
   const instances = useApi<{ instances: InstanceDto[] }>("/api/instances", { pollMs: 5000 });
   const activity = useApi<ActivityPayload>("/api/activity", { pollMs: 5000 });
   const hosting = useApi<{ hostingAvailable: boolean; note?: string }>("/api/hosting/status");
@@ -127,7 +127,7 @@ export function HomePage() {
         <PageHelp topic="home" />
       </div>
 
-      {welcome && (
+      {welcome && dismissedAt === null && (
         <div className="rounded-lg border border-moss-600/35 bg-moss-600/10 px-4 py-3 text-sm text-mist">
           <div className="font-medium">Your account is ready.</div>
           <p className="mt-1 break-words text-haze">
@@ -151,6 +151,7 @@ export function HomePage() {
         </div>
       )}
 
+      {dismissedAt === null && (
       <div className="grid gap-4 lg:grid-cols-3">
         <Card
           data-tour="getting-started"
@@ -196,6 +197,13 @@ export function HomePage() {
           <p className="text-sm leading-relaxed text-haze">
             Learn the real pages with Driver.js tours. Close a tour to pause; your step is saved to your account.
           </p>
+          <button
+            type="button"
+            onClick={dismissOnboarding}
+            className="mt-3 text-xs font-medium text-haze underline decoration-line-strong underline-offset-2 hover:text-mist"
+          >
+            Dismiss getting started
+          </button>
           <div className="mt-4 space-y-2">
             {activeTour ? (
               <button
@@ -261,6 +269,7 @@ export function HomePage() {
           </div>
         </Card>
       </div>
+      )}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Tournaments" value={list.length} />

@@ -18,7 +18,6 @@ import {
   sessionCookie,
   type UserRow,
 } from "./sessions";
-import { config } from "../config";
 
 const log = createLogger("auth");
 
@@ -121,7 +120,7 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
     });
 
     const user = await getDb().get<UserRow>("SELECT * FROM users WHERE id = ?", id);
-    c.header("Set-Cookie", sessionCookie(token, Math.floor(config.sessionTtlMs / 1000)));
+    c.header("Set-Cookie", sessionCookie(token));
     return c.json({ user: toUserDto(user!) }, 201);
   });
 
@@ -164,7 +163,7 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
       targetId: user.id,
       ip,
     });
-    c.header("Set-Cookie", sessionCookie(token, Math.floor(config.sessionTtlMs / 1000)));
+    c.header("Set-Cookie", sessionCookie(token));
     return c.json({ user: toUserDto(user) });
   });
 
@@ -249,7 +248,7 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
     });
     const { token: sessionToken } = await createSession(id, c.req.header("user-agent") ?? "");
     const user = await getDb().get<UserRow>("SELECT * FROM users WHERE id = ?", id);
-    c.header("Set-Cookie", sessionCookie(sessionToken, Math.floor(config.sessionTtlMs / 1000)));
+    c.header("Set-Cookie", sessionCookie(sessionToken));
     return c.json({ user: toUserDto(user!), complimentaryDays: Number(inv.complimentary_days ?? 0) }, 201);
   });
 }

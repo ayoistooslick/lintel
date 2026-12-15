@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Eye, EyeOff, KeyRound, LayoutDashboard, LogIn, Power, RotateCw, Settings2, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, Copy, Eye, EyeOff, KeyRound, LayoutDashboard, LogIn, Power, RotateCw, Settings2, ShieldCheck, Trash2 } from "lucide-react";
 import { api, useApi } from "../lib/api";
 import { Button, Card, ConfirmDialog, ErrorBanner, KeyValue, Spinner, StatusPill, timeAgo } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";
@@ -34,7 +34,7 @@ export function InstanceDetailPage() {
   const logs = useApi<{ lines: string[]; truncated: boolean }>(id ? `/api/instances/${id}/logs` : null, {
     pollMs: 5000,
   });
-  const creds = useApi<{ username: string; password: string; loginUrl: string }>(
+  const creds = useApi<{ username: string; password: string; loginUrl: string; tournamentUrl?: string }>(
     id ? `/api/instances/${id}/tabbycat-credentials` : null,
   );
   const versions = useApi<{ versions: string[]; default: string }>("/api/versions");
@@ -44,6 +44,12 @@ export function InstanceDetailPage() {
   const [showDelete, setShowDelete] = useState(false);
   const [showUpdate, setShowUpdate] = useState(false);
   const [showReset, setShowReset] = useState(false);
+  const [showPassword, setShowPassword] = useState(true);
+  const [verifyResult, setVerifyResult] = useState<{
+    ok: boolean;
+    message: string;
+    checks?: string[];
+  } | null>(null);
   const [updateVersion, setUpdateVersion] = useState("");
   const [deleting, setDeleting] = useState(false);
 
@@ -81,41 +87,85 @@ export function InstanceDetailPage() {
     });
   };
 
-  /**
-   * Sign in to the tournament itself.
-   *
-   * The browser posts a form straight to Lintel, which creates the Tabbycat
-   * session, sets it as a cookie scoped to `/t/<slug>`, and answers with a 303
-   * to the tournament. That is one navigation: no blank tab, no waiting on a
-   * fetch, and no popup timing problem on mobile browsers. If the browser
-   * refuses a new tab the form opens in the current one; either way the
-   * tournament (or a clear error page) loads instead of the Lintel dashboard.
-   */
-  const openTabbycat = async () => {
-    if (!instance) return;
-    await gate("tournament.signin", () => {
-      const form = document.createElement("form");
-      form.method = "POST";
-      form.action = `/api/instances/${instance.id}/tabbycat-open`;
-      form.target = "_blank";
-      form.style.display = "none";
-      document.body.appendChild(form);
-      form.submit();
-      form.remove();
-    });
+  const loginUrl = creds.data?.loginUrl ?? (instance ? `${instance.url.replace(/\/$/, "")}/accounts/login/` : "");
+
+  const copyText = async (label: string, value: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard is unavailable");
+      await navigator.clipboard.writeText(value);
+      toast.success(`${label} copied.`);
+    } catch {
+      toast.error(`Could not copy the ${label.toLowerCase()}. Select it and copy it by hand.`);
+    }
   };
 
   const resetAdminPassword = async () => {
     if (!id) return;
     setBusyAction("reset");
     try {
-      const res = await api.post<{ account: string; message: string }>(
-        `/api/instances/${id}/reset-admin-password`,
+      const res = await api.post<{ username: string; password: string; loginUrl: string; message: string }>(
+        `/api/instances/${id}/tabbycat-credentials/rotate`,
       );
       toast.success(res.message);
       setShowReset(false);
+      setVerifyResult(null);
+      creds.refresh();
     } catch (err) {
-      reportActionError(err, "Could not reset the administrator password.");
+      reportActionError(err, "Could not reset the Tabbycat password. Nothing was changed.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const verifyCredentials = async () => {
+    if (!id) return;
+    setBusyAction("verify");
+    setVerifyResult(null);
+    try {
+      const res = await api.post<{
+        ok: boolean;
+        account: {
+          ok: boolean;
+          accountExists: boolean;
+          passwordMatches: boolean;
+          isActive: boolean;
+          isAdmin?: boolean;
+          isStaff: boolean;
+          isSuperuser: boolean;
+          canManageDatabase: boolean;
+          error?: string;
+        };
+        manualLogin: { ok: boolean; error?: string } | null;
+        areas: Record<string, { status: string; detail: string }> | null;
+        publicPage: { status: string; detail: string } | null;
+      }>(`/api/instances/${id}/tabbycat-credentials/verify`);
+      const checks = [
+        `Account exists: ${res.account.accountExists ? "yes" : "no"}`,
+        `Password matches: ${res.account.passwordMatches ? "yes" : "no"}`,
+        `Administrator: ${res.account.isStaff && res.account.isSuperuser && res.account.isActive ? "yes" : "no"}`,
+        `Database management: ${res.account.canManageDatabase ? "yes" : "no"}`,
+        ...(res.manualLogin
+          ? [`Manual login: ${res.manualLogin.ok ? "yes" : res.manualLogin.error ?? "no"}`]
+          : []),
+        ...(res.areas
+          ? Object.entries(res.areas).map(
+              ([name, layer]) => `${name} page: ${layer.status === "ok" ? "yes" : layer.detail}`,
+            )
+          : []),
+        ...(res.publicPage
+          ? [`Public page: ${res.publicPage.status === "ok" ? "yes" : res.publicPage.detail}`]
+          : []),
+      ];
+      setVerifyResult({
+        ok: res.ok,
+        message: res.ok
+          ? "The stored credentials work in Tabbycat and have administrator and database-management permissions."
+          : res.account.error ?? res.manualLogin?.error ?? "The credentials did not pass every check.",
+        checks,
+      });
+    } catch (err) {
+      setVerifyResult({ ok: false, message: "Lintel could not check the Tabbycat credentials." });
+      reportActionError(err, "Could not check the Tabbycat credentials.");
     } finally {
       setBusyAction(null);
     }
@@ -194,10 +244,15 @@ export function InstanceDetailPage() {
           )}
           {instance.status === "running" && (
             <>
-              <Button variant="secondary" onClick={openTabbycat} disabled={busyAction !== null}>
+              <a
+                href={loginUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-3.5 py-2 text-sm font-medium text-mist hover:bg-ink-700"
+              >
                 <LogIn className="h-4 w-4" />
                 Open Tabbycat
-              </Button>
+              </a>
               <Button variant="secondary" onClick={() => void runAction("restart")} disabled={busyAction !== null}>
                 <RotateCw className="h-4 w-4" />
                 Restart
@@ -285,10 +340,15 @@ export function InstanceDetailPage() {
               <LayoutDashboard className="h-4 w-4" />
               Run tournament
             </Link>
-            <Button variant="secondary" onClick={openTabbycat} disabled={busyAction !== null}>
+            <a
+              href={loginUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-3 py-2 text-sm text-mist hover:bg-ink-700"
+            >
               <LogIn className="h-4 w-4" />
               Open Tabbycat
-            </Button>
+            </a>
             <Link
               to={`/setup?instance=${instance.id}`}
               className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-3 py-2 text-sm text-mist hover:bg-ink-700"
@@ -365,7 +425,8 @@ export function InstanceDetailPage() {
               ))}
             </div>
             <p className="text-xs text-haze">
-              These are Tabbycat's own pages. Admin and Assistant need the sign-in from <strong>Open Tabbycat</strong>.
+              These are Tabbycat's own pages. Admin and Assistant need the Tabbycat username and password from the
+              credentials card.
             </p>
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
               <span>
@@ -397,56 +458,161 @@ export function InstanceDetailPage() {
 
         <Card data-tour="tabbycat-credentials" title="Tabbycat credentials">
           <div className="space-y-3">
-            <p className="text-xs text-haze">
-              These credentials are for Tabbycat, not Lintel. Open the login URL and sign in yourself.
+            <p className="text-xs leading-relaxed text-haze">
+              These are separate from your Lintel login. The username is always the tournament slug. The password is
+              unique to this tournament. Type both at the Tabbycat login page yourself.
             </p>
-            {creds.data ? (
+            {creds.loading && !creds.data && <Spinner label="Loading Tabbycat credentials…" />}
+            {creds.error && (
+              <div className="space-y-2">
+                <ErrorBanner message={creds.error} />
+                <p className="text-xs text-haze">
+                  Use <strong>Repair credentials</strong> to create a missing account or replace a password that cannot
+                  be read. Lintel saves the new password only after Tabbycat accepts it.
+                </p>
+              </div>
+            )}
+            {creds.data && (
               <div className="space-y-2">
                 <div>
-                  <div className="label-caps mb-1">Login URL</div>
+                  <div className="label-caps mb-1">Tabbycat login URL</div>
                   <div className="mono flex items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
-                    <span className="min-w-0 truncate">{creds.data.loginUrl}</span>
-                    <button type="button" className="shrink-0 text-haze hover:text-mist" onClick={() => void navigator.clipboard?.writeText(creds.data!.loginUrl)}>Copy</button>
+                    <span className="min-w-0 break-all">{creds.data.loginUrl}</span>
+                    <button
+                      type="button"
+                      aria-label="Copy login URL"
+                      title="Copy login URL"
+                      className="shrink-0 text-haze hover:text-mist"
+                      onClick={() => void copyText("Login URL", creds.data!.loginUrl)}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
                 <div>
-                  <div className="label-caps mb-1">Username (tournament slug)</div>
+                  <div className="label-caps mb-1">Username</div>
                   <div className="mono flex items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
-                    <span className="min-w-0 truncate">{creds.data.username}</span>
-                    <button type="button" className="shrink-0 text-haze hover:text-mist" onClick={() => void navigator.clipboard?.writeText(creds.data!.username)}>Copy</button>
+                    <span className="min-w-0 break-all">{creds.data.username}</span>
+                    <button
+                      type="button"
+                      aria-label="Copy username"
+                      title="Copy username"
+                      className="shrink-0 text-haze hover:text-mist"
+                      onClick={() => void copyText("Username", creds.data!.username)}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
                 <div>
                   <div className="label-caps mb-1">Password</div>
                   <div className="mono flex items-center justify-between gap-2 rounded-md border border-line bg-ink-900 px-3 py-2 text-xs">
-                    <span className="min-w-0 truncate">{creds.data.password}</span>
-                    <button type="button" className="shrink-0 text-haze hover:text-mist" onClick={() => void navigator.clipboard?.writeText(creds.data!.password)}>Copy</button>
+                    <span className="min-w-0 break-all">{showPassword ? creds.data.password : "•".repeat(24)}</span>
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        title={showPassword ? "Hide password" : "Show password"}
+                        className="text-haze hover:text-mist"
+                        onClick={() => setShowPassword((visible) => !visible)}
+                      >
+                        {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Copy password"
+                        title="Copy password"
+                        className="text-haze hover:text-mist"
+                        onClick={() => void copyText("Password", creds.data!.password)}
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                    </span>
                   </div>
                 </div>
               </div>
-            ) : (
-              <p className="text-sm text-haze">
-                {instance.hasAdminAccount
-                  ? "Credentials are not stored for this older tournament. Rebuild it to generate them."
-                  : "No administrator account yet. Deploy the tournament to create one."}
-              </p>
+            )}
+            {verifyResult && (
+              <div
+                role="status"
+                className={`rounded-md border px-3 py-2 text-xs ${
+                  verifyResult.ok
+                    ? "border-moss-600/40 bg-moss-600/10 text-mist"
+                    : "border-rose-500/40 bg-rose-500/10 text-mist"
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  {verifyResult.ok ? (
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-moss-500" />
+                  ) : (
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="break-words">{verifyResult.message}</p>
+                    {verifyResult.checks && verifyResult.checks.length > 0 && (
+                      <ul className="mt-1 list-inside list-disc space-y-0.5 text-haze">
+                        {verifyResult.checks.map((check) => (
+                          <li key={check}>{check}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              </div>
             )}
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="secondary" onClick={openTabbycat} disabled={busyAction !== null || instance.status !== "running"}>
-                <LogIn className="h-3.5 w-3.5" />
-                Open Tabbycat
+              <a
+                href={loginUrl}
+                target="_blank"
+                rel="noreferrer"
+                className={`inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-3 py-2 text-sm text-mist hover:bg-ink-700 ${
+                  instance.status !== "running" ? "pointer-events-none opacity-50" : ""
+                }`}
+                aria-disabled={instance.status !== "running"}
+              >
+                <LogIn className="h-3.5 w-3.5" /> Open Tabbycat
+              </a>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void verifyCredentials()}
+                disabled={busyAction !== null || !creds.data}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {busyAction === "verify" ? "Checking…" : "Verify credentials"}
               </Button>
-              <Button size="sm" variant="danger" onClick={() => setShowReset(true)} disabled={busyAction !== null || instance.status === "pending" || instance.status === "deploying"}>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => setShowReset(true)}
+                disabled={
+                  busyAction !== null ||
+                  instance.status === "pending" ||
+                  instance.status === "deploying" ||
+                  instance.status === "deleting"
+                }
+              >
                 <KeyRound className="h-3.5 w-3.5" />
-                Rotate credentials
+                {creds.error ? "Repair credentials" : "Reset password"}
               </Button>
             </div>
             {showReset && (
               <ConfirmDialog
-                title="Rotate Tabbycat credentials?"
+                title={creds.error ? "Repair Tabbycat credentials?" : "Reset the Tabbycat password?"}
                 busy={busyAction === "reset"}
-                confirmLabel="Rotate"
-                body={<p>This replaces the Tabbycat password. Anyone signed in to Tabbycat will be signed out.</p>}
+                confirmLabel={creds.error ? "Repair credentials" : "Reset password"}
+                body={
+                  <>
+                    <p>
+                      Lintel will create the administrator account with username <strong>{instance.slug}</strong> if it
+                      is missing, make sure it has administrator permissions, and set a new unique password. Anyone
+                      signed in to Tabbycat will be signed out.
+                    </p>
+                    <p className="mt-2">
+                      The new password is saved only after Tabbycat accepts it. You can copy it from this card.
+                    </p>
+                  </>
+                }
                 onCancel={() => setShowReset(false)}
                 onConfirm={() => void resetAdminPassword()}
               />
@@ -539,28 +705,6 @@ export function InstanceDetailPage() {
           }
           onCancel={() => setShowDelete(false)}
           onConfirm={() => void confirmDelete()}
-        />
-      )}
-
-      {showReset && (
-        <ConfirmDialog
-          title="Sign out everyone from Tabbycat?"
-          busy={busyAction === "reset"}
-          confirmLabel="Sign everyone out"
-          body={
-            <>
-              <p>
-                This is not a password recovery tool. It replaces the built-in administrator password with a new random
-                one, which nobody is shown, mainly so that anyone currently signed in to Tabbycat is signed out.
-              </p>
-              <p className="mt-2">
-                You will not be locked out: use <strong>Open Tabbycat</strong> and Lintel signs you back in safely. Use
-                this if you think someone else still has a Tabbycat session open.
-              </p>
-            </>
-          }
-          onCancel={() => setShowReset(false)}
-          onConfirm={() => void resetAdminPassword()}
         />
       )}
 

@@ -84,6 +84,29 @@ describe("contextual help", () => {
     expect(screen.getByText(/No guides match/)).toBeInTheDocument();
   });
 
+  it("offers Restart for a skipped tour and lets a dismissed experience be restored", async () => {
+    localStorage.setItem(
+      "lintel-tour-state",
+      JSON.stringify({
+        "getting-started": { status: "skipped", index: 2, ctx: {}, updatedAt: 10 },
+      }),
+    );
+    localStorage.setItem("lintel-onboarding-dismissed", String(Date.now()));
+    render(
+      <MemoryRouter initialEntries={["/help"]}>
+        <TourProvider>
+          <Routes>
+            <Route path="/help" element={<HelpPage />} />
+          </Routes>
+        </TourProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("button", { name: /Restart tour/ })).toBeInTheDocument();
+    expect(screen.getByText(/Getting started is hidden on Home/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show getting started again" }));
+    await waitFor(() => expect(screen.queryByText(/Getting started is hidden on Home/)).toBeNull());
+  });
+
   it("lists both guided tours and explains how to resume or skip", () => {
     render(
       <MemoryRouter initialEntries={["/help"]}>

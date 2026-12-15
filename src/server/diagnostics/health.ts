@@ -139,15 +139,17 @@ async function motionsPageCheck(instance: InstanceRow): Promise<HealthCheckItem>
   }
 }
 
-/** The Tabbycat sign-in Lintel uses for "Open Tabbycat". */
+/** The stored username and password, tested through Tabbycat's login form. */
 async function signInCheck(instance: InstanceRow): Promise<HealthCheckItem> {
   const layer = await probeAuthenticatedAccess(instance);
   return item(
     "signin",
-    "Tabbycat sign-in",
+    "Tabbycat credentials",
     layer.status,
     layer.detail,
-    layer.status === "failing" ? "Open the tournament's Hosting page and rebuild it if sign-in keeps failing." : undefined,
+    layer.status === "failing"
+      ? "Open the tournament page and use Repair credentials if the stored password is missing or rejected."
+      : undefined,
   );
 }
 

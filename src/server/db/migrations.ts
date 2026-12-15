@@ -415,4 +415,26 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT 'free';
 CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan);
 `,
   },
+  {
+    version: 6,
+    name: "persistent_sessions",
+    sql: `
+-- Sessions no longer have a routine expiry. Preserve every session that is
+-- still valid across this release; expired legacy rows stay expired and are
+-- removed by the normal purge. Value 0 means "until logout or revocation".
+UPDATE sessions SET expires_at = 0
+WHERE expires_at > (EXTRACT(EPOCH FROM now()) * 1000)::bigint;
+`,
+  },
+  {
+    version: 7,
+    name: "onboarding_dismissal",
+    sql: `
+-- Null means onboarding is still shown. A timestamp means the person dismissed
+-- the whole getting-started experience and it must not appear again until
+-- they choose to restore it.
+ALTER TABLE onboarding_progress
+  ADD COLUMN IF NOT EXISTS dismissed_at BIGINT;
+`,
+  },
 ];

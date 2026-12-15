@@ -190,6 +190,26 @@ interface StoredTourState {
 export type TourStateMap = Partial<Record<TourId, StoredTourState>>;
 
 const STATE_KEY = "lintel-tour-state";
+const DISMISSED_KEY = "lintel-onboarding-dismissed";
+
+function loadDismissed(): number | null {
+  try {
+    const raw = localStorage.getItem(DISMISSED_KEY);
+    const value = raw ? Number(raw) : NaN;
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveDismissed(value: number | null): void {
+  try {
+    if (value === null) localStorage.removeItem(DISMISSED_KEY);
+    else localStorage.setItem(DISMISSED_KEY, String(value));
+  } catch {
+    /* storage may be unavailable */
+  }
+}
 
 function loadStoredState(): TourStateMap {
   try {
@@ -222,6 +242,12 @@ interface TourContextValue {
   restart: (tourId: TourId, ctx?: TourContext) => void;
   resume: (tourId: TourId) => void;
   skip: () => void;
+  /** Timestamp when the whole getting-started experience was dismissed. */
+  dismissedAt: number | null;
+  /** Hide the checklist and tour prompts until the person restores them. */
+  dismissOnboarding: () => void;
+  /** Show the getting-started experience again. */
+  restoreOnboarding: () => void;
   /** Where to start the walkthrough: an existing tournament, or none. */
   defaultInstanceId: string | null;
   setDefaultInstanceId: (id: string | null) => void;
@@ -239,6 +265,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [state, setState] = useState<TourStateMap>(() => loadStoredState());
+  const [dismissedAt, setDismissedAt] = useState<number | null>(() => loadDismissed());
   const [active, setActive] = useState<ActiveTour | null>(null);
   const [defaultInstanceId, setDefaultInstanceId] = useState<string | null>(null);
 
@@ -285,20 +312,36 @@ export function TourProvider({ children }: { children: ReactNode }) {
   // account copy keeps progress across devices when the request succeeds.
   useEffect(() => {
     let alive = true;
+    const requestedAt = Date.now();
     api
-      .get<{ tourState?: TourStateMap }>("/api/onboarding")
+      .get<{ tourState?: TourStateMap; dismissedAt?: number | null }>("/api/onboarding")
       .then((res) => {
-        if (!alive || !res?.tourState) return;
-        setState((previous) => {
-          const merged: TourStateMap = { ...(res.tourState ?? {}) };
-          for (const id of Object.keys(previous) as TourId[]) {
-            const local = previous[id];
-            const remote = merged[id];
-            if (local && (!remote || local.updatedAt >= remote.updatedAt)) merged[id] = local;
-          }
-          saveStoredState(merged);
-          return merged;
-        });
+        if (!alive) return;
+        if (res?.tourState) {
+          setState((previous) => {
+            const merged: TourStateMap = { ...(res.tourState ?? {}) };
+            for (const id of Object.keys(previous) as TourId[]) {
+              const local = previous[id];
+              const remote = merged[id];
+              if (local && (!remote || local.updatedAt >= remote.updatedAt)) merged[id] = local;
+            }
+            saveStoredState(merged);
+            return merged;
+          });
+        }
+        // The account is the source of truth across devices. A dismissal on
+        // one device must hide onboarding on every device after this load.
+        // A response without this field (older server or a test stub) leaves
+        // the local choice alone. A stale null response must not undo a
+        // dismissal that happened while the request was still in flight.
+        if (res && Object.prototype.hasOwnProperty.call(res, "dismissedAt")) {
+          const accountDismissed = res.dismissedAt ?? null;
+          setDismissedAt((previous) => {
+            if (accountDismissed === null && previous !== null && previous > requestedAt) return previous;
+            saveDismissed(accountDismissed);
+            return accountDismissed;
+          });
+        }
       })
       .catch(() => undefined);
     return () => {
@@ -351,16 +394,40 @@ export function TourProvider({ children }: { children: ReactNode }) {
     if (current) mark(current.tourId, "skipped", current.index, current.ctx);
   }, [destroyDriver, mark]);
 
+  const restoreOnboarding = useCallback(() => {
+    setDismissedAt(null);
+    saveDismissed(null);
+    void api.patch("/api/onboarding", { dismissedAt: null }).catch(() => undefined);
+  }, []);
+
+  const dismissOnboarding = useCallback(() => {
+    const current = activeRef.current;
+    destroyDriver();
+    setActive(null);
+    if (current) mark(current.tourId, "skipped", current.index, current.ctx);
+    const ts = Date.now();
+    setDismissedAt(ts);
+    saveDismissed(ts);
+    void api.patch("/api/onboarding", { dismissedAt: ts }).catch(() => undefined);
+  }, [destroyDriver, mark]);
+
   const start = useCallback(
     (tourId: TourId, ctx: TourContext = {}) => {
       const withContext = { ...ctx };
       if (!withContext.instanceId && defaultInstanceId) withContext.instanceId = defaultInstanceId;
+      // Starting a tour on purpose also restores a previously dismissed
+      // getting-started experience.
+      if (dismissedAt !== null) {
+        setDismissedAt(null);
+        saveDismissed(null);
+        void api.patch("/api/onboarding", { dismissedAt: null }).catch(() => undefined);
+      }
       destroyDriver();
       const next = { tourId, index: 0, ctx: withContext };
       setActive(next);
       mark(tourId, "running", 0, withContext);
     },
-    [defaultInstanceId, destroyDriver, mark],
+    [defaultInstanceId, destroyDriver, dismissedAt, mark],
   );
 
   const restart = useCallback(
@@ -509,10 +576,24 @@ export function TourProvider({ children }: { children: ReactNode }) {
       restart,
       resume,
       skip,
+      dismissedAt,
+      dismissOnboarding,
+      restoreOnboarding,
       defaultInstanceId,
       setDefaultInstanceId,
     }),
-    [state, active?.tourId, start, restart, resume, skip, defaultInstanceId],
+    [
+      state,
+      active?.tourId,
+      start,
+      restart,
+      resume,
+      skip,
+      dismissedAt,
+      dismissOnboarding,
+      restoreOnboarding,
+      defaultInstanceId,
+    ],
   );
 
   return <TourContext.Provider value={value}>{children}</TourContext.Provider>;
@@ -528,6 +609,9 @@ export function useTour(): TourContextValue {
       restart: () => {},
       resume: () => {},
       skip: () => {},
+      dismissedAt: null,
+      dismissOnboarding: () => {},
+      restoreOnboarding: () => {},
       defaultInstanceId: null,
       setDefaultInstanceId: () => {},
     };

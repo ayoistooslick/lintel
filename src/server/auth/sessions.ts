@@ -19,12 +19,19 @@ export interface UserRow {
   plan?: string;
 }
 
+/**
+ * Create a persistent, revocable session for one device.
+ *
+ * `expires_at = 0` means the session has no routine expiry. Older rows with a
+ * real timestamp stay valid until that timestamp, and are only deleted after
+ * it. A session ends when the user logs out, clears site data, or the account
+ * is deliberately revoked (password change, disabled, sign out everywhere).
+ */
 export async function createSession(
   userId: string,
   userAgent: string,
 ): Promise<{ token: string; expiresAt: number }> {
   const token = randomToken(32);
-  const expiresAt = now() + config.sessionTtlMs;
   await getDb().run(
     `INSERT INTO sessions (id, token_hash, user_id, created_at, expires_at, last_seen_at, user_agent)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -32,20 +39,21 @@ export async function createSession(
     hashToken(token),
     userId,
     now(),
-    expiresAt,
+    0,
     now(),
     userAgent.slice(0, 200),
   );
-  return { token, expiresAt };
+  return { token, expiresAt: 0 };
 }
 
 export async function getUserByToken(token: string): Promise<UserRow | null> {
   if (!token) return null;
+  const ts = now();
   const row = await getDb().get<UserRow>(
     `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`,
+     WHERE s.token_hash = ? AND (s.expires_at = 0 OR s.expires_at > ?) AND u.disabled = 0`,
     hashToken(token),
-    now(),
+    ts,
   );
   return row ?? null;
 }
@@ -58,6 +66,7 @@ export async function touchSession(token: string): Promise<void> {
   );
 }
 
+/** Delete only this device's session. Other devices stay signed in. */
 export async function revokeSession(token: string): Promise<void> {
   await getDb().run("DELETE FROM sessions WHERE token_hash = ?", hashToken(token));
 }
@@ -66,8 +75,12 @@ export async function revokeAllSessionsForUser(userId: string): Promise<void> {
   await getDb().run("DELETE FROM sessions WHERE user_id = ?", userId);
 }
 
+/**
+ * Remove legacy sessions that had a finite expiry and have since passed it.
+ * Persistent sessions use expires_at = 0 and are never touched here.
+ */
 export async function purgeExpiredSessions(): Promise<number> {
-  return getDb().run("DELETE FROM sessions WHERE expires_at <= ?", now());
+  return getDb().run("DELETE FROM sessions WHERE expires_at > 0 AND expires_at <= ?", now());
 }
 
 export function parseCookies(header: string | undefined): Record<string, string> {
@@ -83,11 +96,26 @@ export function parseCookies(header: string | undefined): Record<string, string>
   return out;
 }
 
-export function sessionCookie(token: string, maxAgeSeconds: number): string {
-  const secure = config.baseUrl.startsWith("https") ? "; Secure" : "";
-  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`;
+function secureAttribute(): string {
+  if (config.baseUrl.startsWith("https://")) return "; Secure";
+  // Behind a TLS proxy the public base URL is HTTPS even when the local
+  // socket is plain HTTP. Fall back to the standard proxy signal when the
+  // operator has not set a public URL yet.
+  return process.env.NODE_ENV === "production" ? "; Secure" : "";
+}
+
+export function sessionCookie(
+  token: string,
+  maxAgeSeconds: number = config.sessionCookieMaxAgeSeconds,
+): string {
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(maxAgeSeconds)}${secureAttribute()}`;
 }
 
 export function clearSessionCookie(): string {
-  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureAttribute()}`;
+}
+
+/** Renew the browser cookie without changing the session token or device row. */
+export function refreshSessionCookie(token: string): string {
+  return sessionCookie(token);
 }

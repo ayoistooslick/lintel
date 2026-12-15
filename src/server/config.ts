@@ -209,7 +209,12 @@ export const config = {
     .map((v) => v.trim())
     .filter(Boolean),
   defaultTabbycatVersion: process.env.LINTEL_DEFAULT_TABBYCAT_VERSION ?? "",
-  sessionTtlMs: intEnv("LINTEL_SESSION_TTL_DAYS", 30) * 24 * 60 * 60 * 1000,
+  /**
+   * Browsers cap persistent cookies at 400 days. Lintel renews this cookie on
+   * authenticated requests, while the session row itself has no routine
+   * expiry until the user logs out or an administrator revokes it.
+   */
+  sessionCookieMaxAgeSeconds: 400 * 24 * 60 * 60,
   uvPath: process.env.LINTEL_UV_PATH ?? "uv",
   pythonVersion: process.env.LINTEL_PYTHON_VERSION ?? "3.11",
   nodeMaxWorkers: intEnv("LINTEL_TABBYCAT_WORKERS", 2),

@@ -7,7 +7,6 @@ import { createInstanceRow, getInstanceBySlug, updateInstance, type InstanceRow 
 import { handleTournamentRequest } from "../../src/server/http/proxy";
 import { probePublicRoute, probeTournamentAccess } from "../../src/server/tabbycat/access";
 import {
-  buildTournamentSignInResponse,
   scopeCookieToTournament,
   serializeTournamentSessionCookie,
 } from "../../src/server/http/cookies";
@@ -316,33 +315,6 @@ describe("Tabbycat session cookie", () => {
       secure: false,
     });
     expect(header).not.toContain("Secure");
-  });
-
-  test("the Open Tabbycat response redirects to the tournament and hides the key", async () => {
-    const res = buildTournamentSignInResponse(
-      SLUG,
-      { sessionKey: "secret-key", cookieName: "sessionid", expiresAt: Date.now() + 60_000 },
-      true,
-    );
-    expect(res.status).toBe(303);
-    expect(res.headers.get("location")).toBe(`/t/${SLUG}/`);
-    expect(res.headers.get("location")).not.toContain("secret-key");
-    const cookies = res.headers.getSetCookie();
-    expect(cookies.length).toBe(1);
-    expect(cookies[0]).toContain("secret-key");
-    expect(cookies[0]).toContain("Path=/t");
-  });
-
-  test("the Open Tabbycat hand-off can land on the canonical tournament host", () => {
-    const res = buildTournamentSignInResponse(
-      SLUG,
-      { sessionKey: "secret-key", cookieName: "sessionid", expiresAt: Date.now() + 60_000 },
-      true,
-      `https://${SLUG}.lintel.goldens.dev/`,
-    );
-    expect(res.status).toBe(303);
-    expect(res.headers.get("location")).toBe(`https://${SLUG}.lintel.goldens.dev/`);
-    expect(res.headers.get("location")).not.toContain("secret-key");
   });
 
   test("cookies from Tabbycat are forced onto the Tabbycat mount", async () => {

@@ -1,48 +1,46 @@
-import { randomToken } from "../lib/ids";
 import { runInstanceScript, InstanceScriptError } from "./python";
 import type { InstanceRow } from "../instances/service";
+import { generateTabbycatPassword } from "./credentials";
 
 const MARKER = "LINTEL_ADMIN_JSON:";
 
 export interface AdminAccountResult {
   username: string;
-  /** The plaintext Tabbycat password. Returned once for secure storage/display. */
-  password?: string;
+  /** The plaintext Tabbycat password. Returned once for encrypted storage. */
+  password: string;
   created: boolean;
-  /** True when an existing Tabbycat session was invalidated by a rotation. */
+  /** True when the password was deliberately replaced by a rotation. */
   rotated: boolean;
 }
 
-export interface SignInResult {
-  sessionKey: string;
-  cookieName: string;
-  cookiePath: string;
+export interface AdminCredentialCheck {
+  ok: boolean;
   username: string;
-  expiresAt: number;
+  accountExists: boolean;
+  passwordMatches: boolean;
+  isActive: boolean;
+  isStaff: boolean;
+  isSuperuser: boolean;
+  canManageDatabase: boolean;
+  error?: string;
 }
 
 /**
- * The tournament's administrator account, its password, and the sign-in
- * hand-off.
+ * Manage the tournament's own Tabbycat administrator account.
  *
- * Lintel never sends a tournament administrator's password to a browser and
- * never needs to keep one: it mints a short-lived Django session inside the
- * instance and hands the session cookie to the browser, scoped to that
- * tournament's URL prefix. That is the same mechanism Tabbycat itself uses
- * after a login, so nothing about the instance has to be modified, and no
- * credential is ever stored in browser storage, a URL, or an API response.
+ * The username is always the tournament slug. `ensure` is idempotent: it
+ * creates the account when missing and repairs flags when they drifted, but it
+ * only sets the password it is given. Lintel stores that same password
+ * encrypted, so a routine restart or redeploy never invents a fresh one.
  *
- * Passwords that Lintel sets during deploy or rotation are generated on the
- * spot and discarded, so they cannot leak; a rotation is still useful because
- * Django invalidates every existing session once the password hash changes
- * (`get_session_auth_hash`), which signs out anyone else who was signed in.
+ * `verify` checks the stored password against Django's own password hash and
+ * checks the permissions needed for Tabbycat's admin and database tools.
  */
 function adminSource(): string {
   return String.raw`
 import json
 import os
 import sys
-import time
 import traceback
 
 MARKER = "LINTEL_ADMIN_JSON:"
@@ -63,108 +61,110 @@ def main():
 
     django.setup()
 
-    from django.conf import settings
-    from django.contrib.auth import (
-        BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY, get_user_model)
-    from django.contrib.sessions.backends.db import SessionStore
-    from django.core.management import call_command
+    from django.contrib.auth import get_user_model
 
-    username = (os.environ.get("LINTEL_ADMIN_USERNAME") or "admin").strip() or "admin"
+    username = (os.environ.get("LINTEL_ADMIN_USERNAME") or "").strip()
     email = (os.environ.get("LINTEL_ADMIN_EMAIL") or "").strip()
-    new_password = os.environ.get("LINTEL_ADMIN_NEW_PASSWORD") or ""
+    password = os.environ.get("LINTEL_ADMIN_PASSWORD") or ""
     user_model = get_user_model()
 
-    if action == "ensure":
-        created = False
-        try:
-            call_command("createsuperuser", interactive=False, username=username,
-                         email=email, verbosity=0)
-            created = True
-        except Exception:
-            # Already exists (a redeploy), or the manager rejected the call;
-            # the account is repaired below either way.
-            created = False
-        user = user_model.objects.filter(username=username).first()
-        if user is None and email:
-            user = user_model.objects.filter(email__iexact=email).first()
-        if user is None:
-            emit({"ok": False, "error": ("The tournament's administrator account could not be "
-                                         "created. Redeploy the instance and try again.")})
-            return
-        changed = False
-        if not user.is_staff:
-            user.is_staff = True
-            changed = True
-        if not user.is_superuser:
-            user.is_superuser = True
-            changed = True
-        if not user.is_active:
-            user.is_active = True
-            changed = True
-        if new_password:
-            user.set_password(new_password)
-            changed = True
-        if changed:
-            user.save()
-        emit({"ok": True, "username": user.get_username(), "created": created,
-              "rotated": False})
+    if not username:
+        emit({"ok": False, "error": "The tournament slug is missing, so no Tabbycat username can be set."})
         return
 
-    if action == "rotate_password":
+    def create_account():
+        """Create a superuser with the exact slug username, using supported managers."""
+        try:
+            return user_model.objects.create_superuser(
+                username=username, email=email, password=password)
+        except Exception:
+            pass
+        try:
+            created_user = user_model.objects.create_user(
+                username=username, email=email, password=password)
+        except Exception:
+            created_user = user_model(username=username, email=email)
+            created_user.set_password(password)
+            created_user.save()
+        created_user.is_staff = True
+        created_user.is_superuser = True
+        created_user.is_active = True
+        created_user.save()
+        return created_user
+
+    def find_or_create(allow_create):
         user = user_model.objects.filter(username=username).first()
-        if user is None and email:
-            user = user_model.objects.filter(email__iexact=email).first()
-        if user is None:
-            user = user_model.objects.filter(is_superuser=True).order_by("id").first()
-        if user is None:
-            emit({"ok": False, "error": ("This tournament has no administrator account yet. "
-                                         "Redeploy the instance to create one.")})
+        if user is not None:
+            return user, False
+        # Older installs sometimes used the synthetic e-mail with a different
+        # username. Moving that account to the slug preserves its ownership.
+        if email:
+            legacy = user_model.objects.filter(email__iexact=email).first()
+            if legacy is not None and not user_model.objects.filter(username=username).exists():
+                legacy.username = username
+                legacy.save(update_fields=["username"])
+                return legacy, False
+        if not allow_create:
+            return None, False
+        return create_account(), True
+
+    if action in ("ensure", "rotate_password"):
+        if not password:
+            emit({"ok": False, "error": "No Tabbycat password was supplied, so nothing was changed."})
             return
-        if not new_password:
-            emit({"ok": False, "error": "No replacement password was generated."})
+        user, created = find_or_create(True)
+        if user is None:
+            emit({"ok": False, "error": "The tournament's administrator account could not be created."})
             return
-        user.set_password(new_password)
+        # The account must always have the slug as its username.
+        if user.get_username() != username:
+            user.username = username
         user.is_staff = True
         user.is_superuser = True
         user.is_active = True
+        if not user.check_password(password):
+            user.set_password(password)
         user.save()
-        emit({"ok": True, "username": user.get_username(), "created": False, "rotated": True})
+        if not user.check_password(password):
+            emit({"ok": False, "error": "Tabbycat did not accept the new administrator password."})
+            return
+        emit({"ok": True, "username": user.get_username(), "created": created,
+              "rotated": action == "rotate_password"})
         return
 
-    if action == "sign_in":
+    if action == "verify":
         user = user_model.objects.filter(username=username).first()
-        if user is None and email:
-            user = user_model.objects.filter(email__iexact=email).first()
+        password_matches = bool(user is not None and password and user.check_password(password))
+        is_active = bool(user is not None and user.is_active)
+        is_staff = bool(user is not None and user.is_staff)
+        is_superuser = bool(user is not None and user.is_superuser)
+        can_manage_database = bool(
+            user is not None and (
+                is_superuser or (
+                    user.has_perm("auth.change_user") and
+                    user.has_perm("tournaments.change_tournament")
+                )
+            )
+        )
+        ok = bool(user is not None and password_matches and is_active and
+                  is_staff and is_superuser and can_manage_database)
+        error = ""
         if user is None:
-            user = user_model.objects.filter(is_superuser=True).order_by("id").first()
-        if user is None:
-            emit({"ok": False, "error": ("This tournament has no administrator account yet. "
-                                         "Redeploy the instance to create one.")})
-            return
-        if not user.is_active:
-            emit({"ok": False, "error": ("The tournament's administrator account is disabled "
-                                         "inside Tabbycat.")})
-            return
-        if not (user.is_superuser or user.is_staff):
-            emit({"ok": False, "error": ("The tournament's administrator account no longer has "
-                                         "administrator rights. Open the tournament and grant "
-                                         "them again.")})
-            return
-        ttl = int(os.environ.get("LINTEL_LOGIN_TTL_SECONDS") or "14400")
-        session = SessionStore()
-        session[SESSION_KEY] = str(user.pk)
-        backends = list(getattr(settings, "AUTHENTICATION_BACKENDS", []) or [])
-        session[BACKEND_SESSION_KEY] = backends[0] if backends else "django.contrib.auth.backends.ModelBackend"
-        session[HASH_SESSION_KEY] = user.get_session_auth_hash()
-        session.set_expiry(ttl)
-        session.create()
+            error = "Tabbycat has no administrator account with this username."
+        elif not password_matches:
+            error = "The stored password does not match the Tabbycat administrator account."
+        elif not (is_active and is_staff and is_superuser and can_manage_database):
+            error = "The Tabbycat account exists, but it does not have administrator permissions."
         emit({
-            "ok": True,
-            "sessionKey": session.session_key,
-            "cookieName": getattr(settings, "SESSION_COOKIE_NAME", "sessionid"),
-            "cookiePath": os.environ.get("LINTEL_SESSION_COOKIE_PATH") or "/",
-            "username": user.get_username(),
-            "expiresAt": int(time.time()) + ttl,
+            "ok": ok,
+            "username": username,
+            "accountExists": bool(user is not None),
+            "passwordMatches": password_matches,
+            "isActive": is_active,
+            "isStaff": is_staff,
+            "isSuperuser": is_superuser,
+            "canManageDatabase": can_manage_database,
+            "error": error,
         })
         return
 
@@ -186,10 +186,12 @@ interface AdminResponse {
   username?: string;
   created?: boolean;
   rotated?: boolean;
-  sessionKey?: string;
-  cookieName?: string;
-  cookiePath?: string;
-  expiresAt?: number;
+  accountExists?: boolean;
+  passwordMatches?: boolean;
+  isActive?: boolean;
+  isStaff?: boolean;
+  isSuperuser?: boolean;
+  canManageDatabase?: boolean;
 }
 
 function adminEnv(instance: InstanceRow, password?: string): Record<string, string> {
@@ -199,88 +201,84 @@ function adminEnv(instance: InstanceRow, password?: string): Record<string, stri
     LINTEL_ADMIN_USERNAME: username,
     LINTEL_ADMIN_EMAIL: `admin@${instance.slug}.lintel.local`,
   };
-  if (password !== undefined) env.LINTEL_ADMIN_NEW_PASSWORD = password;
+  if (password !== undefined) env.LINTEL_ADMIN_PASSWORD = password;
   return env;
 }
 
 /**
  * Create or repair the tournament's administrator account during a deployment.
  *
- * Idempotent: redeploying an instance whose database already has the account
- * repairs it instead of failing the way `createsuperuser` alone does.
+ * The caller supplies the tournament's stored password, or a newly generated
+ * unique one on first deployment. An existing stored password is never
+ * replaced here.
  */
 export async function ensureTabbycatAdmin(
   instance: InstanceRow,
-  password?: string,
+  password: string,
 ): Promise<AdminAccountResult> {
-  const usedPassword = password ?? randomToken(24);
+  if (!password) throw new InstanceScriptError("No Tabbycat password was supplied during deployment.");
   const response = await runInstanceScript<AdminResponse>({
     instance,
     script: adminSource(),
     args: ["ensure"],
     marker: MARKER,
-    env: adminEnv(instance, usedPassword),
+    env: adminEnv(instance, password),
   });
   if (!response.ok) {
     throw new InstanceScriptError(response.error ?? "Could not create the tournament's administrator account.", response.detail);
   }
   return {
     username: response.username ?? instance.slug,
-    password: usedPassword,
+    password,
     created: Boolean(response.created),
     rotated: false,
   };
 }
 
-/** Rotate the administrator password, which signs out any existing Tabbycat session. */
+/** Deliberately replace the password. This signs out existing Tabbycat sessions. */
 export async function rotateTabbycatAdminPassword(
   instance: InstanceRow,
-  password?: string,
+  password: string = generateTabbycatPassword(),
 ): Promise<AdminAccountResult> {
-  const usedPassword = password ?? randomToken(24);
   const response = await runInstanceScript<AdminResponse>({
     instance,
     script: adminSource(),
     args: ["rotate_password"],
     marker: MARKER,
-    env: adminEnv(instance, usedPassword),
+    env: adminEnv(instance, password),
   });
   if (!response.ok) {
     throw new InstanceScriptError(response.error ?? "Could not reset the tournament's administrator password.", response.detail);
   }
-  return { username: response.username ?? instance.slug, password: usedPassword, created: false, rotated: true };
-}
-
-/**
- * Mint a session for the tournament's administrator. The caller is responsible
- * for delivering the session as a cookie scoped to the tournament's URL prefix;
- * the key itself must never appear in a URL, a log line, or a response body.
- */
-export async function createTabbycatSignIn(instance: InstanceRow): Promise<SignInResult> {
-  const response = await runInstanceScript<AdminResponse>({
-    instance,
-    script: adminSource(),
-    args: ["sign_in"],
-    marker: MARKER,
-    env: {
-      ...adminEnv(instance),
-      LINTEL_LOGIN_TTL_SECONDS: String(TABBYCAT_SESSION_SECONDS),
-      // The cookie belongs to Lintel's mount. Its name is per tournament, so
-      // one tournament's session key is never read by another one.
-      LINTEL_SESSION_COOKIE_PATH: "/t",
-    },
-  });
-  if (!response.ok || !response.sessionKey) {
-    throw new InstanceScriptError(response.error ?? "Could not sign in to this tournament.", response.detail);
-  }
   return {
-    sessionKey: response.sessionKey,
-    cookieName: response.cookieName ?? "sessionid",
-    cookiePath: response.cookiePath ?? "/t",
-    username: response.username ?? "admin",
-    expiresAt: response.expiresAt ? response.expiresAt * 1000 : Date.now() + TABBYCAT_SESSION_SECONDS * 1000,
+    username: response.username ?? instance.slug,
+    password,
+    created: Boolean(response.created),
+    rotated: true,
   };
 }
 
-/** How long a Lintel-generated Tabbycat session lasts (4 hours). */
-export const TABBYCAT_SESSION_SECONDS = 4 * 60 * 60;
+/** Check the stored password and administrator permissions inside Tabbycat. */
+export async function verifyTabbycatAdminCredentials(
+  instance: InstanceRow,
+  password: string,
+): Promise<AdminCredentialCheck> {
+  const response = await runInstanceScript<AdminResponse>({
+    instance,
+    script: adminSource(),
+    args: ["verify"],
+    marker: MARKER,
+    env: adminEnv(instance, password),
+  });
+  return {
+    ok: Boolean(response.ok),
+    username: response.username ?? instance.slug,
+    accountExists: Boolean(response.accountExists),
+    passwordMatches: Boolean(response.passwordMatches),
+    isActive: Boolean(response.isActive),
+    isStaff: Boolean(response.isStaff),
+    isSuperuser: Boolean(response.isSuperuser),
+    canManageDatabase: Boolean(response.canManageDatabase),
+    ...(response.ok ? {} : { error: response.error ?? "Tabbycat rejected the stored credentials." }),
+  };
+}

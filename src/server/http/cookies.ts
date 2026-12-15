@@ -6,7 +6,8 @@ import { config } from "../config";
  * The browser is on the public site (Vercel or a direct Render address) which
  * proxies Tabbycat on loopback. Every tournament shares that one host, so the
  * cookies are separated by *name* rather than by path: `sessionid_<slug>` and
- * `csrftoken_<slug>`, both scoped to Lintel's mount `/t`.
+ * `csrftoken_<slug>`, both scoped to Lintel's mount `/t`. Tabbycat sessions
+ * are created only by the ordinary login form, not by a Lintel hand-off.
  *
  * The path is the mount and not `/t/<slug>` because Tabbycat serves its own
  * root-level pages (`/accounts/login/`, `/accounts/logout/`, `/summernote/...`)
@@ -91,39 +92,4 @@ export function scopeCookieToTournament(cookie: string, path: string = TABBYCAT_
   }
   if (!hadPath) out.push(`Path=${path}`);
   return out.join("; ");
-}
-
-export interface TournamentSignIn {
-  sessionKey: string;
-  cookieName: string;
-  expiresAt: number;
-}
-
-/**
- * Build the response that finishes the "Open Tabbycat" hand-off.
- *
- * One navigation: the browser posts to the Lintel endpoint, receives the
- * session cookie together with a 303, and lands on the tournament. The session
- * key exists only in the `Set-Cookie` header — never in the URL, the body, or
- * browser storage.
- */
-export function buildTournamentSignInResponse(
-  slug: string,
-  signIn: TournamentSignIn,
-  secure: boolean,
-  targetUrl = `/t/${slug}/`,
-): Response {
-  const maxAge = Math.max(60, Math.floor((signIn.expiresAt - Date.now()) / 1000));
-  const cookie = serializeTournamentSessionCookie({
-    name: signIn.cookieName,
-    value: signIn.sessionKey,
-    maxAgeSeconds: maxAge,
-    secure,
-  });
-  const headers = new Headers({
-    Location: targetUrl,
-    "Cache-Control": "no-store",
-  });
-  headers.append("Set-Cookie", cookie);
-  return new Response(null, { status: 303, headers });
 }

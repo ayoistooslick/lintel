@@ -388,6 +388,28 @@ describe("onboarding progress persistence", () => {
     expect((await loaded.json()) as any).toMatchObject({
       checklist: { create: true, setup: true },
       tourState: { "getting-started": { status: "paused", index: 2 } },
+      dismissedAt: null,
     });
+
+    // Dismissing the whole getting-started experience follows the account to
+    // another device. Other updates do not clear it.
+    const dismissed = await api(app, "PATCH", "/api/onboarding", {
+      user,
+      body: {
+        dismissedAt: 123456789,
+        tourState: { "getting-started": { status: "skipped", index: 1, ctx: {}, updatedAt: 20 } },
+      },
+    });
+    expect(dismissed.status).toBe(200);
+    const otherDevice = await api(app, "GET", "/api/onboarding", { user });
+    expect((await otherDevice.json()) as any).toMatchObject({ dismissedAt: 123456789 });
+    await api(app, "PATCH", "/api/onboarding", { user, body: { checklist: { rounds: true } } });
+    const stillDismissed = await api(app, "GET", "/api/onboarding", { user });
+    expect((await stillDismissed.json()) as any).toMatchObject({ dismissedAt: 123456789 });
+
+    // Restoring clears dismissal and lets tours start again.
+    await api(app, "PATCH", "/api/onboarding", { user, body: { dismissedAt: null } });
+    const restored = await api(app, "GET", "/api/onboarding", { user });
+    expect((await restored.json()) as any).toMatchObject({ dismissedAt: null });
   });
 });

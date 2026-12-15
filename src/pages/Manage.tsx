@@ -141,7 +141,7 @@ export function ManagePage() {
         </div>
         {info.status === "running" ? (
           <a
-            href={info.url}
+            href={`${info.url.replace(/\/$/, "")}/accounts/login/`}
             target="_blank"
             rel="noreferrer"
             className="inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-3 py-2 text-sm text-mist hover:bg-ink-700"

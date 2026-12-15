@@ -8,6 +8,7 @@ import {
   SESSION_COOKIE,
   getUserByToken,
   parseCookies,
+  refreshSessionCookie,
   touchSession,
   type UserRow,
 } from "../auth/sessions";
@@ -106,6 +107,13 @@ export function createApp(): Hono<AppEnv> {
     if (user && token) void touchSession(token).catch(() => undefined);
     c.set("user", user);
     await next();
+    if (user && token && !c.res.headers.has("set-cookie")) {
+      // Keep the persistent cookie fresh for the browser's 400-day cap. The
+      // session row itself has no routine expiry, so deployments and idle
+      // periods do not sign the user out. Logout and password change set their
+      // own Set-Cookie header, so never overwrite those.
+      c.res.headers.set("Set-Cookie", refreshSessionCookie(token));
+    }
   });
 
   app.use("/api/*", async (c, next) => {

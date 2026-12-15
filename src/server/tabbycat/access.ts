@@ -3,8 +3,9 @@ import type { InstanceRow } from "../instances/service";
 import { PROXY_ERROR_MARKER, handleTournamentRequest } from "../http/proxy";
 import { isProcessAlive } from "./exec";
 import { probeInstance } from "./runtime";
-import { createTabbycatSignIn, type SignInResult } from "./admin";
 import { InstanceScriptError } from "./python";
+import { getStoredTabbycatPassword, TabbycatCredentialError } from "./credentials";
+import { tabbycatCookieNames } from "../http/cookies";
 
 /**
  * Health checks for the tournament interface.
@@ -45,6 +46,95 @@ export interface TournamentAccessReport {
 
 const HTML_MARKERS = ["csrfmiddlewaretoken", "tabbycat"];
 const LINTEL_SPA_MARKER = /<div id="root"|src="\/assets\//i;
+
+export interface ManualTabbycatSession {
+  /** Cookie header that authenticates as the tournament's own administrator. */
+  cookie: string;
+  username: string;
+}
+
+function responseCookies(res: Response): string[] {
+  const headers = res.headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof headers.getSetCookie === "function") return headers.getSetCookie();
+  const single = res.headers.get("set-cookie");
+  return single ? [single] : [];
+}
+
+function cookiePair(cookies: string[], name: string): string | null {
+  for (const cookie of cookies) {
+    const first = cookie.split(";")[0]?.trim() ?? "";
+    if (first.startsWith(`${name}=`)) return first;
+  }
+  return null;
+}
+
+/**
+ * Sign in the way a person does: load the login form, send the username and
+ * password to Tabbycat's login endpoint with its CSRF token, and keep the
+ * session cookie Tabbycat returns. No Django session is minted behind its back.
+ */
+export async function loginToTabbycatManually(
+  instance: InstanceRow,
+  password: string,
+): Promise<ManualTabbycatSession> {
+  const loginPath = `/t/${instance.slug}/accounts/login/`;
+  const names = tabbycatCookieNames(instance.slug);
+  const getUrl = new URL(`http://127.0.0.1${loginPath}`);
+  const getRes = await handleTournamentRequest(
+    new Request(getUrl, { headers: { "user-agent": "lintel-health-check" } }),
+    getUrl,
+    { instance, internal: true },
+  );
+  if (!getRes) throw new Error("Lintel did not route the Tabbycat login page.");
+  if (getRes.status >= 400) throw new Error(`The Tabbycat login page returned HTTP ${getRes.status}.`);
+  const getCookies = responseCookies(getRes);
+  const csrfCookie = cookiePair(getCookies, names.csrf);
+  const csrfValue = csrfCookie ? csrfCookie.slice(names.csrf.length + 1) : "";
+  const body = await getRes.text().catch(() => "");
+  const formToken =
+    /name="csrfmiddlewaretoken"[^>]*value="([^"]+)"/i.exec(body)?.[1] ??
+    /value="([^"]+)"[^>]*name="csrfmiddlewaretoken"/i.exec(body)?.[1] ??
+    csrfValue;
+  if (!formToken) throw new Error("The Tabbycat login form did not include a CSRF token.");
+
+  const postUrl = new URL(`http://127.0.0.1${loginPath}`);
+  const form = new URLSearchParams({
+    username: instance.slug,
+    password,
+    csrfmiddlewaretoken: formToken,
+    next: `/t/${instance.slug}/admin/`,
+  });
+  const headers: Record<string, string> = {
+    "user-agent": "lintel-health-check",
+    "content-type": "application/x-www-form-urlencoded",
+    origin: config.baseUrl,
+    referer: `http://127.0.0.1${loginPath}`,
+  };
+  if (csrfCookie) headers.cookie = csrfCookie;
+  const postRes = await handleTournamentRequest(
+    new Request(postUrl, { method: "POST", headers, body: form.toString() }),
+    postUrl,
+    { instance, internal: true },
+  );
+  if (!postRes) throw new Error("Lintel did not route the Tabbycat login request.");
+  const cookies = responseCookies(postRes);
+  const sessionCookie = cookiePair(cookies, names.session);
+  if (!sessionCookie) {
+    if (postRes.status >= 300 && postRes.status < 400) {
+      throw new Error("Tabbycat rejected the stored username and password at its login page.");
+    }
+    throw new Error(`Tabbycat did not create a session at login (HTTP ${postRes.status}).`);
+  }
+  return { cookie: sessionCookie, username: instance.slug };
+}
+
+async function manualSession(
+  instance: InstanceRow,
+  existing?: ManualTabbycatSession,
+): Promise<ManualTabbycatSession> {
+  if (existing) return existing;
+  return loginToTabbycatManually(instance, getStoredTabbycatPassword(instance));
+}
 
 async function readHtml(res: Response): Promise<string> {
   try {
@@ -136,47 +226,43 @@ export async function probePublicRoute(instance: InstanceRow): Promise<AccessLay
 }
 
 /**
- * Sign-in through the created session cookie. This is what "Open Tabbycat"
- * relies on, so it is checked separately from the public page.
+ * Check the stored credentials by logging in through Tabbycat's own login form.
+ * This is what the credentials card relies on, so it is checked separately
+ * from the public page. It never mints a session outside the login flow.
  */
 export async function probeAuthenticatedAccess(
   instance: InstanceRow,
-  existing?: SignInResult,
+  existing?: ManualTabbycatSession,
 ): Promise<AccessLayer> {
-  let signIn: SignInResult;
+  let session: ManualTabbycatSession;
   try {
-    signIn = existing ?? (await createTabbycatSignIn(instance));
+    session = await manualSession(instance, existing);
   } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
     return {
       status: "failing",
       detail:
-        err instanceof InstanceScriptError
-          ? `Lintel could not create a Tabbycat session: ${err.message}`
-          : `Lintel could not create a Tabbycat session: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-  if (signIn.cookiePath !== "/t") {
-    return {
-      status: "failing",
-      detail: `The Tabbycat session cookie was scoped to "${signIn.cookiePath}" instead of Lintel's Tabbycat mount /t.`,
+        err instanceof TabbycatCredentialError || err instanceof InstanceScriptError
+          ? reason
+          : `Tabbycat manual sign-in failed: ${reason}`,
     };
   }
   const { layer, response } = await probeRoute(instance, `/t/${instance.slug}/admin/`, {
-    cookie: `${signIn.cookieName}=${encodeURIComponent(signIn.sessionKey)}`,
+    cookie: session.cookie,
     internal: true,
   });
   if (!response) return layer;
   if (response.status === 404) {
     return {
       status: "attention",
-      detail: "A Tabbycat session was created, but this tournament has no /admin/ page to prove it is accepted.",
+      detail: "The stored credentials signed in, but this tournament has no /admin/ page to prove it is accepted.",
     };
   }
   const location = response.headers.get("location") ?? "";
   if (response.status >= 300 && response.status < 400 && /login/i.test(location)) {
     return {
       status: "failing",
-      detail: `Tabbycat did not accept the Lintel-created session: it redirected to ${location}.`,
+      detail: `Tabbycat did not keep the manual login session: it redirected to ${location}.`,
     };
   }
   if (response.status >= 400) {
@@ -185,7 +271,7 @@ export async function probeAuthenticatedAccess(
       detail: `Tabbycat answered the signed-in request with HTTP ${response.status}.`,
     };
   }
-  return { status: "ok", detail: "Lintel created a session and Tabbycat accepted it." };
+  return { status: "ok", detail: "The stored username and password signed in through Tabbycat's login page as an administrator." };
 }
 
 /**
@@ -197,17 +283,17 @@ export type AreaName = "public" | "assistant" | "admin";
 
 export async function probeTabbycatAreas(
   instance: InstanceRow,
-  existing?: SignInResult,
+  existing?: ManualTabbycatSession,
 ): Promise<{ public: AccessLayer; assistant: AccessLayer; admin: AccessLayer }> {
   const unavailable = (detail: string): AccessLayer => ({ status: "failing", detail });
-  let signIn: SignInResult;
+  let session: ManualTabbycatSession;
   try {
-    signIn = existing ?? (await createTabbycatSignIn(instance));
+    session = await manualSession(instance, existing);
   } catch (err) {
-    const detail = `Lintel could not sign in to check the areas: ${err instanceof Error ? err.message : String(err)}`;
+    const detail = `Could not sign in with the stored Tabbycat credentials: ${err instanceof Error ? err.message : String(err)}`;
     return { public: unavailable(detail), assistant: unavailable(detail), admin: unavailable(detail) };
   }
-  const cookie = `${signIn.cookieName}=${encodeURIComponent(signIn.sessionKey)}`;
+  const cookie = session.cookie;
   /**
    * A status code alone is not proof. Each area must return the page that
    * belongs to it, so a redirect to the site index, a Lintel page or an empty
@@ -267,7 +353,7 @@ export async function probeTabbycatAreas(
  */
 export async function probeTournamentAccess(
   instance: InstanceRow,
-  opts: { signIn?: SignInResult } = {},
+  opts: { session?: ManualTabbycatSession } = {},
 ): Promise<TournamentAccessReport> {
   const processAlive = Boolean(instance.pid) && (await isProcessAlive(instance.pid!));
   const process: AccessLayer = processAlive
@@ -285,14 +371,31 @@ export async function probeTournamentAccess(
     ? await probePublicRoute(instance)
     : { status: "unknown", detail: "Not checked because the process is not running." };
 
+  let session: ManualTabbycatSession | undefined = opts.session;
+  let loginFailure: string | null = null;
+  if (!session && processAlive && publicRoute.status !== "failing") {
+    try {
+      session = await loginToTabbycatManually(instance, getStoredTabbycatPassword(instance));
+    } catch (err) {
+      loginFailure = err instanceof Error ? err.message : String(err);
+    }
+  }
   const authenticated: AccessLayer =
     processAlive && publicRoute.status !== "failing"
-      ? await probeAuthenticatedAccess(instance, opts.signIn)
+      ? loginFailure
+        ? { status: "failing", detail: loginFailure }
+        : await probeAuthenticatedAccess(instance, session)
       : { status: "unknown", detail: "Not checked because the tournament interface is not answering." };
 
   const areas =
     processAlive && publicRoute.status !== "failing"
-      ? await probeTabbycatAreas(instance, opts.signIn)
+      ? loginFailure
+        ? {
+            public: { status: "failing" as const, detail: loginFailure },
+            assistant: { status: "failing" as const, detail: loginFailure },
+            admin: { status: "failing" as const, detail: loginFailure },
+          }
+        : await probeTabbycatAreas(instance, session)
       : undefined;
 
   const layers = { process, local, publicRoute, authenticated };

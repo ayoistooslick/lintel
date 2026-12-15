@@ -47,10 +47,23 @@ describe("authorization", () => {
     });
     expect(del.status).toBe(403);
 
-    // Signing in to someone else's tournament, reading its settings, or
-    // creating a setup request for it must all be refused.
-    const signIn = await api(app, "POST", `/api/instances/${instance.id}/tabbycat-session`, { user: bob });
-    expect(signIn.status).toBe(403);
+    // Reading or resetting someone else's Tabbycat credentials, reading its
+    // settings, or creating a setup request for it must all be refused.
+    const creds = await api(app, "GET", `/api/instances/${instance.id}/tabbycat-credentials`, { user: bob });
+    expect(creds.status).toBe(403);
+    const rotate = await api(app, "POST", `/api/instances/${instance.id}/tabbycat-credentials/rotate`, {
+      user: bob,
+    });
+    expect(rotate.status).toBe(403);
+    const verify = await api(app, "POST", `/api/instances/${instance.id}/tabbycat-credentials/verify`, {
+      user: bob,
+    });
+    expect(verify.status).toBe(403);
+    // Automatic login endpoints are gone, not merely hidden from the UI.
+    const autoSignIn = await api(app, "POST", `/api/instances/${instance.id}/tabbycat-session`, { user: bob });
+    expect(autoSignIn.status).toBe(404);
+    const autoOpen = await api(app, "POST", `/api/instances/${instance.id}/tabbycat-open`, { user: bob });
+    expect(autoOpen.status).toBe(404);
     const settings = await api(app, "GET", `/api/instances/${instance.id}/tournament-settings`, { user: bob });
     expect(settings.status).toBe(403);
     const setup = await api(app, "POST", `/api/instances/${instance.id}/setup/requests`, {

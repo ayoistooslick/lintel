@@ -8,7 +8,6 @@ import { clientIp, type AppEnv } from "../http/app";
 import { currentUser, parseBody, passwordSchema } from "../lib/guards";
 import { clearSessionCookie, revokeAllSessionsForUser, sessionCookie } from "../auth/sessions";
 import { toUserDto } from "../auth/routes";
-import { config } from "../config";
 import { createSession, type UserRow } from "../auth/sessions";
 
 const profileSchema = z.object({
@@ -24,6 +23,7 @@ const passwordChangeSchema = z.object({
 const onboardingSchema = z.object({
   checklist: z.record(z.boolean()).optional(),
   tourState: z.record(z.unknown()).optional(),
+  dismissedAt: z.number().int().nonnegative().nullable().optional(),
 });
 
 function parseStoredObject<T>(value: unknown, fallback: T): T {
@@ -38,13 +38,19 @@ function parseStoredObject<T>(value: unknown, fallback: T): T {
 export function registerAccountRoutes(app: Hono<AppEnv>) {
   app.get("/api/onboarding", async (c) => {
     const user = currentUser(c);
-    const row = await getDb().get<{ checklist: string; tour_state: string; updated_at: number }>(
-      "SELECT checklist, tour_state, updated_at FROM onboarding_progress WHERE user_id = ?",
+    const row = await getDb().get<{
+      checklist: string;
+      tour_state: string;
+      dismissed_at: number | null;
+      updated_at: number;
+    }>(
+      "SELECT checklist, tour_state, dismissed_at, updated_at FROM onboarding_progress WHERE user_id = ?",
       user.id,
     );
     return c.json({
       checklist: parseStoredObject<Record<string, boolean>>(row?.checklist, {}),
       tourState: parseStoredObject<Record<string, unknown>>(row?.tour_state, {}),
+      dismissedAt: row?.dismissed_at ?? null,
       updatedAt: row?.updated_at ?? null,
     });
   });
@@ -52,8 +58,12 @@ export function registerAccountRoutes(app: Hono<AppEnv>) {
   app.patch("/api/onboarding", async (c) => {
     const user = currentUser(c);
     const body = parseBody(onboardingSchema, await c.req.json().catch(() => ({})));
-    const existing = await getDb().get<{ checklist: string; tour_state: string }>(
-      "SELECT checklist, tour_state FROM onboarding_progress WHERE user_id = ?",
+    const existing = await getDb().get<{
+      checklist: string;
+      tour_state: string;
+      dismissed_at: number | null;
+    }>(
+      "SELECT checklist, tour_state, dismissed_at FROM onboarding_progress WHERE user_id = ?",
       user.id,
     );
     const checklist = {
@@ -64,18 +74,24 @@ export function registerAccountRoutes(app: Hono<AppEnv>) {
       ...parseStoredObject<Record<string, unknown>>(existing?.tour_state, {}),
       ...(body.tourState ?? {}),
     };
+    const dismissedAt =
+      body.dismissedAt !== undefined ? body.dismissedAt : (existing?.dismissed_at ?? null);
     const ts = now();
     await getDb().run(
-      `INSERT INTO onboarding_progress (user_id, checklist, tour_state, updated_at)
-       VALUES (?, ?, ?, ?)
+      `INSERT INTO onboarding_progress (user_id, checklist, tour_state, dismissed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (user_id) DO UPDATE SET
-         checklist = excluded.checklist, tour_state = excluded.tour_state, updated_at = excluded.updated_at`,
+         checklist = excluded.checklist,
+         tour_state = excluded.tour_state,
+         dismissed_at = excluded.dismissed_at,
+         updated_at = excluded.updated_at`,
       user.id,
       JSON.stringify(checklist),
       JSON.stringify(tourState),
+      dismissedAt,
       ts,
     );
-    return c.json({ checklist, tourState, updatedAt: ts });
+    return c.json({ checklist, tourState, dismissedAt, updatedAt: ts });
   });
 
   app.patch("/api/account", async (c) => {
@@ -133,7 +149,7 @@ export function registerAccountRoutes(app: Hono<AppEnv>) {
       targetId: user.id,
       ip,
     });
-    c.header("Set-Cookie", sessionCookie(token, Math.floor(config.sessionTtlMs / 1000)));
+    c.header("Set-Cookie", sessionCookie(token));
     return c.json({ ok: true });
   });
 

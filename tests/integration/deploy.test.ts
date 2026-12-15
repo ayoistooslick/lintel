@@ -14,8 +14,9 @@ import { instanceDbName, runInstanceSql, tableCounts } from "../../src/server/ta
 import { newId } from "../../src/server/lib/ids";
 import { hashPassword } from "../../src/server/lib/crypto";
 import { handleTournamentRequest } from "../../src/server/http/proxy";
-import { createTabbycatSignIn } from "../../src/server/tabbycat/admin";
-import { buildTournamentSignInResponse } from "../../src/server/http/cookies";
+import { verifyTabbycatAdminCredentials } from "../../src/server/tabbycat/admin";
+import { getStoredTabbycatPassword, tabbycatLoginUrl } from "../../src/server/tabbycat/credentials";
+import { loginToTabbycatManually, probeTabbycatAreas } from "../../src/server/tabbycat/access";
 import { runInstanceDiagnostics } from "../../src/server/diagnostics/health";
 
 
@@ -89,10 +90,17 @@ describe("real Tabbycat deployment lifecycle", () => {
     const running = (await getInstance(instanceId))!;
     expect(running.status).toBe("running");
     expect(running.health_status).toBe("healthy");
-    // The administrator account exists inside the tournament, but Lintel keeps
-    // no password for it: owners are signed in through a server-side hand-off.
-    expect(running.admin_username).toBeTruthy();
-    expect(running.admin_password_enc).toBeNull();
+    // The administrator account uses the slug and Lintel keeps its unique
+    // password encrypted so the owner can copy it and sign in by hand.
+    expect(running.admin_username).toBe(slug);
+    expect(running.admin_password_enc).toBeTruthy();
+    expect(tabbycatLoginUrl(running)).toContain("/accounts/login/");
+    const password = getStoredTabbycatPassword(running);
+    const verified = await verifyTabbycatAdminCredentials(running, password);
+    expect(verified.ok).toBe(true);
+    expect(verified.username).toBe(slug);
+    expect(verified.passwordMatches).toBe(true);
+    expect(verified.canManageDatabase).toBe(true);
     expect(existsSync(path.join(instancePaths(running).djangoDir, "manage.py"))).toBe(true);
     expect(existsSync(running.dir)).toBe(true);
 
@@ -111,7 +119,7 @@ describe("real Tabbycat deployment lifecycle", () => {
     expect(health.httpStatus).toBeLessThan(500);
   }, 600_000);
 
-  test("serves the tournament at /t/<slug>/ and hands off a scoped session", async () => {
+  test("serves the tournament at /t/<slug>/ and accepts a manual credential login", async () => {
     const running = (await getInstance(instanceId))!;
     expect(running.status).toBe("running");
     await updateInstance(instanceId, { is_public: 1 });
@@ -144,22 +152,21 @@ describe("real Tabbycat deployment lifecycle", () => {
     const query = await handleTournamentRequest(new Request(queryUrl), queryUrl);
     expect(query?.status).toBe(200);
 
-    // 5. Open Tabbycat: a session scoped to Lintel's mount is created and accepted.
-    const signIn = await createTabbycatSignIn(publicRow);
-    expect(signIn.cookiePath).toBe("/t");
-    const handoff = buildTournamentSignInResponse(publicRow.slug, signIn, true);
-    expect(handoff.status).toBe(303);
-    expect(handoff.headers.get("location")).toBe(`/t/${slug}/`);
-    const cookie = handoff.headers.getSetCookie()[0]!;
-    expect(cookie).toContain("Path=/t");
-    expect(cookie).toContain("Secure");
-
+    // 5. Manual login: post the stored username and password through the real
+    //    Tabbycat login form, then use that session for admin and assistant.
+    const password = getStoredTabbycatPassword(publicRow);
+    const session = await loginToTabbycatManually(publicRow, password);
+    expect(session.cookie).toContain(`sessionid_${slug}=`);
     const signedIn = await handleTournamentRequest(
-      new Request(adminUrl, { headers: { cookie: `${signIn.cookieName}=${encodeURIComponent(signIn.sessionKey)}` } }),
+      new Request(adminUrl, { headers: { cookie: session.cookie } }),
       adminUrl,
     );
     expect(signedIn?.status).toBe(200);
     expect((await signedIn!.text()).toLowerCase()).toContain("<html");
+    const areas = await probeTabbycatAreas(publicRow, session);
+    expect(areas.public.status).toBe("ok");
+    expect(areas.assistant.status).toBe("ok");
+    expect(areas.admin.status).toBe("ok");
 
     // 6. Health describes what was actually checked.
     const report = await runInstanceDiagnostics((await getInstance(instanceId))!);

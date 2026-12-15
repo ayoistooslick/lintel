@@ -21,12 +21,18 @@ import {
 } from "./service";
 import { enqueueJob, getJob, listEvents, listJobsForInstance, toJobDto, cancelJob } from "../jobs/queue";
 import { instancePaths } from "../tabbycat/runtime";
-import { createTabbycatSignIn, rotateTabbycatAdminPassword } from "../tabbycat/admin";
 import {
-  buildTournamentSignInResponse,
-  isSecureConnection,
-  serializeTournamentSessionCookie,
-} from "../http/cookies";
+  rotateTabbycatAdminPassword,
+  verifyTabbycatAdminCredentials,
+} from "../tabbycat/admin";
+import {
+  encryptTabbycatPassword,
+  generateUniqueTabbycatPassword,
+  getStoredTabbycatPassword,
+  TabbycatCredentialError,
+  tabbycatLoginUrl,
+} from "../tabbycat/credentials";
+import { loginToTabbycatManually, probeTabbycatAreas, probePublicRoute } from "../tabbycat/access";
 import { describeInstanceFailure, InstanceScriptError } from "../tabbycat/python";
 import { applyTournamentChanges, summarizeIssues } from "../tabbycat/config";
 import { AppError } from "../lib/errors";
@@ -545,225 +551,169 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
     });
   });
 
-  /**
-   * Sign the signed-in Lintel user in to the tournament.
-   *
-   * Lintel creates a Django session inside the instance and returns the session
-   * as a cookie scoped to `/t/<slug>/`, so the browser never sees a tournament
-   * password and nothing secret ends up in a URL, local storage, or a response
-   * body. The instance is unchanged; this is the same session Tabbycat would
-   * create for itself after a login.
-   */
-  app.post("/api/instances/:id/tabbycat-session", async (c) => {
-    const user = currentUser(c);
-    await requireActiveSubscription(user, "tournament.signin");
-    const instance = await ownedInstance(c, user.id, user.role === "admin");
-    if (instance.status !== "running") {
-      throw conflict("Start this tournament before signing in to it.");
-    }
-    let signIn;
-    try {
-      signIn = await createTabbycatSignIn(instance);
-    } catch (err) {
-      throw new AppError(
-        "conflict",
-        err instanceof InstanceScriptError ? err.message : describeInstanceFailure(String(err)),
-      );
-    }
-    recordAudit({
-      actorId: user.id,
-      actorEmail: user.email,
-      action: "instance.tabbycat_sign_in",
-      targetType: "instance",
-      targetId: instance.id,
-      ip: clientIp(c),
-    });
-    const maxAge = Math.max(60, Math.floor((signIn.expiresAt - Date.now()) / 1000));
-    c.header(
-      "Set-Cookie",
-      serializeTournamentSessionCookie({
-        name: signIn.cookieName,
-        value: signIn.sessionKey,
-        maxAgeSeconds: maxAge,
-        secure: isSecureConnection(c.req.raw),
-      }),
-    );
-    c.header("Cache-Control", "no-store");
-    return c.json({
-      url: tournamentUrlForSlug(instance.slug) ?? `/t/${instance.slug}/`,
-      account: signIn.username,
-      instance: instance.name,
-      expiresAt: signIn.expiresAt,
-    });
-  });
-
-  /**
-   * Open Tabbycat: the sign-in hand-off as one browser navigation.
-   *
-   * The instance page posts a form here (in a new tab where the browser allows
-   * it). Lintel creates the session, returns it as a cookie scoped to
-   * `/t/<slug>`, and redirects straight to the tournament. The session key is
-   * never placed in the URL or a response body, and a failure renders an error
-   * page instead of quietly sending the browser back to the Lintel dashboard.
-   */
-  app.post("/api/instances/:id/tabbycat-open", async (c) => {
-    const user = currentUser(c);
-    await requireActiveSubscription(user, "tournament.signin");
-    let instance: InstanceRow;
-    try {
-      instance = await ownedInstance(c, user.id, user.role === "admin");
-    } catch (err) {
-      return signInErrorPage(
-        err instanceof AppError ? err.status : 404,
-        err instanceof AppError ? err.message : "This tournament could not be found.",
-      );
-    }
-    if (instance.status !== "running") {
-      return signInErrorPage(
-        409,
-        `This tournament is ${instance.status}. Start it from the Hosting page, then try again.`,
-      );
-    }
-    let signIn;
-    try {
-      signIn = await createTabbycatSignIn(instance);
-    } catch (err) {
-      return signInErrorPage(
-        409,
-        err instanceof InstanceScriptError ? err.message : describeInstanceFailure(String(err)),
-      );
-    }
-    recordAudit({
-      actorId: user.id,
-      actorEmail: user.email,
-      action: "instance.tabbycat_sign_in",
-      targetType: "instance",
-      targetId: instance.id,
-      ip: clientIp(c),
-    });
-    // The tournament's own hostname is the canonical address. The hand-off
-    // lands there; the cookie minted here stays on the primary site, so the
-    // organiser signs in on the domain with their Tabbycat credentials.
-    return buildTournamentSignInResponse(
-      instance.slug,
-      signIn,
-      isSecureConnection(c.req.raw),
-      tournamentUrlForSlug(instance.slug) ?? `/t/${instance.slug}/`,
-    );
-  });
-
-  /**
-   * Rotate the tournament administrator's password.
-   *
-   * The new password is generated inside the instance and discarded, never
-   * returned: Lintel signs administrators in directly, so it does not need to
-   * keep one. Rotating is still meaningful because Django invalidates existing
-   * sessions when the password hash changes, which signs out anyone who was
-   * already signed in to Tabbycat.
-   */
-  app.post("/api/instances/:id/reset-admin-password", async (c) => {
+  async function rotateCredentials(c: any): Promise<Response> {
     const user = currentUser(c);
     // Recovery, not a paid feature: an owner locked out of their tournament can
-    // still reset its administrator password without a subscription.
+    // still reset its Tabbycat password without a subscription.
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (!["running", "stopped", "error"].includes(instance.status)) {
-      throw conflict("Deploy this tournament before resetting its administrator password.");
+      throw conflict("Deploy this tournament before resetting its Tabbycat password.");
     }
+    const nextPassword = await generateUniqueTabbycatPassword(instance.id);
     let result;
     try {
-      result = await rotateTabbycatAdminPassword(instance);
+      result = await rotateTabbycatAdminPassword(instance, nextPassword);
     } catch (err) {
       throw new AppError(
         "conflict",
-        err instanceof InstanceScriptError ? err.message : describeInstanceFailure(String(err)),
+        err instanceof InstanceScriptError || err instanceof Error
+          ? err.message
+          : describeInstanceFailure(String(err)),
       );
     }
+    // rotate_password only succeeds after Tabbycat accepted the new password
+    // inside Django. Save the matching ciphertext immediately, so Lintel can
+    // never keep an old value after the real account changed.
     await updateInstance(instance.id, {
       admin_username: instance.slug,
-      admin_password_enc: (await import("../lib/crypto")).encryptSecret(result.password!),
+      admin_password_enc: encryptTabbycatPassword(result.password),
     });
+    try {
+      const verified = await verifyTabbycatAdminCredentials(instance, result.password);
+      if (!verified.ok) {
+        throw new Error(verified.error ?? "Tabbycat did not accept the new password or administrator permissions.");
+      }
+    } catch (err) {
+      throw new AppError(
+        "conflict",
+        err instanceof InstanceScriptError || err instanceof Error
+          ? err.message
+          : describeInstanceFailure(String(err)),
+      );
+    }
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
-      action: "instance.reset_admin_password",
+      action: c.req.path.endsWith("reset-admin-password")
+        ? "instance.reset_admin_password"
+        : "instance.rotate_tabbycat_credentials",
       targetType: "instance",
       targetId: instance.id,
       ip: clientIp(c),
+      meta: { username: instance.slug, verified: true },
     });
+    c.header("Cache-Control", "no-store");
     return c.json({
-      account: result.username,
+      username: result.username,
+      password: result.password,
+      loginUrl: tabbycatLoginUrl(instance),
+      verified: true,
       signedOut: true,
       message:
-        "The tournament administrator's password was replaced and anyone who was signed in to Tabbycat was signed out. Use \"Open Tabbycat\" in Lintel to get back in.",
+        "The Tabbycat administrator password was replaced and saved. Anyone signed in to Tabbycat was signed out. Sign in with the new password shown under Tabbycat credentials.",
     });
-  });
+  }
 
-  // Tabbycat credentials display. Username is always the tournament slug.
+  /** Explicit password replacement. This updates the real Tabbycat account. */
+  app.post("/api/instances/:id/tabbycat-credentials/rotate", rotateCredentials);
+  // Older UI builds call this path. It performs the same verified rotation and
+  // no longer mints an automatic Tabbycat session.
+  app.post("/api/instances/:id/reset-admin-password", rotateCredentials);
+
+  /**
+   * Tabbycat credentials for the owner. The password is decrypted only for this
+   * authenticated response, is never logged, and the response is not cacheable.
+   */
   app.get("/api/instances/:id/tabbycat-credentials", async (c) => {
     const user = currentUser(c);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
-    if (!instance.admin_password_enc) {
-      throw conflict("No stored Tabbycat credentials yet. Deploy or rebuild the tournament first.");
+    c.header("Cache-Control", "no-store");
+    try {
+      const password = getStoredTabbycatPassword(instance);
+      return c.json({
+        slug: instance.slug,
+        username: instance.slug,
+        password,
+        loginUrl: tabbycatLoginUrl(instance),
+        tournamentUrl: (tournamentUrlForSlug(instance.slug) ?? `${config.baseUrl}/t/${instance.slug}/`),
+      });
+    } catch (err) {
+      if (err instanceof TabbycatCredentialError) throw conflict(err.message);
+      throw err;
     }
-    const { decryptSecret } = await import("../lib/crypto");
-    const password = decryptSecret(instance.admin_password_enc);
-    const base = tournamentUrlForSlug(instance.slug) ?? `${config.baseUrl}/t/${instance.slug}/`;
-    const loginUrl = base.replace(/\/$/, "") + "/accounts/login/";
-    return c.json({
-      slug: instance.slug,
-      username: instance.slug,
-      password,
-      loginUrl,
-    });
   });
 
-  app.post("/api/instances/:id/tabbycat-credentials/rotate", async (c) => {
+  /**
+   * Check the stored credential against the real Tabbycat account and, when the
+   * tournament is running, prove a manual login reaches the public, assistant
+   * and admin areas. Read-only: it never rotates a password.
+   */
+  app.post("/api/instances/:id/tabbycat-credentials/verify", async (c) => {
     const user = currentUser(c);
     const instance = await ownedInstance(c, user.id, user.role === "admin");
     if (!["running", "stopped", "error"].includes(instance.status)) {
-      throw conflict("Deploy this tournament before rotating Tabbycat credentials.");
+      throw conflict("Deploy this tournament before checking its Tabbycat credentials.");
     }
-    let result;
+    c.header("Cache-Control", "no-store");
+    let password: string;
     try {
-      result = await rotateTabbycatAdminPassword(instance);
+      password = getStoredTabbycatPassword(instance);
+    } catch (err) {
+      if (err instanceof TabbycatCredentialError) throw conflict(err.message);
+      throw err;
+    }
+    let account;
+    try {
+      account = await verifyTabbycatAdminCredentials(instance, password);
     } catch (err) {
       throw new AppError(
         "conflict",
         err instanceof InstanceScriptError ? err.message : describeInstanceFailure(String(err)),
       );
     }
-    const finalPassword = result.password!;
-    await updateInstance(instance.id, {
-      admin_username: instance.slug,
-      admin_password_enc: (await import("../lib/crypto")).encryptSecret(finalPassword),
-    });
+    let manualLogin: { ok: boolean; error?: string } | null = null;
+    let areas: Awaited<ReturnType<typeof probeTabbycatAreas>> | null = null;
+    let publicPage: Awaited<ReturnType<typeof probePublicRoute>> | null = null;
+    if (instance.status === "running") {
+      publicPage = await probePublicRoute(instance);
+      if (account.ok) {
+        try {
+          const session = await loginToTabbycatManually(instance, password);
+          manualLogin = { ok: true };
+          areas = await probeTabbycatAreas(instance, session);
+        } catch (err) {
+          manualLogin = { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      } else {
+        manualLogin = { ok: false, error: account.error };
+      }
+    }
     recordAudit({
       actorId: user.id,
       actorEmail: user.email,
-      action: "instance.rotate_tabbycat_credentials",
+      action: "instance.verify_tabbycat_credentials",
       targetType: "instance",
       targetId: instance.id,
       ip: clientIp(c),
+      meta: { ok: account.ok, manualLogin: manualLogin?.ok ?? null },
     });
-    const base = tournamentUrlForSlug(instance.slug) ?? `${config.baseUrl}/t/${instance.slug}/`;
-    const loginUrl = base.replace(/\/$/, "") + "/accounts/login/";
-    return c.json({ username: instance.slug, password: finalPassword, loginUrl });
+    return c.json({
+      username: instance.slug,
+      loginUrl: tabbycatLoginUrl(instance),
+      account,
+      manualLogin,
+      areas,
+      publicPage,
+      ok: Boolean(
+        account.ok &&
+          manualLogin?.ok !== false &&
+          (!areas || Object.values(areas).every((layer) => layer.status === "ok")) &&
+          (!publicPage || publicPage.status !== "failing"),
+      ),
+    });
   });
 }
 
 export function parsePayload<T>(payload: string | null, fallback: T): T {
   return parseJson(payload, fallback);
-}
-
-/** A readable page for a browser that navigated here, not a JSON blob. */
-function signInErrorPage(status: number, message: string): Response {
-  const safe = message
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-  return new Response(
-    `<!doctype html><html><body style="font-family:system-ui;background:#0b0f14;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center;max-width:34rem;padding:1rem"><h1 style="font-size:20px">Could not open Tabbycat</h1><p style="opacity:.8">${safe}</p><p><a style="color:#f2a950" href="/hosting">Back to Lintel</a></p></div></body></html>`,
-    { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
-  );
 }

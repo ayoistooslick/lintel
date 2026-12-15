@@ -41,6 +41,11 @@ function json(body: unknown, status = 200) {
 
 const previousFetch = globalThis.fetch;
 const patches: unknown[] = [];
+let remoteOnboarding: { checklist: Record<string, boolean>; tourState: Record<string, any>; dismissedAt: number | null } = {
+  checklist: {},
+  tourState: {},
+  dismissedAt: null,
+};
 
 beforeEach(() => {
   driverState.configs = [];
@@ -48,15 +53,21 @@ beforeEach(() => {
   driverState.destroys = 0;
   driverState.last = null;
   patches.length = 0;
+  remoteOnboarding = { checklist: {}, tourState: {}, dismissedAt: null };
   localStorage.clear();
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/api/onboarding") && init?.method === "PATCH") {
       const body = init.body ? JSON.parse(String(init.body)) : {};
       patches.push(body);
-      return json({ checklist: body.checklist ?? {}, tourState: body.tourState ?? {} });
+      remoteOnboarding = {
+        checklist: { ...remoteOnboarding.checklist, ...(body.checklist ?? {}) },
+        tourState: { ...remoteOnboarding.tourState, ...(body.tourState ?? {}) },
+        dismissedAt: body.dismissedAt !== undefined ? body.dismissedAt : remoteOnboarding.dismissedAt,
+      };
+      return json(remoteOnboarding);
     }
-    if (url.includes("/api/onboarding")) return json({ checklist: {}, tourState: {} });
+    if (url.includes("/api/onboarding")) return json(remoteOnboarding);
     if (url.includes("/api/instances")) return json({ instances: [] });
     return json({});
   }) as typeof fetch;
@@ -73,7 +84,7 @@ function Location() {
 }
 
 function Controls() {
-  const { start, resume, skip, state, activeTour } = useTour();
+  const { start, resume, skip, state, activeTour, dismissedAt, dismissOnboarding, restoreOnboarding } = useTour();
   const tour = state["getting-started"];
   return (
     <div>
@@ -88,9 +99,16 @@ function Controls() {
       <button type="button" onClick={skip}>
         Skip tour now
       </button>
+      <button type="button" onClick={dismissOnboarding}>
+        Dismiss getting started
+      </button>
+      <button type="button" onClick={restoreOnboarding}>
+        Restore getting started
+      </button>
       <output data-testid="active-tour">{activeTour ?? "none"}</output>
       <output data-testid="tour-state">{tour?.status ?? "none"}</output>
       <output data-testid="tour-index">{tour?.index ?? -1}</output>
+      <output data-testid="dismissed">{dismissedAt ?? "shown"}</output>
     </div>
   );
 }
@@ -203,6 +221,39 @@ describe("Driver.js guided tours", () => {
     await waitFor(() => expect(driverState.configs.length).toBe(configsBefore + 1));
     await waitFor(() => expect(driverState.drives.at(-1)).toBe(1));
     expect(screen.getByTestId("tour-state").textContent).toBe("running");
+  });
+
+  it("dismisses the whole getting-started experience across sessions and devices, then restores it", async () => {
+    const first = renderTours();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss getting started" }));
+    await waitFor(() => expect(screen.getByTestId("dismissed").textContent).not.toBe("shown"));
+    expect(JSON.stringify(patches)).toContain('"dismissedAt"');
+    await waitFor(() => expect(remoteOnboarding.dismissedAt).toBeGreaterThan(0));
+    expect(localStorage.getItem("lintel-onboarding-dismissed")).toBe(String(remoteOnboarding.dismissedAt));
+
+    // A fresh browser/session reads the account progress and stays dismissed.
+    first.unmount();
+    localStorage.clear();
+    renderTours();
+    await waitFor(() => expect(screen.getByTestId("dismissed").textContent).toBe(String(remoteOnboarding.dismissedAt)));
+
+    fireEvent.click(screen.getByRole("button", { name: "Restore getting started" }));
+    await waitFor(() => expect(screen.getByTestId("dismissed").textContent).toBe("shown"));
+    expect(remoteOnboarding.dismissedAt).toBeNull();
+
+    // Starting a skipped tour again restarts from the first step.
+    fireEvent.click(screen.getByRole("button", { name: "Start tour" }));
+    await waitFor(() => expect(screen.getByTestId("active-tour").textContent).toBe("getting-started"));
+    driverState.last.onPopoverRender({
+      footerButtons: {
+        prepend: (node: HTMLButtonElement) => fireEvent.click(node),
+        appendChild: () => undefined,
+      },
+    });
+    await waitFor(() => expect(screen.getByTestId("tour-state").textContent).toBe("skipped"));
+    fireEvent.click(screen.getByRole("button", { name: "Start tour" }));
+    await waitFor(() => expect(screen.getByTestId("tour-state").textContent).toBe("running"));
+    expect(screen.getByTestId("tour-index").textContent).toBe("0");
   });
 
   it("restarts from the first step and completes after the final step", async () => {

@@ -5,6 +5,7 @@ import { useAuth } from "../lib/auth";
 import { Button, Card, Field, Input, Select } from "../components/ui";
 import { toast, reportActionError } from "../components/Toast";
 import { PageHelp } from "../components/Help";
+import { useTour } from "../lib/tour";
 
 function browserTimezone(): string {
   try {
@@ -38,6 +39,7 @@ const COMMON_TIMEZONES = [
 
 export function AccountPage() {
   const { user, setUser, refresh } = useAuth();
+  const { dismissedAt, restoreOnboarding, restart } = useTour();
   const navigate = useNavigate();
   const [name, setName] = useState(user?.name ?? "");
   const [timezone, setTimezone] = useState(user?.timezone || browserTimezone());
@@ -106,6 +108,31 @@ export function AccountPage() {
             Save profile
           </Button>
         </form>
+      </Card>
+
+      <Card title="Getting started and tours">
+        <p className="text-sm leading-relaxed text-haze">
+          Tours and the Home checklist are optional. You can restart a tour here, or hide the getting-started
+          experience so Home opens straight to your tournaments.
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button
+            variant="secondary"
+            onClick={() => {
+              restoreOnboarding();
+              restart("getting-started");
+            }}
+          >
+            Restart getting started tour
+          </Button>
+          {dismissedAt === null ? (
+            <span className="self-center text-xs text-haze">Getting started is shown on Home.</span>
+          ) : (
+            <Button variant="secondary" onClick={restoreOnboarding}>
+              Show getting started on Home
+            </Button>
+          )}
+        </div>
       </Card>
 
       <Card title="Your AI messages">

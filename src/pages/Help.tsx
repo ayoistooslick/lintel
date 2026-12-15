@@ -52,7 +52,7 @@ export const HELP_ARTICLES: HelpArticle[] = [
     slug: "tabbycat",
     title: "Use Tabbycat through Lintel",
     tags: ["tabbycat", "credentials", "login"],
-    body: "Each tournament has its own Tabbycat username (the slug) and password. Open the tournament page, copy them, and sign in at the login URL. They are for Tabbycat, not Lintel. The password is never shown in the tournament list.",
+    body: "Each tournament has its own Tabbycat username (the slug) and unique password. Open the tournament page, copy them, and type them at the Tabbycat login URL yourself. Lintel does not sign you in automatically. They are separate from your Lintel login. The password is never shown in the tournament list.",
   },
   {
     slug: "billing",
@@ -70,14 +70,14 @@ export const HELP_ARTICLES: HelpArticle[] = [
     slug: "tours",
     title: "Guided tours and progress",
     tags: ["tour", "walkthrough", "help", "checklist"],
-    body: "The getting started tour moves across Home, Tournaments, Setup, Health & backups and Help. The tournament day tour follows one tournament through Setup, rounds and maintenance. You can pause by closing the tour, resume where you stopped, restart it or skip it. Checklist and tour progress is saved to your account.",
+    body: "The getting started tour moves across Home, Tournaments, Setup, Health & backups and Help. The tournament day tour follows one tournament through Setup, rounds and maintenance. Every tour shows Skip straight away. Close a tour to pause, resume where you stopped, restart it later or dismiss the whole getting-started experience. Your choice is saved to your account and follows you to other devices. You can restore or restart tours here at any time.",
   },
 ];
 
 export function HelpPage() {
   const [params] = useSearchParams();
   const [q, setQ] = useState(() => params.get("q") ?? "");
-  const { state, activeTour, start, resume, skip, defaultInstanceId } = useTour();
+  const { state, activeTour, start, resume, skip, dismissedAt, restoreOnboarding, defaultInstanceId } = useTour();
 
   const results = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -98,6 +98,19 @@ export function HelpPage() {
         <h1 className="text-xl font-semibold tracking-tight">Help</h1>
         <p className="mt-1 text-sm text-haze">Search short guides, or follow a guided tour on the real pages.</p>
       </div>
+
+      {dismissedAt !== null && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-ink-900/60 px-4 py-3 text-sm">
+          <span className="text-haze">Getting started is hidden on Home. You can bring it back or start any tour below.</span>
+          <button
+            type="button"
+            onClick={restoreOnboarding}
+            className="rounded-md border border-line-strong bg-ink-850 px-2.5 py-1.5 text-xs text-mist hover:bg-ink-800"
+          >
+            Show getting started again
+          </button>
+        </div>
+      )}
 
       <div className="relative">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-haze" />
@@ -163,7 +176,11 @@ export function HelpPage() {
                       className="inline-flex items-center gap-1 rounded-md border border-primary bg-primary px-2.5 py-1.5 text-xs font-medium text-on-primary hover:bg-primary-hover disabled:opacity-50"
                     >
                       <Play className="h-3 w-3" />
-                      {saved?.status === "completed" ? "Take it again" : "Start tour"}
+                      {saved?.status === "completed"
+                        ? "Take it again"
+                        : saved?.status === "skipped"
+                          ? "Restart tour"
+                          : "Start tour"}
                     </button>
                   )}
                   {!canStart && (

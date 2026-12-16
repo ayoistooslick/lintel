@@ -9,7 +9,6 @@ import { loginToTabbycatManually, probePublicRoute, probeTournamentAccess } from
 import { probeInstance } from "../../src/server/tabbycat/runtime";
 import {
   scopeCookieToTournament,
-  serializeTournamentSessionCookie,
 } from "../../src/server/http/cookies";
 
 const SLUG = "delta-regional-open";
@@ -237,8 +236,8 @@ describe("public tournament routing", () => {
     expect(await res.text()).toContain("needs a tournament");
   });
 
-  test("signing out expires this tournament's cookies and returns to it", async () => {
-    const { server, port } = startMockTabbycat();
+  test("signing out revokes the Tabbycat session and expires this tournament's cookies", async () => {
+    const { server, seen, port } = startMockTabbycat();
     servers.push(server);
     await makeInstance(port);
 
@@ -248,6 +247,9 @@ describe("public tournament routing", () => {
     });
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toBe(`/t/${SLUG}/`);
+    // Django must receive the POST so the stored session is deleted; clearing
+    // only the browser cookie would leave a copied cookie valid.
+    expect(seen.at(-1)?.path).toBe("/accounts/logout/");
     const cookies = res.headers.getSetCookie();
     expect(cookies.some((cookie) => cookie.startsWith(`sessionid_${SLUG}=`) && cookie.includes("Max-Age=0"))).toBe(
       true,
@@ -343,31 +345,6 @@ describe("manual Tabbycat login for health checks", () => {
 });
 
 describe("Tabbycat session cookie", () => {
-  test("is scoped to the Tabbycat mount, HttpOnly, SameSite and Secure", async () => {
-    const header = serializeTournamentSessionCookie({
-      name: `sessionid_${SLUG}`,
-      value: "secret-key",
-      maxAgeSeconds: 3600,
-      secure: true,
-    });
-    expect(header).toContain(`sessionid_${SLUG}=secret-key`);
-    expect(header).toContain("Path=/t");
-    expect(header).toContain("HttpOnly");
-    expect(header).toContain("SameSite=Lax");
-    expect(header).toContain("Secure");
-    expect(header.toLowerCase()).not.toContain("domain=");
-  });
-
-  test("omits Secure only when the browser connection is not HTTPS", async () => {
-    const header = serializeTournamentSessionCookie({
-      name: "sessionid",
-      value: "v",
-      maxAgeSeconds: 60,
-      secure: false,
-    });
-    expect(header).not.toContain("Secure");
-  });
-
   test("cookies from Tabbycat are forced onto the Tabbycat mount", async () => {
     expect(scopeCookieToTournament("sessionid=a; Path=/; HttpOnly")).toBe("sessionid=a; Path=/t; HttpOnly");
     expect(scopeCookieToTournament("sessionid=a")).toBe("sessionid=a; Path=/t");
@@ -379,6 +356,19 @@ describe("Tabbycat session cookie", () => {
       "sessionid=a; Path=/; HttpOnly",
     );
     expect(scopeCookieToTournament("csrftoken=b", "/")).toBe("csrftoken=b; Path=/");
+  });
+
+  test("proxy cookie hardening preserves attributes and adds Secure on HTTPS", async () => {
+    expect(
+      scopeCookieToTournament(
+        "sessionid=a; Path=/t; Max-Age=31536000; HttpOnly; SameSite=Lax",
+        "/",
+        { secure: true },
+      ),
+    ).toBe("sessionid=a; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax; Secure");
+    expect(scopeCookieToTournament("sessionid=a; Path=/t; Secure", "/", { secure: true })).toBe(
+      "sessionid=a; Path=/; Secure",
+    );
   });
 });
 

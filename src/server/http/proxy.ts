@@ -6,7 +6,12 @@ import { config } from "../config";
 import { getInstanceBySlug, listAllInstances, type InstanceRow } from "../instances/service";
 import { parseCookies, SESSION_COOKIE, getUserByToken } from "../auth/sessions";
 import { createLogger } from "../lib/logger";
-import { scopeCookieToTournament, tabbycatCookieNames } from "./cookies";
+import {
+  lintelCookieSecure,
+  scopeCookieToTournament,
+  serializeExpiredCookie,
+  tabbycatCookieNames,
+} from "./cookies";
 import { APP_LEVEL_PATHS, isAppLevelPath } from "./appLevelPaths";
 import {
   isTournamentHost,
@@ -230,6 +235,13 @@ export async function handleTournamentRequest(
   const canonical = canonicalRedirect(req, url, instance, rest);
   if (canonical) return canonical;
 
+  // Sign-out belongs to Tabbycat's session store, not only to Lintel's proxy.
+  // Catch every spelling of the address before the private-tournament gate,
+  // so a signed-in browser can always revoke its own session.
+  if (isSignOutPath(rest.slice(1))) {
+    return handleTabbycatSignOut(req, instance, rest, opts);
+  }
+
   if (!opts.internal && !instance.is_public) {
     const cookies = parseCookies(req.headers.get("cookie") ?? undefined);
     const token = cookies[SESSION_COOKIE];
@@ -381,8 +393,9 @@ async function resolveInstanceForAppPath(
  *
  * A browser navigation is sent under the tournament's own address, so the page
  * it lands on keeps the tournament in the address bar and its cookies and links
- * all stay in one place. Sign-out is answered by Lintel, which owns the session
- * cookie it minted. Anything else (an upload or an API call) is proxied as-is.
+ * all stay in one place. Sign-out is forwarded to Tabbycat so its stored
+ * session is revoked, then Lintel clears the cookies for this tournament.
+ * Anything else (an upload or an API call) is proxied as-is.
  */
 async function handleAppLevelRequest(
   req: Request,
@@ -400,14 +413,7 @@ async function handleAppLevelRequest(
   }
 
   if (isSignOutPath(stripped)) {
-    const mount = opts.canonicalHost ? "/" : `/t/${instance.slug}/`;
-    const headers = new Headers({ Location: mount, "Cache-Control": "no-store" });
-    const names = tabbycatCookieNames(instance.slug);
-    for (const name of [names.session, names.csrf]) {
-      const cookiePath = opts.canonicalHost ? "/" : "/t";
-      headers.append("Set-Cookie", `${name}=; Path=${cookiePath}; Max-Age=0; HttpOnly; SameSite=Lax`);
-    }
-    return new Response(null, { status: 303, headers });
+    return handleTabbycatSignOut(req, instance, `/${stripped}`, opts);
   }
 
   // On a tournament hostname these pages already live at the root, so serve
@@ -424,6 +430,46 @@ async function handleAppLevelRequest(
   }
 
   return proxyToInstance(req, instance, `/${stripped}`, { canonicalHost: opts.canonicalHost });
+}
+
+/**
+ * Revoke the browser's Tabbycat session inside Django, then clear the cookies
+ * Lintel forwards for this tournament. Merely sending Max-Age=0 from Lintel
+ * leaves the server-side session valid for anyone who kept a copy of the
+ * cookie, so the POST goes to Tabbycat first. Other methods are forwarded as
+ * well; Django answers GET with 405 and changes nothing.
+ */
+async function handleTabbycatSignOut(
+  req: Request,
+  instance: InstanceRow,
+  upstreamPath: string,
+  opts: TournamentRequestOptions,
+): Promise<Response> {
+  const canonical = opts.canonicalHost === true;
+  const forwarded = await proxyToInstance(req, instance, upstreamPath, {
+    canonicalHost: opts.canonicalHost,
+  });
+  if (req.method !== "POST" || forwarded.status >= 400) return forwarded;
+
+  // The body is not needed, but release the upstream stream so the connection
+  // can be recycled promptly.
+  await forwarded.body?.cancel().catch(() => undefined);
+  const secureCookies = lintelCookieSecure(req);
+  const cookiePath = canonical ? "/" : "/t";
+  const names = tabbycatCookieNames(instance.slug);
+  const headers = new Headers({
+    Location: canonical ? "/" : `/t/${instance.slug}/`,
+    "Cache-Control": "no-store",
+  });
+  // Django has already deleted the stored session by the time this returns.
+  // Clear both cookies on the path this browser uses.
+  for (const name of [names.session, names.csrf]) {
+    headers.append(
+      "Set-Cookie",
+      serializeExpiredCookie({ name, path: cookiePath, secure: secureCookies }),
+    );
+  }
+  return new Response(null, { status: 303, headers });
 }
 
 /* ------------------------------------------------------------------------- */
@@ -634,6 +680,7 @@ export function proxyToInstance(
     headers["x-forwarded-host"] = publicHost;
     headers["x-forwarded-proto"] = proto;
     headers["x-forwarded-prefix"] = `/t/${instance.slug}`;
+    const secureCookies = lintelCookieSecure(req);
     // The response body is rewritten below on a tournament hostname, so ask
     // Django for plain HTML rather than a compressed stream.
     if (opts.canonicalHost) delete headers["accept-encoding"];
@@ -668,7 +715,11 @@ export function proxyToInstance(
             // On the tournament's own hostname the admin pages live at the root,
             // so the session cookie must be sent there too. The cookie name is
             // per tournament, so a root path cannot expose another one.
-            cookies.push(scopeCookieToTournament(value, opts.canonicalHost ? "/" : undefined));
+            cookies.push(
+              scopeCookieToTournament(value, opts.canonicalHost ? "/" : undefined, {
+                secure: secureCookies,
+              }),
+            );
             continue;
           }
           if (lower === "location") {

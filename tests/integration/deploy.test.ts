@@ -7,7 +7,12 @@ import { runMigrations } from "../../src/server/db/migrate";
 import { createInstanceRow, getInstance, updateInstance } from "../../src/server/instances/service";
 import { createBackup, getBackup, restoreBackup, listBackups } from "../../src/server/maintenance/backups";
 import { deployInstance, destroyInstance, healthCheckInstance } from "../../src/server/providers/localProcess";
-import { instancePaths } from "../../src/server/tabbycat/runtime";
+import {
+  instancePaths,
+  startInstanceProcess,
+  stopInstanceProcess,
+  waitForHealthy,
+} from "../../src/server/tabbycat/runtime";
 import { checkoutDir } from "../../src/server/tabbycat/prepare";
 import { readDeployStage } from "../../src/server/instances/stages";
 import { instanceDbName, runInstanceSql, tableCounts } from "../../src/server/tabbycat/postgres";
@@ -242,6 +247,20 @@ describe("real Tabbycat deployment lifecycle", () => {
     await runInstanceSql(dbName, "UPDATE tournaments_tournament SET name = 'REBUILD-KEEP'");
     expect(await runInstanceSql(dbName, "SELECT name FROM tournaments_tournament")).toBe("REBUILD-KEEP");
 
+    // A session created before the rebuild must still authenticate after it.
+    // The rebuild regenerates settings and restarts gunicorn, but keeps the
+    // session table, signing key and administrator password.
+    const password = getStoredTabbycatPassword(running);
+    const session = await loginToTabbycatManually(running, password);
+    const adminUrl = new URL(`https://lintel.example/t/${slug}/admin/`);
+    const beforeRebuild = await handleTournamentRequest(
+      new Request(adminUrl, { headers: { cookie: session.cookie } }),
+      adminUrl,
+      { instance: running, internal: true },
+    );
+    expect(beforeRebuild?.status).toBe(200);
+    expect(await beforeRebuild!.text()).toContain('id="sidebar"');
+
     // Fail the record the way a late deployment failure would, and remove the
     // local marker to simulate a hosted instance that lost its disk. The
     // persisted stage history must still protect the existing database.
@@ -257,7 +276,44 @@ describe("real Tabbycat deployment lifecycle", () => {
     expect(existsSync(path.join(after.dir, "deployed.json"))).toBe(true);
     expect(after.deploy_stage).toBe("health");
     expect(after.health_status).toBe("healthy");
+
+    const afterRebuild = await handleTournamentRequest(
+      new Request(adminUrl, { headers: { cookie: session.cookie } }),
+      adminUrl,
+      { instance: after, internal: true },
+    );
+    expect(afterRebuild?.status).toBe(200);
+    expect(await afterRebuild!.text()).toContain('id="sidebar"');
   }, 600_000);
+
+  test("keeps a Tabbycat session across a process restart", async () => {
+    const running = (await getInstance(instanceId))!;
+    expect(running.status).toBe("running");
+    const password = getStoredTabbycatPassword(running);
+    const session = await loginToTabbycatManually(running, password);
+    const adminUrl = new URL(`https://lintel.example/t/${slug}/admin/`);
+    const beforeRestart = await handleTournamentRequest(
+      new Request(adminUrl, { headers: { cookie: session.cookie } }),
+      adminUrl,
+      { instance: running, internal: true },
+    );
+    expect(beforeRestart?.status).toBe(200);
+
+    await stopInstanceProcess(running);
+    const pid = await startInstanceProcess(running);
+    const probe = await waitForHealthy({ ...running, pid }, 60_000);
+    expect(probe.ok).toBe(true);
+    await updateInstance(instanceId, { status: "running", pid, health_status: "healthy", last_error: null });
+    const restarted = (await getInstance(instanceId))!;
+
+    const afterRestart = await handleTournamentRequest(
+      new Request(adminUrl, { headers: { cookie: session.cookie } }),
+      adminUrl,
+      { instance: restarted, internal: true },
+    );
+    expect(afterRestart?.status).toBe(200);
+    expect(await afterRestart!.text()).toContain('id="sidebar"');
+  }, 300_000);
 
   test("backs up, verifies, and restores the tournament data", async () => {
     const running = (await getInstance(instanceId))!;

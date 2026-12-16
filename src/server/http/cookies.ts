@@ -39,27 +39,33 @@ export function isSecureConnection(req: Request): boolean {
   }
 }
 
-export interface TournamentCookieOptions {
-  name: string;
-  value: string;
-  maxAgeSeconds: number;
-  secure: boolean;
+/** Whether Lintel should mark Tabbycat cookies Secure for this request. */
+export function lintelCookieSecure(req: Request): boolean {
+  return (
+    isSecureConnection(req) ||
+    config.baseUrl.startsWith("https://") ||
+    process.env.NODE_ENV === "production"
+  );
 }
 
 /**
- * Serialise the Tabbycat session cookie.
+ * Serialise a cookie that clears an existing cookie for this tournament.
  *
- * No `Domain` attribute: the cookie belongs to whichever host the browser is
- * using (the Vercel domain, or Render directly). Setting a domain would either
- * break the Vercel host or leak the key to `onrender.com`.
+ * `Secure` must match the original cookie on HTTPS. Some browsers refuse to
+ * replace or delete a Secure cookie with a non-Secure Set-Cookie header.
  */
-export function serializeTournamentSessionCookie(opts: TournamentCookieOptions): string {
+export function serializeExpiredCookie(opts: {
+  name: string;
+  path: string;
+  secure: boolean;
+}): string {
   const parts = [
-    `${opts.name}=${encodeURIComponent(opts.value)}`,
-    `Path=${TABBYCAT_COOKIE_PATH}`,
+    `${opts.name}=`,
+    `Path=${opts.path}`,
     "HttpOnly",
     "SameSite=Lax",
-    `Max-Age=${Math.max(0, Math.floor(opts.maxAgeSeconds))}`,
+    "Max-Age=0",
+    "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
   ];
   if (opts.secure) parts.push("Secure");
   return parts.join("; ");
@@ -72,12 +78,17 @@ export function serializeTournamentSessionCookie(opts: TournamentCookieOptions):
  * on that: a cookie with `Path=/` would be sent to Lintel's own pages and to
  * every other tournament, so it is rewritten here as well.
  */
-export function scopeCookieToTournament(cookie: string, path: string = TABBYCAT_COOKIE_PATH): string {
+export function scopeCookieToTournament(
+  cookie: string,
+  path: string = TABBYCAT_COOKIE_PATH,
+  opts: { secure?: boolean } = {},
+): string {
   const segments = cookie.split(";");
   const first = segments.shift()?.trim() ?? "";
   if (first === "") return cookie;
   const out: string[] = [first];
   let hadPath = false;
+  let hadSecure = false;
   for (const raw of segments) {
     const part = raw.trim();
     if (part === "") continue;
@@ -88,8 +99,14 @@ export function scopeCookieToTournament(cookie: string, path: string = TABBYCAT_
       out.push(`Path=${path}`);
       continue;
     }
+    if (name === "secure") {
+      hadSecure = true;
+      out.push(part);
+      continue;
+    }
     out.push(part);
   }
   if (!hadPath) out.push(`Path=${path}`);
+  if (opts.secure && !hadSecure) out.push("Secure");
   return out.join("; ");
 }

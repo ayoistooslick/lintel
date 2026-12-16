@@ -210,7 +210,7 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
     emit("Collecting static assets", { step: "static" });
     await runManage(instance, ["collectstatic", "--noinput"], emit, "static");
 
-    emit("Creating the Tabbycat administrator account", { step: "admin" });
+    emit("Checking the Tabbycat administrator account", { step: "admin" });
     // Tabbycat username is always the tournament slug. Reuse the stored
     // password when one exists so restarts and redeployments never rotate it;
     // only a tournament without a stored credential gets a new unique one.
@@ -242,7 +242,7 @@ export async function deployInstance(instanceId: string, emit: Emit): Promise<{ 
     emit(
       admin.created
         ? "Created the tournament administrator account"
-        : "Repaired the existing tournament administrator account",
+        : "Verified the existing tournament administrator account; no reset was needed",
       { step: "admin" },
     );
 

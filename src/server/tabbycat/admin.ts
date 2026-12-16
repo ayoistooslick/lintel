@@ -116,15 +116,27 @@ def main():
         if user is None:
             emit({"ok": False, "error": "The tournament's administrator account could not be created."})
             return
-        # The account must always have the slug as its username.
+        # Only write the row when something actually needs repair. Saving an
+        # unchanged account on every deploy is unnecessary work and could fire
+        # account signals on routine restarts/rebuilds.
+        changed_fields = []
         if user.get_username() != username:
             user.username = username
-        user.is_staff = True
-        user.is_superuser = True
-        user.is_active = True
+            changed_fields.append("username")
+        if not user.is_staff:
+            user.is_staff = True
+            changed_fields.append("is_staff")
+        if not user.is_superuser:
+            user.is_superuser = True
+            changed_fields.append("is_superuser")
+        if not user.is_active:
+            user.is_active = True
+            changed_fields.append("is_active")
         if not user.check_password(password):
             user.set_password(password)
-        user.save()
+            changed_fields.append("password")
+        if changed_fields:
+            user.save(update_fields=changed_fields)
         if not user.check_password(password):
             emit({"ok": False, "error": "Tabbycat did not accept the new administrator password."})
             return

@@ -1,3 +1,6 @@
+/** One year: long enough for a tournament season, and below the 400-day cap browsers enforce. */
+export const TABBYCAT_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
+
 /**
  * Generates `lintel_settings.py` for an instance. It is placed inside the
  * instance's Tabbycat checkout (next to the `settings` package) and selected
@@ -73,9 +76,25 @@ if _LOGO:
     _LOGO["url"] = STATIC_URL + "logo.svg"
     SPECTACULAR_SETTINGS["EXTENSIONS_INFO"]["x-logo"] = _LOGO
 
-# Database-backed sessions: gunicorn runs multiple worker processes, so
-# per-process caches cannot hold sessions.
+# Database-backed sessions: gunicorn runs multiple worker processes, and the
+# tournament database survives process restarts, backend restarts and rebuilds.
+# Tabbycat's upstream default is the per-process cache backend, which loses
+# every session when a worker or the process restarts; override it explicitly.
 SESSION_ENGINE = "django.contrib.sessions.backends.db"
+# Keep organiser sessions for a full year. They survive browser restarts,
+# normal inactivity and routine deployments. Saving on each request extends
+# the expiry forward from the current request; it never shortens it.
+SESSION_COOKIE_AGE = int(os.environ.get("LINTEL_SESSION_COOKIE_AGE", "${TABBYCAT_SESSION_MAX_AGE_SECONDS}"))
+SESSION_EXPIRE_AT_BROWSER_CLOSE = False
+SESSION_SAVE_EVERY_REQUEST = True
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_DOMAIN = None
+# The production site is HTTPS. Local HTTP development keeps non-Secure
+# cookies so the same settings still work on http://localhost.
+SESSION_COOKIE_SECURE = os.environ.get("LINTEL_COOKIE_SECURE", "") == "1"
+CSRF_COOKIE_SECURE = os.environ.get("LINTEL_COOKIE_SECURE", "") == "1"
 # Every tournament shares one host, so a cookie name of its own keeps one
 # tournament's session and CSRF token away from every other tournament. The
 # path is the mount (/t) rather than /t/<slug>, because Tabbycat's own

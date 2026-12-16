@@ -437,4 +437,90 @@ ALTER TABLE onboarding_progress
   ADD COLUMN IF NOT EXISTS dismissed_at BIGINT;
 `,
   },
+  {
+    version: 8,
+    name: "notifications_checkout_recovery_expiry_reminders",
+    sql: `
+-- Recoverable checkout: keep the provider authorization URL and expiry for the
+-- pending attempt, so closing the Paystack tab does not strand the account.
+ALTER TABLE billing_subscriptions
+  ADD COLUMN IF NOT EXISTS checkout_authorization_url TEXT,
+  ADD COLUMN IF NOT EXISTS checkout_expires_at BIGINT,
+  ADD COLUMN IF NOT EXISTS checkout_status TEXT,
+  ADD COLUMN IF NOT EXISTS checkout_plan_interval TEXT;
+
+-- When the client last polled an AI operation. Completion notifications are
+-- sent only when nobody is watching the conversation.
+ALTER TABLE ai_operations ADD COLUMN IF NOT EXISTS viewed_at BIGINT;
+
+-- Consecutive health-check failures. One transient failure degrades the status
+-- without declaring the tournament disconnected; repeated failures do.
+ALTER TABLE instances ADD COLUMN IF NOT EXISTS health_failure_count INTEGER NOT NULL DEFAULT 0;
+
+-- Per-account notification preferences. Every category defaults on; users can
+-- disable individual categories or all browser notifications.
+CREATE TABLE IF NOT EXISTS notification_preferences (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  enabled SMALLINT NOT NULL DEFAULT 1,
+  tournament_updates SMALLINT NOT NULL DEFAULT 1,
+  deployment_failures SMALLINT NOT NULL DEFAULT 1,
+  ai_replies SMALLINT NOT NULL DEFAULT 1,
+  expiry_reminders SMALLINT NOT NULL DEFAULT 1,
+  billing_events SMALLINT NOT NULL DEFAULT 1,
+  account_errors SMALLINT NOT NULL DEFAULT 1,
+  updated_at BIGINT NOT NULL
+);
+
+-- One row per browser/service-worker subscription, owned by exactly one account.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  expiration_time BIGINT,
+  user_agent TEXT NOT NULL DEFAULT '',
+  failure_count INTEGER NOT NULL DEFAULT 0,
+  last_success_at BIGINT,
+  last_failure_at BIGINT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id);
+
+-- Every important event creates one delivery row per account. The unique key
+-- makes duplicate delivery impossible across webhooks, retries and channels.
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  event_key TEXT NOT NULL,
+  category TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  url TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'in_app' CHECK (status IN ('in_app','sent','suppressed')),
+  seen_at BIGINT,
+  created_at BIGINT NOT NULL,
+  UNIQUE (user_id, event_key)
+);
+CREATE INDEX IF NOT EXISTS idx_notification_deliveries_user ON notification_deliveries(user_id, created_at DESC);
+
+-- Exactly two reminders per Free tournament: 12 hours and 1 hour before the
+-- server-authoritative expiry. The sent/skipped state survives restarts.
+CREATE TABLE IF NOT EXISTS instance_expiry_reminders (
+  id TEXT PRIMARY KEY,
+  instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('12h','1h')),
+  due_at BIGINT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','skipped','cancelled')),
+  sent_at BIGINT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  UNIQUE (instance_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_expiry_reminders_due ON instance_expiry_reminders(status, due_at);
+CREATE INDEX IF NOT EXISTS idx_expiry_reminders_user ON instance_expiry_reminders(user_id, status);
+`,
+  },
 ];

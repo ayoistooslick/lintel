@@ -24,6 +24,18 @@ LINTEL_BASE_URL=http://localhost:3000
 # If unset, a random key is generated once and persisted (0600) at <data dir>/master.key.
 LINTEL_SECRET_KEY=change-me-to-a-long-random-string
 
+# --- Browser notifications (Web Push) -------------------------------------------------------
+# Optional. If both VAPID keys are unset, Lintel derives a stable P-256 pair
+# from LINTEL_SECRET_KEY, so Web Push works without extra configuration. Set
+# your own keys to keep a fixed public key across deployments; never commit
+# private keys.
+# VAPID_PUBLIC_KEY=
+# VAPID_PRIVATE_KEY=
+# VAPID_SUBJECT=mailto:notifications@example.test
+# LINTEL_VAPID_PUBLIC_KEY=
+# LINTEL_VAPID_PRIVATE_KEY=
+# LINTEL_VAPID_SUBJECT=
+
 # Where Lintel keeps its database, instance files, backups and uploads. Mount
 # this entire directory on persistent panel storage.
 LINTEL_DATA_DIR=./.lintel-data

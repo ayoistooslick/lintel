@@ -188,27 +188,51 @@ export interface ProbeResult {
   ok: boolean;
   httpStatus: number | null;
   message: string;
+  attempts?: number;
+  transient?: boolean;
 }
 
-/** Probe the instance directly on its loopback port. */
+/**
+ * Probe the instance directly on its loopback port.
+ *
+ * A single refused/reset connection or timeout is often a Gunicorn worker
+ * recycling or a brief restart. Retry a few times with exponential backoff so
+ * a transient blip does not become a false "disconnected" state. A genuine
+ * outage still fails after the retries and is reported honestly.
+ */
 export async function probeInstance(instance: InstanceRow): Promise<ProbeResult> {
   if (!(await isProcessAlive(instance.pid ?? 0))) {
-    return { ok: false, httpStatus: null, message: "Process is not running" };
+    return { ok: false, httpStatus: null, message: "Process is not running", attempts: 0, transient: false };
   }
-  try {
-    // Probe the tournament's own base path, not the Django site index. The
-    // site index can answer while this tournament's pages are broken.
-    const res = await fetch(`http://127.0.0.1:${instance.port}/${instance.slug}/`, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(5000),
-    });
-    if (res.status >= 500) {
-      return { ok: false, httpStatus: res.status, message: `Server returned HTTP ${res.status}` };
+  const maxAttempts = 3;
+  let last: ProbeResult = { ok: false, httpStatus: null, message: "not checked" };
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      // Probe the tournament's own base path, not the Django site index. The
+      // site index can answer while this tournament's pages are broken.
+      const res = await fetch(`http://127.0.0.1:${instance.port}/${instance.slug}/`, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(4000),
+      });
+      if (res.status >= 500) {
+        last = { ok: false, httpStatus: res.status, message: `Server returned HTTP ${res.status}`, attempts: attempt };
+        // 500 is an application error; 502/503/504 can be a worker restarting.
+        if (res.status === 500 || attempt === maxAttempts) break;
+      } else {
+        return { ok: true, httpStatus: res.status, message: `Responding with HTTP ${res.status}`, attempts: attempt };
+      }
+    } catch (err) {
+      last = {
+        ok: false,
+        httpStatus: null,
+        message: err instanceof Error ? err.message : String(err),
+        attempts: attempt,
+      };
+      if (attempt === maxAttempts) break;
     }
-    return { ok: true, httpStatus: res.status, message: `Responding with HTTP ${res.status}` };
-  } catch (err) {
-    return { ok: false, httpStatus: null, message: err instanceof Error ? err.message : String(err) };
+    await Bun.sleep(200 * 2 ** (attempt - 1));
   }
+  return { ...last, transient: (last.attempts ?? 1) > 1 };
 }
 
 export async function waitForHealthy(instance: InstanceRow, timeoutMs: number): Promise<ProbeResult> {

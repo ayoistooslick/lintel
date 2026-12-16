@@ -3,7 +3,7 @@ import path from "node:path";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import { config } from "../config";
-import { getInstanceBySlug, listAllInstances, type InstanceRow } from "../instances/service";
+import { getInstanceBySlug, listAllInstances, updateInstance, type InstanceRow } from "../instances/service";
 import { parseCookies, SESSION_COOKIE, getUserByToken } from "../auth/sessions";
 import { createLogger } from "../lib/logger";
 import {
@@ -658,6 +658,7 @@ export function proxyToInstance(
   opts: { canonicalHost?: boolean } = {},
 ): Promise<Response> {
   return new Promise((resolve) => {
+    const method = req.method.toUpperCase();
     const headers: Record<string, string> = {};
     req.headers.forEach((value, key) => {
       if (!HOP_BY_HOP.has(key.toLowerCase())) headers[key] = value;
@@ -695,113 +696,193 @@ export function proxyToInstance(
       }
     })();
 
-    const proxied = http.request(
-      {
-        host: "127.0.0.1",
-        port: instance.port,
-        method: req.method,
-        path: upstreamPath + search,
-        headers,
-      },
-      (pres) => {
-        const outHeaders = new Headers();
-        const cookies: string[] = [];
-        for (let i = 0; i < pres.rawHeaders.length; i += 2) {
-          const key = pres.rawHeaders[i]!;
-          const value = pres.rawHeaders[i + 1] ?? "";
-          const lower = key.toLowerCase();
-          if (HOP_BY_HOP.has(lower)) continue;
-          if (lower === "set-cookie") {
-            // On the tournament's own hostname the admin pages live at the root,
-            // so the session cookie must be sent there too. The cookie name is
-            // per tournament, so a root path cannot expose another one.
-            cookies.push(
-              scopeCookieToTournament(value, opts.canonicalHost ? "/" : undefined, {
-                secure: secureCookies,
-              }),
-            );
-            continue;
-          }
-          if (lower === "location") {
-            outHeaders.set(
-              key,
-              opts.canonicalHost
-                ? rewriteLocationForCanonicalHost(value, instance.slug)
-                : rewriteLocationForTournament(value, instance.slug),
-            );
-            continue;
-          }
-          outHeaders.append(key, value);
-        }
-        // `Headers.append` keeps one header line per cookie, which is exactly
-        // what Set-Cookie needs. Collapsing them into a comma-separated value
-        // would corrupt every cookie but the first.
-        for (const cookie of cookies) outHeaders.append("set-cookie", cookie);
+    // Safe requests are retried with exponential backoff when the upstream
+    // connection drops before a response. Non-idempotent requests (POST form
+    // submissions) are never replayed, so an edit can never be applied twice.
+    const maxAttempts = Math.max(1, 1 + Math.max(0, config.proxyRetries));
+    const canRetry = (method === "GET" || method === "HEAD") && !req.body;
+    let attempt = 0;
+    let settled = false;
+    const finish = (response: Response) => {
+      if (settled) return;
+      settled = true;
+      resolve(response);
+    };
 
-        const status = pres.statusCode ?? 502;
-        const contentType = (pres.headers["content-type"] ?? "").toLowerCase();
-        if (opts.canonicalHost && contentType.includes("text/html")) {
-          const chunks: Buffer[] = [];
-          pres.on("data", (chunk) => chunks.push(Buffer.from(chunk as Buffer)));
-          pres.on("end", () => {
-            let raw = Buffer.concat(chunks);
-            const encoding = (pres.headers["content-encoding"] ?? "").toLowerCase();
-            try {
-              if (encoding === "gzip") raw = gunzipSync(raw);
-              else if (encoding === "br") raw = brotliDecompressSync(raw);
-              else if (encoding === "deflate") raw = inflateSync(raw);
-            } catch {
-              /* leave the bytes alone; a broken body is reported by its page */
+    const startAttempt = () => {
+      attempt += 1;
+      const proxied = http.request(
+        {
+          host: "127.0.0.1",
+          port: instance.port,
+          method,
+          path: upstreamPath + search,
+          headers,
+        },
+        (pres) => {
+          const status = pres.statusCode ?? 502;
+          if (canRetry && attempt < maxAttempts && [502, 503, 504].includes(status)) {
+            pres.resume();
+            log.info("retrying a safe request after a transient upstream status", {
+              instance: instance.slug,
+              method,
+              path: upstreamPath,
+              status,
+              attempt,
+            });
+            setTimeout(startAttempt, 150 * 2 ** (attempt - 1));
+            return;
+          }
+
+          const outHeaders = new Headers();
+          const cookies: string[] = [];
+          for (let i = 0; i < pres.rawHeaders.length; i += 2) {
+            const key = pres.rawHeaders[i]!;
+            const value = pres.rawHeaders[i + 1] ?? "";
+            const lower = key.toLowerCase();
+            if (HOP_BY_HOP.has(lower)) continue;
+            if (lower === "set-cookie") {
+              // On the tournament's own hostname the admin pages live at the root,
+              // so the session cookie must be sent there too. The cookie name is
+              // per tournament, so a root path cannot expose another one.
+              cookies.push(
+                scopeCookieToTournament(value, opts.canonicalHost ? "/" : undefined, {
+                  secure: secureCookies,
+                }),
+              );
+              continue;
             }
-            const rewritten = rewriteCanonicalHtml(raw.toString("utf8"), instance.slug);
-            outHeaders.delete("content-length");
-            outHeaders.delete("content-encoding");
-            outHeaders.delete("etag");
-            outHeaders.set("content-length", String(Buffer.byteLength(rewritten)));
-            resolve(new Response(rewritten, { status, headers: outHeaders }));
+            if (lower === "location") {
+              outHeaders.set(
+                key,
+                opts.canonicalHost
+                  ? rewriteLocationForCanonicalHost(value, instance.slug)
+                  : rewriteLocationForTournament(value, instance.slug),
+              );
+              continue;
+            }
+            outHeaders.append(key, value);
+          }
+          // `Headers.append` keeps one header line per cookie, which is exactly
+          // what Set-Cookie needs. Collapsing them into a comma-separated value
+          // would corrupt every cookie but the first.
+          for (const cookie of cookies) outHeaders.append("set-cookie", cookie);
+
+          // A real upstream answer proves the connection is alive. If a stale
+          // health warning was stored, clear it without disturbing sessions.
+          if (status < 500 && instance.status === "running" && instance.health_status !== "healthy") {
+            void updateInstance(instance.id, {
+              health_status: "healthy",
+              health_message: "The tournament answered a live request.",
+              health_checked_at: Date.now(),
+              health_failure_count: 0,
+              last_error: null,
+            }).catch(() => undefined);
+          }
+
+          const contentType = (pres.headers["content-type"] ?? "").toLowerCase();
+          if (opts.canonicalHost && contentType.includes("text/html")) {
+            const chunks: Buffer[] = [];
+            pres.on("data", (chunk) => chunks.push(Buffer.from(chunk as Buffer)));
+            pres.on("end", () => {
+              let raw = Buffer.concat(chunks);
+              const encoding = (pres.headers["content-encoding"] ?? "").toLowerCase();
+              try {
+                if (encoding === "gzip") raw = gunzipSync(raw);
+                else if (encoding === "br") raw = brotliDecompressSync(raw);
+                else if (encoding === "deflate") raw = inflateSync(raw);
+              } catch {
+                /* leave the bytes alone; a broken body is reported by its page */
+              }
+              const rewritten = rewriteCanonicalHtml(raw.toString("utf8"), instance.slug);
+              outHeaders.delete("content-length");
+              outHeaders.delete("content-encoding");
+              outHeaders.delete("etag");
+              outHeaders.set("content-length", String(Buffer.byteLength(rewritten)));
+              finish(new Response(rewritten, { status, headers: outHeaders }));
+            });
+            pres.on("error", (err) => {
+              log.warn("proxy response error", {
+                instance: instance.slug,
+                method,
+                path: upstreamPath,
+                message: err.message.slice(0, 200),
+              });
+              finish(proxyErrorPage(502, "The tournament server is not responding", escapeHtml(err.message)));
+            });
+            return;
+          }
+
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              pres.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk as Buffer)));
+              pres.on("end", () => controller.close());
+              pres.on("error", (err) => controller.error(err));
+            },
           });
-          pres.on("error", (err) => resolve(
-            proxyErrorPage(502, "The tournament server is not responding", escapeHtml(err.message)),
-          ));
+          finish(new Response(stream, { status, headers: outHeaders }));
+        },
+      );
+
+      // A hung upstream must not hold a browser request open forever. This is
+      // an inactivity timeout; Gunicorn's own worker timeout is longer.
+      proxied.setTimeout(config.proxyTimeoutMs, () => {
+        const err = new Error("Tabbycat upstream timed out") as Error & { code?: string };
+        err.code = "ETIMEDOUT";
+        proxied.destroy(err);
+      });
+
+      proxied.on("error", (err) => {
+        const code = (err as { code?: string } | null)?.code ?? "";
+        const transient =
+          ["ECONNRESET", "ECONNREFUSED", "EPIPE", "ETIMEDOUT", "EAI_AGAIN"].includes(code) ||
+          /socket hang up|timed out|connection/i.test(err.message);
+        if (canRetry && transient && attempt < maxAttempts) {
+          log.info("retrying a safe request after a transient proxy failure", {
+            instance: instance.slug,
+            method,
+            path: upstreamPath,
+            code: code || null,
+            attempt,
+          });
+          setTimeout(startAttempt, 150 * 2 ** (attempt - 1));
           return;
         }
-
-        const stream = new ReadableStream<Uint8Array>({
-          start(controller) {
-            pres.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk as Buffer)));
-            pres.on("end", () => controller.close());
-            pres.on("error", (err) => controller.error(err));
-          },
+        // Diagnostics contain identifiers and timing, never cookies or tokens.
+        log.warn("proxy error", {
+          instance: instance.slug,
+          method,
+          path: upstreamPath,
+          code: code || null,
+          attempts: attempt,
+          message: err.message.slice(0, 200),
         });
-        resolve(new Response(stream, { status, headers: outHeaders }));
-      },
-    );
+        finish(
+          proxyErrorPage(
+            502,
+            "The tournament server is not responding",
+            `${escapeHtml(err.message)} — start or restart the tournament from the Hosting page.`,
+          ),
+        );
+      });
 
-    proxied.on("error", (err) => {
-      log.warn("proxy error", { instance: instance.slug, message: err.message });
-      resolve(
-        proxyErrorPage(
-          502,
-          "The tournament server is not responding",
-          `${escapeHtml(err.message)} — start or restart the tournament from the Hosting page.`,
-        ),
-      );
-    });
-
-    if (req.body) {
-      const reader = req.body.getReader();
-      const pump = async () => {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          proxied.write(Buffer.from(value));
-        }
+      if (req.body && attempt === 1) {
+        const reader = req.body.getReader();
+        const pump = async () => {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            proxied.write(Buffer.from(value));
+          }
+          proxied.end();
+        };
+        void pump().catch(() => proxied.end());
+      } else {
         proxied.end();
-      };
-      void pump().catch(() => proxied.end());
-    } else {
-      proxied.end();
-    }
+      }
+    };
+
+    startAttempt();
   });
 }
 

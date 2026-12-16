@@ -26,6 +26,9 @@ export async function deleteInstanceFully(instanceId: string, emit: Emit = () =>
   );
   for (const b of backups) await deleteBackupFile(b.id).catch(() => undefined);
   await db.run("DELETE FROM schedules WHERE instance_id = ?", instanceId);
+  // Reminder rows cascade with the instance, but cancel first so a concurrent
+  // scheduler tick cannot claim a reminder for a tournament being deleted.
+  await db.run("UPDATE instance_expiry_reminders SET status = 'cancelled', updated_at = ? WHERE instance_id = ? AND status = 'pending'", now(), instanceId).catch(() => undefined);
 
   const { deleteUploadObject } = await import("../storage/uploads");
   const uploads = await db.all<Record<string, unknown>>("SELECT * FROM uploads WHERE instance_id = ?", instanceId);

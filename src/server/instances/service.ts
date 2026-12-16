@@ -9,6 +9,7 @@ import { validateTournamentName } from "../../shared/preferences";
 import { APP_LEVEL_PATHS } from "../http/appLevelPaths";
 import { tournamentUrlForSlug } from "../http/hosts";
 import { isPaidSubscription } from "../billing/service";
+import { scheduleExpiryReminders } from "../notifications/reminders";
 
 const log = createLogger("instances");
 
@@ -29,6 +30,7 @@ export interface InstanceRow {
   health_status: HealthStatus;
   health_message: string;
   health_checked_at: number | null;
+  health_failure_count?: number;
   last_error: string | null;
   deploy_job_id: string | null;
   deploy_stage: string;
@@ -80,6 +82,7 @@ const INSTANCE_COLUMNS = new Set<keyof InstanceRow>([
   "health_status",
   "health_message",
   "health_checked_at",
+  "health_failure_count",
   "last_error",
   "deploy_job_id",
   "deploy_stage",
@@ -235,6 +238,9 @@ export async function createInstanceRow(input: {
         newId("atk"),
         expiresAt,
       );
+      if (expiresAt !== null) {
+        await scheduleExpiryReminders(id, input.userId, expiresAt, tx);
+      }
     });
   } catch (err) {
     if ((err as { code?: string } | null)?.code === "23505") {

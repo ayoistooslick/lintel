@@ -77,7 +77,7 @@ export const HELP_ARTICLES: HelpArticle[] = [
 export function HelpPage() {
   const [params] = useSearchParams();
   const [q, setQ] = useState(() => params.get("q") ?? "");
-  const { state, activeTour, start, resume, skip, dismissedAt, restoreOnboarding, defaultInstanceId } = useTour();
+  const { state, activeTour, start, resume, skip, dismissedAt, restoreOnboarding, skipAll, defaultInstanceId } = useTour();
 
   const results = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -124,7 +124,18 @@ export function HelpPage() {
         />
       </div>
 
-      <Card title="Guided tours">
+      <Card
+        title="Guided tours"
+        actions={
+          <button
+            type="button"
+            onClick={skipAll}
+            className="rounded-md border border-line-strong bg-ink-850 px-2.5 py-1.5 text-xs font-medium text-mist hover:bg-ink-800"
+          >
+            Skip all onboarding
+          </button>
+        }
+      >
         <p className="text-sm text-haze">
           Each tour opens on the page it describes and moves across pages by itself. Close it at any time to pause. Your
           place is saved.

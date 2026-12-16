@@ -7,6 +7,7 @@ import { JobProgress } from "../components/JobProgress";
 import { toast, reportActionError } from "../components/Toast";
 import { useSubscriptionGate } from "../components/SubscriptionGate";
 import { PageHelp } from "../components/Help";
+import { FreeCountdown } from "../components/FreeCountdown";
 import type { InstanceDto, JobDto } from "../shared/types";
 
 function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
@@ -284,6 +285,10 @@ export function InstanceDetailPage() {
           </Button>
         </div>
       </div>
+
+      {instance.expiresAt !== null && !instance.expired && (
+        <FreeCountdown instanceId={instance.id} expiresAt={instance.expiresAt} />
+      )}
 
       <PageHelp topic="tournament" tourContext={{ instanceId: instance.id }} />
 

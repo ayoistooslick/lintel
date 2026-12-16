@@ -200,6 +200,9 @@ export const config = {
     .map((value) => value.trim())
     .filter(Boolean),
   jobPollIntervalMs: intEnv("LINTEL_JOB_POLL_MS", 700),
+  /** Upstream Tabbycat request timeout and safe GET/HEAD retry policy. */
+  proxyTimeoutMs: intEnv("LINTEL_PROXY_TIMEOUT_MS", 30_000),
+  proxyRetries: intEnv("LINTEL_PROXY_RETRIES", 2),
   schedulerEnabled: boolEnv("LINTEL_SCHEDULER_ENABLED", true),
   autoRestartInstances: boolEnv("LINTEL_AUTO_RESTART", true),
   tabbycatRepoUrl: process.env.LINTEL_TABBYCAT_REPO ?? "https://github.com/TabbycatDebate/tabbycat.git",
@@ -222,6 +225,13 @@ export const config = {
   paystackSecretKey: (process.env.PAYSTACK_SECRET_KEY ?? "").trim(),
   paystackPublicKey: (process.env.PAYSTACK_PUBLIC_KEY ?? "").trim(),
   paystackWebhookSecret: (process.env.PAYSTACK_WEBHOOK_SECRET ?? "").trim(),
+  /**
+   * Optional explicit Web Push VAPID keys. When these are empty, Lintel derives
+   * a stable P-256 key pair from the master secret (never a hardcoded secret).
+   */
+  vapidPublicKey: (process.env.VAPID_PUBLIC_KEY ?? process.env.LINTEL_VAPID_PUBLIC_KEY ?? "").trim(),
+  vapidPrivateKey: (process.env.VAPID_PRIVATE_KEY ?? process.env.LINTEL_VAPID_PRIVATE_KEY ?? "").trim(),
+  vapidSubject: (process.env.VAPID_SUBJECT ?? process.env.LINTEL_VAPID_SUBJECT ?? "").trim(),
   /**
    * The wildcard domain for tournament addresses, for example
    * `lintel.goldens.dev`. A tournament at slug `regent-open` is then reachable

@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
-import { AlertTriangle, CheckCircle2, Plus, Settings2, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileUp, Plus, Settings2, Trash2, Users } from "lucide-react";
 import { api, ApiError, useApi } from "../lib/api";
+import { TournamentSettings } from "./TournamentSettings";
+import { ImportPanel } from "./ImportPanel";
+import type { InstanceDto } from "../shared/types";
 import { toast } from "../components/Toast";
 import {
   Badge,
@@ -124,15 +126,20 @@ function nextKey(): string {
 
 export function TournamentSetup({
   instanceId,
+  instance,
   onChanged,
 }: {
   instanceId: string;
+  instance?: InstanceDto;
   onChanged?: () => void;
 }) {
   const request = useApi<{ participants: ParticipantData }>(`/api/instances/${instanceId}/participants`, {
     pollMs: 60_000,
   });
+  const fallbackInstances = useApi<{ instances: InstanceDto[] }>(instance ? null : "/api/instances", { pollMs: 15_000 });
+  const resolvedInstance = instance ?? fallbackInstances.data?.instances.find((item) => item.id === instanceId) ?? null;
   const [section, setSection] = useState<Section>("institutions");
+  const [mode, setMode] = useState<"people" | "settings" | "import">("people");
   const [busy, setBusy] = useState<string | null>(null);
 
   const data = request.data?.participants ?? null;
@@ -170,8 +177,33 @@ export function TournamentSetup({
   if (data.counts.adjudicators < 1) missing.push("an adjudicator");
   if (data.counts.venues < 1) missing.push("a room");
 
+  const modeTabs = [
+    { id: "people" as const, label: "People and rooms", icon: Users },
+    { id: "settings" as const, label: "Settings", icon: Settings2 },
+    { id: "import" as const, label: "Add data from a file", icon: FileUp },
+  ];
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" data-tour="setup-workspace">
+      <div data-tour="setup-tabs" className="flex gap-1 overflow-x-auto rounded-lg border border-line bg-ink-900/60 p-1">
+        {modeTabs.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            aria-pressed={mode === item.id}
+            onClick={() => setMode(item.id)}
+            className={`flex min-w-max flex-1 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
+              mode === item.id ? "bg-signal/15 text-mist" : "text-haze hover:text-mist"
+            }`}
+          >
+            <item.icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {mode === "people" && (
+        <div className="space-y-4">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
         <Stat label="Institutions" value={data.counts.institutions} />
         <Stat label="Teams" value={data.counts.teams} />
@@ -235,15 +267,28 @@ export function TournamentSetup({
           version.
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
-          <Link
-            to={`/setup?instance=${encodeURIComponent(instanceId)}`}
+          <button
+            type="button"
+            onClick={() => setMode("settings")}
             className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-750 px-3 py-2 text-sm text-mist hover:bg-ink-700"
           >
             <Settings2 className="h-4 w-4" />
             Open tournament settings
-          </Link>
+          </button>
         </div>
       </Card>
+        </div>
+      )}
+
+      {mode === "settings" &&
+        (resolvedInstance ? (
+          <TournamentSettings instance={resolvedInstance} />
+        ) : (
+          <Spinner label="Loading tournament settings…" />
+        ))}
+
+      {mode === "import" &&
+        (resolvedInstance ? <ImportPanel instance={resolvedInstance} /> : <Spinner label="Loading import…" />)}
     </div>
   );
 }

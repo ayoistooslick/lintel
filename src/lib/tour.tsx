@@ -246,6 +246,8 @@ interface TourContextValue {
   dismissedAt: number | null;
   /** Hide the checklist and tour prompts until the person restores them. */
   dismissOnboarding: () => void;
+  /** Skip every tour and checklist item on this account. */
+  skipAll: () => void;
   /** Show the getting-started experience again. */
   restoreOnboarding: () => void;
   /** Where to start the walkthrough: an existing tournament, or none. */
@@ -410,6 +412,41 @@ export function TourProvider({ children }: { children: ReactNode }) {
     saveDismissed(ts);
     void api.patch("/api/onboarding", { dismissedAt: ts }).catch(() => undefined);
   }, [destroyDriver, mark]);
+
+  /**
+   * Skip everything: every tour becomes skipped, every checklist item becomes
+   * completed, and the whole experience is dismissed on the account. A new
+   * device or login reads dismissedAt and does not show onboarding again.
+   */
+  const skipAll = useCallback(() => {
+    destroyDriver();
+    setActive(null);
+    const ts = Date.now();
+    const nextState: TourStateMap = { ...loadStoredState() };
+    for (const tour of TOUR_LIST) {
+      nextState[tour.id] = {
+        status: "skipped",
+        index: 0,
+        ctx: nextState[tour.id]?.ctx ?? {},
+        updatedAt: ts,
+      };
+    }
+    saveStoredState(nextState);
+    setState(nextState);
+    const checklist = Object.fromEntries(
+      ["create", "setup", "rounds", "results", "tabbycat"].map((key) => [key, true]),
+    ) as Record<string, boolean>;
+    try {
+      localStorage.setItem("lintel-checklist", JSON.stringify(checklist));
+    } catch {
+      /* storage may be unavailable */
+    }
+    setDismissedAt(ts);
+    saveDismissed(ts);
+    void api
+      .patch("/api/onboarding", { checklist, tourState: nextState, dismissedAt: ts })
+      .catch(() => undefined);
+  }, [destroyDriver]);
 
   const start = useCallback(
     (tourId: TourId, ctx: TourContext = {}) => {
@@ -578,6 +615,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
       skip,
       dismissedAt,
       dismissOnboarding,
+      skipAll,
       restoreOnboarding,
       defaultInstanceId,
       setDefaultInstanceId,
@@ -591,6 +629,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
       skip,
       dismissedAt,
       dismissOnboarding,
+      skipAll,
       restoreOnboarding,
       defaultInstanceId,
     ],
@@ -611,6 +650,7 @@ export function useTour(): TourContextValue {
       skip: () => {},
       dismissedAt: null,
       dismissOnboarding: () => {},
+      skipAll: () => {},
       restoreOnboarding: () => {},
       defaultInstanceId: null,
       setDefaultInstanceId: () => {},

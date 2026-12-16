@@ -38,6 +38,7 @@ export interface AiOperationRow {
   started_at: number | null;
   finished_at: number | null;
   heartbeat_at: number | null;
+  viewed_at: number | null;
   updated_at: number;
 }
 
@@ -360,6 +361,14 @@ async function runOperation(
     });
     addProgress(operation.id, "Done");
     log.info("operation succeeded", { operationId: operation.id, tools: steps.length });
+    const { notifyAiOperationComplete } = await import("../notifications/hooks");
+    await notifyAiOperationComplete({
+      id: operation.id,
+      user_id: operation.user_id,
+      conversation_id: operation.conversation_id,
+      instance_id: operation.instance_id,
+      status: "succeeded",
+    });
   } catch (err) {
     const classified = classifyError(err);
     await finish(operation.id, {
@@ -376,6 +385,14 @@ async function runOperation(
       operationId: operation.id,
       kind: classified.kind,
       message: classified.message.slice(0, 300),
+    });
+    const { notifyAiOperationComplete } = await import("../notifications/hooks");
+    await notifyAiOperationComplete({
+      id: operation.id,
+      user_id: operation.user_id,
+      conversation_id: operation.conversation_id,
+      instance_id: operation.instance_id,
+      status: "failed",
     });
   } finally {
     clearInterval(heartbeat);

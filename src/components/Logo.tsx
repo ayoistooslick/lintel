@@ -2,7 +2,11 @@ import { SYMBOL_H, SYMBOL_PATH, SYMBOL_W, WORDMARK_H, WORDMARK_PATH, WORDMARK_W 
 
 const H_GAP = 26;
 const SYMBOL_SCALE = WORDMARK_H / SYMBOL_H;
-const HORIZONTAL_W = SYMBOL_W * SYMBOL_SCALE + H_GAP + WORDMARK_W;
+// The symbol is the L. The header wordmark starts after the traced wordmark's
+// own leading L, so the lockup visibly reads L + intel = Lintel.
+const WORDMARK_START_X = 60;
+const INTEL_W = WORDMARK_W - WORDMARK_START_X;
+const HORIZONTAL_W = SYMBOL_W * SYMBOL_SCALE + H_GAP + INTEL_W;
 const PRIMARY_H = SYMBOL_H + 29 + WORDMARK_H;
 const PRIMARY_SYMBOL_X = 143;
 
@@ -36,7 +40,7 @@ export function LogoHorizontal({ className = "h-6 w-auto" }: LogoProps) {
       <g transform={`scale(${SYMBOL_SCALE.toFixed(4)})`}>
         <path d={SYMBOL_PATH} />
       </g>
-      <g transform={`translate(${(SYMBOL_W * SYMBOL_SCALE + H_GAP).toFixed(2)} 0)`}>
+      <g transform={`translate(${(SYMBOL_W * SYMBOL_SCALE + H_GAP - WORDMARK_START_X).toFixed(2)} 0)`}>
         <path d={WORDMARK_PATH} />
       </g>
     </svg>

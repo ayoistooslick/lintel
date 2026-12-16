@@ -96,14 +96,25 @@ export function registerMetaRoutes(app: Hono<AppEnv>) {
     });
   });
 
-  app.get("/api/meta", (c) => {
+  app.get("/api/meta", async (c) => {
     const user = c.get("user");
+    let vapidPublicKey: string | null = null;
+    let pushEnabled = false;
+    try {
+      const mod = await import("../notifications/service");
+      vapidPublicKey = mod.vapidKeyPair().publicKey;
+      pushEnabled = mod.pushConfigured();
+    } catch {
+      /* Web Push is optional; in-app notifications still work. */
+    }
     return c.json({
       baseUrl: config.baseUrl,
       maxInstances: config.maxInstances,
       /** Public addresses: the wildcard tournament domain and the community invite. */
       tournamentDomain: config.tournamentDomain || null,
       discordInviteUrl: config.discordInviteUrl || null,
+      vapidPublicKey,
+      pushEnabled,
       user: user ? { id: user.id, email: user.email, name: user.name, role: user.role } : null,
     });
   });

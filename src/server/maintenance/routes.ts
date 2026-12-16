@@ -246,10 +246,11 @@ export function registerMaintenanceRoutes(app: Hono<AppEnv>) {
             ? "unhealthy"
             : "unknown";
     await getDb().run(
-      "UPDATE instances SET health_status = ?, health_message = ?, health_checked_at = ?, updated_at = ? WHERE id = ?",
+      "UPDATE instances SET health_status = ?, health_message = ?, health_checked_at = ?, health_failure_count = ?, updated_at = ? WHERE id = ?",
       healthStatus,
       report.summary,
       now(),
+      healthStatus === "healthy" ? 0 : Number(instance.health_failure_count ?? 0) + 1,
       now(),
       instance.id,
     );

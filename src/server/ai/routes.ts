@@ -13,6 +13,7 @@ import { rateLimit } from "../lib/ratelimit";
 import { recordAudit } from "../lib/audit";
 import { getInstance, type InstanceRow } from "../instances/service";
 import { config } from "../config";
+import { getDb, now } from "../db";
 import { createLogger } from "../lib/logger";
 import { newId } from "../lib/ids";
 import { aiConfigured } from "./agent";
@@ -267,6 +268,11 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
     const user = currentUser(c);
     const operation = await getOperation(user.id, c.req.param("id"));
     if (!operation) throw badRequest("That assistant operation does not exist for this account.");
+    // Polling is presence: while the page is watching this operation, its
+    // completion does not need an away-from-conversation notification.
+    await getDb()
+      .run("UPDATE ai_operations SET viewed_at = ? WHERE id = ?", now(), operation.id)
+      .catch(() => undefined);
     return c.json({ operation: toOperationDto(operation), usage: await getAiUsage(user.id) });
   });
 

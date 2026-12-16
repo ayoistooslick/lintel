@@ -39,6 +39,11 @@ interface Subscription {
   planId?: string;
   planName?: string;
   planInterval?: string;
+  checkoutReference?: string | null;
+  checkoutUrl?: string | null;
+  checkoutExpiresAt?: number | null;
+  checkoutStatus?: string | null;
+  checkoutExpired?: boolean;
 }
 
 interface Payment {
@@ -85,6 +90,7 @@ export function BillingPage() {
   const { data, loading, error, refresh } = useApi<BillingData>("/api/billing");
   const subscriptionState = useSubscription();
   const [busy, setBusy] = useState(false);
+  const [pendingBusy, setPendingBusy] = useState<string | null>(null);
   const [verified, setVerified] = useState(false);
   const checkedReference = useRef<string | null>(null);
 
@@ -172,6 +178,76 @@ export function BillingPage() {
         void startCheckout(),
       );
       setBusy(false);
+    }
+  };
+
+  const pending = subscription?.status === "pending" ? subscription : null;
+  const checkoutExpired = Boolean(
+    pending &&
+      (pending.checkoutExpired ||
+        !pending.checkoutUrl ||
+        (pending.checkoutExpiresAt && pending.checkoutExpiresAt <= Date.now())),
+  );
+
+  const resumeCheckout = async () => {
+    setPendingBusy("resume");
+    try {
+      const res = await api.post<{ active?: boolean; authorizationUrl?: string; checkoutUrl?: string; url?: string }>(
+        "/api/billing/checkout/resume",
+        {},
+      );
+      if (res.active) {
+        toast.success("Payment is already confirmed. Your plan is active.");
+        refresh();
+        await subscriptionState.refresh();
+        return;
+      }
+      const url = res.authorizationUrl ?? res.checkoutUrl ?? res.url;
+      if (!url) throw new Error("The original checkout address is not available. Check the payment status or start a new checkout.");
+      window.location.href = url;
+    } catch (err) {
+      reportActionError(err, "The checkout link could not be reopened. Check payment status or start a new checkout.");
+      refresh();
+    } finally {
+      setPendingBusy(null);
+    }
+  };
+
+  const checkPaymentStatus = async () => {
+    setPendingBusy("status");
+    try {
+      const res = await api.post<{ status?: string; active?: boolean; message?: string }>(
+        "/api/billing/checkout/status",
+        {},
+      );
+      if (res.active) {
+        setVerified(true);
+        toast.success("Payment confirmed. Your subscription is active.");
+      } else if (res.status === "expired" || res.status === "failed") {
+        toast.info("No completed payment was found. You can start a new checkout safely.");
+      } else {
+        toast.info("Payment is still pending. Finish it in the Paystack tab, or check again in a moment.");
+      }
+      refresh();
+      await subscriptionState.refresh();
+    } catch (err) {
+      reportActionError(err, "We could not check that payment with Paystack. Try again in a moment.");
+    } finally {
+      setPendingBusy(null);
+    }
+  };
+
+  const cancelPending = async () => {
+    setPendingBusy("cancel");
+    try {
+      await api.post("/api/billing/checkout/cancel", {});
+      toast.success("Pending checkout cancelled. You can start a new one.");
+      refresh();
+      await subscriptionState.refresh();
+    } catch (err) {
+      reportActionError(err, "The pending checkout could not be cancelled. Try again.");
+    } finally {
+      setPendingBusy(null);
     }
   };
 
@@ -330,6 +406,74 @@ export function BillingPage() {
               </div>
             )}
           </Card>
+
+          {pending && (
+            <Card title="Pending payment" className="space-y-3 border-amber-400/35">
+              <p className="text-sm text-haze">
+                {checkoutExpired
+                  ? "The previous checkout link expired or is no longer valid. No charge was completed. Check the status or start a new checkout safely."
+                  : "You started a checkout but have not finished it yet. Resume the same Paystack checkout; you will not be charged twice."}
+              </p>
+              <dl className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+                <div>
+                  <dt className="text-haze">Reference</dt>
+                  <dd className="mono break-all text-mist">{pending.checkoutReference ?? "—"}</dd>
+                </div>
+                <div>
+                  <dt className="text-haze">Checkout link</dt>
+                  <dd className="text-mist">
+                    {pending.checkoutExpiresAt
+                      ? new Date(pending.checkoutExpiresAt).toLocaleString(undefined, {
+                          dateStyle: "medium",
+                          timeStyle: "short",
+                        })
+                      : checkoutExpired
+                        ? "Expired"
+                        : "Ready to resume"}
+                  </dd>
+                </div>
+              </dl>
+              <div className="flex flex-wrap gap-2">
+                {!checkoutExpired && (
+                  <button
+                    type="button"
+                    onClick={() => void resumeCheckout()}
+                    disabled={pendingBusy !== null}
+                    className="rounded-md border border-primary bg-primary px-3.5 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover disabled:opacity-50"
+                  >
+                    {pendingBusy === "resume" ? "Opening…" : "Resume checkout"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void checkPaymentStatus()}
+                  disabled={pendingBusy !== null}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-ink-850 px-3.5 py-2 text-sm font-medium text-mist hover:bg-ink-800 disabled:opacity-50"
+                >
+                  {pendingBusy === "status" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                  Check payment status
+                </button>
+                {checkoutExpired && (
+                  <button
+                    type="button"
+                    onClick={() => void startCheckout(pending.planInterval === "weekly" ? "weekly" : "monthly")}
+                    disabled={pendingBusy !== null || busy}
+                    className="rounded-md border border-primary bg-primary px-3.5 py-2 text-sm font-medium text-on-primary hover:bg-primary-hover disabled:opacity-50"
+                  >
+                    Start a new checkout
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void cancelPending()}
+                  disabled={pendingBusy !== null}
+                  className="rounded-md border border-line-strong bg-ink-850 px-3.5 py-2 text-sm text-haze hover:text-mist disabled:opacity-50"
+                >
+                  {pendingBusy === "cancel" ? "Cancelling…" : "Cancel pending checkout"}
+                </button>
+              </div>
+            </Card>
+          )}
 
           {true && (
             <Card className="space-y-4">

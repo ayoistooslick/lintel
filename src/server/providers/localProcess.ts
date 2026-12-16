@@ -442,13 +442,28 @@ export async function healthCheckInstance(instanceId: string): Promise<{
   const instance = await getInstance(instanceId);
   if (!instance) throw new Error("Instance record not found");
   const probe = await probeInstance(instance);
-  const healthStatus = probe.ok ? "healthy" : "unhealthy";
+  // probeInstance already retries transient failures with backoff. A single
+  // remaining failure degrades the status; two consecutive failures mark the
+  // tournament unhealthy and record the real error. Recovery is immediate.
+  const previousFailures = Number(instance.health_failure_count ?? 0);
+  const failures = probe.ok ? 0 : previousFailures + 1;
+  const healthStatus = probe.ok ? "healthy" : failures >= 2 ? "unhealthy" : "degraded";
+  const healthMessage = probe.ok
+    ? probe.message
+    : failures >= 2
+      ? probe.message
+      : `Temporary connection failure; retrying automatically. ${probe.message}`;
   const changed = instance.health_status !== healthStatus;
   await updateInstance(instanceId, {
     health_status: healthStatus,
-    health_message: probe.message,
+    health_message: healthMessage,
     health_checked_at: Date.now(),
-    ...(instance.status === "running" && !probe.ok ? { status: "error" as const, last_error: probe.message } : {}),
+    health_failure_count: failures,
+    ...(probe.ok
+      ? { ...(instance.status === "error" ? { status: "running" as const } : {}), last_error: null }
+      : failures >= 2 && instance.status === "running"
+        ? { status: "error" as const, last_error: probe.message }
+        : {}),
   });
   const fresh = (await getInstance(instanceId))!;
   return {

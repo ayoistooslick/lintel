@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -83,11 +83,28 @@ export function ManagePage() {
     id && canManage ? `/api/instances/${id}/tournament` : null,
     { pollMs: 60000 },
   );
-  const [tab, setTab] = useState<Tab>("motions");
+  const [params] = useSearchParams();
+  const requestedTab = params.get("tab");
+  const initialTab: Tab =
+    requestedTab === "motions" || requestedTab === "rounds" || requestedTab === "results" || requestedTab === "setup"
+      ? requestedTab
+      : "motions";
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const tabChosen = useRef(Boolean(requestedTab));
   const [busy, setBusy] = useState<string | null>(null);
   const { gate } = useSubscriptionGate();
 
   const data = overview.data?.overview;
+
+  // Run tournament opens the same setup experience when the core setup is not
+  // ready yet, instead of dropping the organiser on an empty motions tab.
+  useEffect(() => {
+    if (!data || tabChosen.current) return;
+    tabChosen.current = true;
+    if (data.counts.teams < 2 || data.counts.adjudicators < 1 || data.counts.venues < 1) {
+      setTab("setup");
+    }
+  }, [data]);
 
   const run = async (key: string, call: () => Promise<string>) => {
     // Every edit in this page is a paid operation. Ask before sending anything,
@@ -197,7 +214,10 @@ export function ManagePage() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => {
+                  tabChosen.current = true;
+                  setTab(item.id);
+                }}
                 aria-pressed={tab === item.id}
                 className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs transition-colors sm:gap-2 sm:px-3 sm:text-sm ${
                   tab === item.id ? "bg-signal/15 text-mist" : "text-haze hover:text-mist"
@@ -216,7 +236,7 @@ export function ManagePage() {
             <RoundsPanel instanceId={info.id} overview={data} run={run} busy={busy} canManage={canManage} />
           )}
           {tab === "results" && <ResultsPanel instanceId={info.id} />}
-          {tab === "setup" && <TournamentSetup instanceId={info.id} onChanged={() => overview.refresh()} />}
+          {tab === "setup" && <TournamentSetup instanceId={info.id} instance={info} onChanged={() => overview.refresh()} />}
         </>
       )}
     </div>

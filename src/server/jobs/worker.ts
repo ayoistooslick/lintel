@@ -15,6 +15,8 @@ import {
 } from "./queue";
 import { handlers } from "./handlers";
 import { purgeExpiredInstances } from "../instances/expiry";
+import { processDueExpiryReminders } from "../notifications/reminders";
+import { notifyJobOutcome } from "../notifications/hooks";
 
 const log = createLogger("worker");
 
@@ -145,6 +147,7 @@ async function runJob(job: JobRow): Promise<void> {
     await completeJob(job.id, result ?? {});
     await appendEvent(job.id, "Job completed successfully", { step: "job" });
     log.info("job succeeded", { jobId: job.id, type: job.type });
+    await notifyJobOutcome(job, true);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const outcome = await failJob(job.id, message);
@@ -154,6 +157,7 @@ async function runJob(job: JobRow): Promise<void> {
       { level: "error", step: "job" },
     );
     log.error("job failed", { jobId: job.id, type: job.type, message, outcome });
+    if (outcome !== "queued") await notifyJobOutcome(job, false);
   } finally {
     clearInterval(hb);
   }
@@ -207,6 +211,11 @@ export async function runScheduler(): Promise<void> {
     // archived. Run this on the scheduler tick so deletion does not depend on
     // anyone opening the dashboard.
     void purgeExpiredInstances().catch(() => undefined);
+    // Two persisted Free-expiry reminders (12h and 1h). Claiming a row is
+    // atomic, so restarts and concurrent workers cannot send duplicates.
+    void processDueExpiryReminders().catch((err) =>
+      log.error("expiry reminder processing failed", { message: err instanceof Error ? err.message : String(err) }),
+    );
   } catch (err) {
     log.error("scheduler failed", { message: err instanceof Error ? err.message : String(err) });
   }

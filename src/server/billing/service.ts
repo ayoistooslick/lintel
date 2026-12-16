@@ -7,6 +7,7 @@ import { createLogger } from "../lib/logger";
 import type { UserRow } from "../auth/sessions";
 import { PAID_FEATURES, featureRequiresPaidPlan, subscriptionGateReason, type PaidFeatureId } from "../../shared/features";
 import { getPlanDefinition } from "../../shared/plans";
+import { notify } from "../notifications/service";
 
 const log = createLogger("billing");
 
@@ -21,6 +22,8 @@ const GRACE_DAYS = 3;
 const PERIOD_DAYS = 30;
 /** A pending subscription younger than this blocks a second checkout. */
 export const CHECKOUT_IN_PROGRESS_MS = 2 * 60 * 1000;
+/** Paystack checkout links are treated as usable for this long. */
+export const CHECKOUT_LINK_TTL_MS = 30 * 60 * 1000;
 /** How long a verified plan code is trusted before it is checked again. */
 const PLAN_CHECK_TTL_MS = 5 * 60 * 1000;
 const planCheckCache = new Map<string, number>();
@@ -87,6 +90,10 @@ export interface SubscriptionRow {
   currency: string;
   amount_minor: number;
   checkout_reference: string | null;
+  checkout_authorization_url: string | null;
+  checkout_expires_at: number | null;
+  checkout_status: string | null;
+  checkout_plan_interval: string | null;
   paystack_customer_code: string | null;
   paystack_subscription_code: string | null;
   paystack_email_token: string | null;
@@ -692,6 +699,13 @@ async function clearFreeExpiry(tx: { run: (sql: string, ...params: unknown[]) =>
     now(),
     userId,
   );
+  // Pending Free-expiry reminders are cancelled in the same transaction as
+  // the verified upgrade, so no reminder can race the upgrade.
+  await tx.run(
+    "UPDATE instance_expiry_reminders SET status = 'cancelled', updated_at = ? WHERE user_id = ? AND status = 'pending'",
+    now(),
+    userId,
+  );
 }
 
 /**
@@ -785,9 +799,19 @@ async function reserveCheckout(
       existing &&
       existing.status === "pending" &&
       !retryable &&
+      existing.checkout_authorization_url &&
+      Number(existing.checkout_expires_at ?? 0) > ts
+    ) {
+      throw conflict("A checkout is already in progress. Resume it or check its payment status.");
+    }
+    if (
+      existing &&
+      existing.status === "pending" &&
+      !retryable &&
+      !existing.checkout_authorization_url &&
       ts - Number(existing.updated_at ?? 0) < CHECKOUT_IN_PROGRESS_MS
     ) {
-      throw conflict("A checkout is already in progress. Finish it or try again in a few minutes.");
+      throw conflict("A checkout is already starting. Try again in a moment.");
     }
     if (
       existing &&
@@ -817,6 +841,8 @@ async function reserveCheckout(
              paystack_subscription_code = NULL, paystack_email_token = NULL, mandate_bank = NULL,
              mandate_last4 = NULL, mandate_activated_at = NULL,
              current_period_start = NULL, current_period_end = NULL, next_payment_date = NULL,
+             checkout_authorization_url = NULL, checkout_expires_at = NULL,
+             checkout_status = 'initializing', checkout_plan_interval = ?,
              grace_until = NULL, updated_at = ?
          WHERE id = ?`,
         plan.id,
@@ -825,13 +851,14 @@ async function reserveCheckout(
         reference,
         paymentMethod,
         paymentMethod === "direct_debit" ? "requested" : null,
+        plan.interval,
         ts,
         subId,
       );
     } else {
       await tx.run(
-        `INSERT INTO billing_subscriptions (id, user_id, plan_id, currency, amount_minor, checkout_reference, status, payment_method, mandate_status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+        `INSERT INTO billing_subscriptions (id, user_id, plan_id, currency, amount_minor, checkout_reference, status, payment_method, mandate_status, checkout_status, checkout_plan_interval, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, 'initializing', ?, ?, ?)`,
         subId,
         user.id,
         plan.id,
@@ -840,6 +867,7 @@ async function reserveCheckout(
         reference,
         paymentMethod,
         paymentMethod === "direct_debit" ? "requested" : null,
+        plan.interval,
         ts,
         ts,
       );
@@ -987,6 +1015,39 @@ export async function initializeCheckout(
   }
   if (currency === "USD" && interval !== "monthly") throw validationFailed("USD is available monthly only");
   if (method === "direct_debit") return initializeDirectDebit(user, currency, interval);
+
+  // Recoverable checkout: an existing valid Paystack link is returned as-is,
+  // so a second click or a return visit cannot create a second charge. An
+  // expired link is reconciled with Paystack first and only then replaced.
+  const existingPending = await getSubscription(user.id);
+  if (existingPending && existingPending.status === "pending" && existingPending.checkout_authorization_url) {
+    const expiresAt = Number(existingPending.checkout_expires_at ?? 0);
+    const valid =
+      existingPending.checkout_status !== "cancelled" && (expiresAt === 0 || expiresAt > now());
+    if (valid) {
+      return {
+        authorizationUrl: existingPending.checkout_authorization_url,
+        reference: existingPending.checkout_reference ?? "",
+        accessCode: null,
+        method: "card",
+        mandate: false,
+      };
+    }
+    if (existingPending.checkout_reference && config.paystackSecretKey) {
+      try {
+        const verified = await verifyCheckout(user, existingPending.checkout_reference);
+        if (isPaidSubscription(verified)) {
+          throw conflict("Your payment was already confirmed and your plan is active.");
+        }
+      } catch (err) {
+        const code = err instanceof AppError ? err.code : "";
+        // A failed, abandoned or unknown transaction is safe to replace. A
+        // provider outage is rethrown so we never risk a duplicate charge.
+        if (!(code === "bad_request" || code === "not_found")) throw err;
+      }
+    }
+  }
+
   const plan = await usablePlan(currency, interval);
 
   const reference = newCheckoutReference();
@@ -1027,6 +1088,19 @@ export async function initializeCheckout(
     throw failure;
   }
 
+  const authorizationUrl = String(data.authorization_url);
+  const checkoutExpiresAt = now() + CHECKOUT_LINK_TTL_MS;
+  await getDb().run(
+    `UPDATE billing_subscriptions
+     SET checkout_authorization_url = ?, checkout_expires_at = ?, checkout_status = 'open',
+         checkout_plan_interval = ?, updated_at = ?
+     WHERE id = ?`,
+    authorizationUrl,
+    checkoutExpiresAt,
+    plan.interval,
+    now(),
+    reservation.subscriptionId,
+  );
   log.info("checkout initialized", {
     userId: user.id,
     currency,
@@ -1036,7 +1110,7 @@ export async function initializeCheckout(
     amountMinor: plan.amount_minor,
   });
   return {
-    authorizationUrl: String(data.authorization_url),
+    authorizationUrl,
     reference: String(data.reference ?? reference),
     accessCode: data.access_code ?? null,
     method: "card",
@@ -1116,6 +1190,17 @@ export async function initializeDirectDebit(user: UserRow, currency: string, int
       "UPDATE billing_payments SET paystack_reference = ? WHERE id = ? AND status = 'pending'",
       mandateReference,
       reservation.paymentId,
+    );
+    await tx.run(
+      `UPDATE billing_subscriptions
+       SET checkout_authorization_url = ?, checkout_expires_at = ?, checkout_status = 'open',
+           checkout_plan_interval = ?, updated_at = ?
+       WHERE id = ?`,
+      String(redirectUrl),
+      now() + CHECKOUT_LINK_TTL_MS,
+      plan.interval,
+      now(),
+      reservation.subscriptionId,
     );
   });
 
@@ -1317,6 +1402,115 @@ async function deactivateMandate(sub: SubscriptionRow): Promise<void> {
   );
 }
 
+export interface PendingCheckoutInfo {
+  active: boolean;
+  authorizationUrl: string | null;
+  reference: string | null;
+  expiresAt: number | null;
+}
+
+/** Resume the saved Paystack checkout URL when it is still valid. */
+export async function resumePendingCheckout(user: UserRow): Promise<PendingCheckoutInfo> {
+  const sub = await getSubscription(user.id);
+  if (!sub) throw notFound("No pending checkout found");
+  if (isPaidSubscription(sub)) {
+    return { active: true, authorizationUrl: null, reference: null, expiresAt: null };
+  }
+  if (sub.status !== "pending" || !sub.checkout_authorization_url) {
+    throw conflict("There is no checkout to resume. Start a new checkout instead.");
+  }
+  const expiresAt = sub.checkout_expires_at === null ? null : Number(sub.checkout_expires_at);
+  if (expiresAt !== null && expiresAt <= now()) {
+    throw conflict("The previous checkout link has expired. Start a new checkout.");
+  }
+  return {
+    active: false,
+    authorizationUrl: sub.checkout_authorization_url,
+    reference: sub.checkout_reference,
+    expiresAt,
+  };
+}
+
+/**
+ * Ask Paystack about the pending payment. A delayed success webhook can be
+ * reconciled here, and a failed/expired attempt is marked honestly so the user
+ * can start a replacement without getting stuck.
+ */
+export async function checkPendingPayment(user: UserRow): Promise<{
+  status: string;
+  active: boolean;
+  checkoutExpired: boolean;
+  message?: string;
+}> {
+  const sub = await getSubscription(user.id);
+  if (!sub) return { status: "none", active: false, checkoutExpired: false };
+  if (isPaidSubscription(sub)) {
+    return { status: sub.status, active: true, checkoutExpired: false };
+  }
+  const reference = sub.checkout_reference;
+  if (sub.status === "pending" && reference) {
+    if (!config.paystackSecretKey) {
+      const expired = sub.checkout_expires_at !== null && Number(sub.checkout_expires_at) <= now();
+      return { status: expired ? "expired" : "pending", active: false, checkoutExpired: expired };
+    }
+    try {
+      const verified = await verifyCheckout(user, reference);
+      return {
+        status: verified.status,
+        active: isPaidSubscription(verified),
+        checkoutExpired: false,
+      };
+    } catch (err) {
+      const code = err instanceof AppError ? err.code : "";
+      if (code === "bad_request" || code === "not_found") {
+        const current = await getSubscription(user.id);
+        const expired =
+          current?.checkout_status === "failed" ||
+          (current?.checkout_expires_at !== null &&
+            current?.checkout_expires_at !== undefined &&
+            Number(current.checkout_expires_at) <= now()) ||
+          !current?.checkout_authorization_url;
+        return {
+          status: expired ? "expired" : (current?.status ?? "pending"),
+          active: false,
+          checkoutExpired: expired,
+          message: err instanceof Error ? err.message : "Payment was not completed",
+        };
+      }
+      throw err;
+    }
+  }
+  const expired = sub.checkout_expires_at !== null && Number(sub.checkout_expires_at) <= now();
+  return { status: sub.status, active: false, checkoutExpired: expired };
+}
+
+/** User abandoned the pending checkout: close it so a fresh attempt is safe. */
+export async function cancelPendingCheckout(user: UserRow): Promise<SubscriptionRow> {
+  const sub = await getSubscription(user.id);
+  if (!sub) throw notFound("No pending checkout found");
+  if (isPaidSubscription(sub)) throw conflict("Your subscription is already active");
+  await transaction(async (tx) => {
+    const ts = now();
+    await tx.run(
+      `UPDATE billing_payments
+       SET status = 'failed', failure_reason = 'Checkout was cancelled before payment completed'
+       WHERE subscription_id = ? AND status = 'pending'`,
+      sub.id,
+    );
+    await tx.run(
+      `UPDATE billing_subscriptions
+       SET status = 'cancelled', canceled_at = COALESCE(canceled_at, ?),
+           checkout_status = 'cancelled', checkout_authorization_url = NULL, checkout_expires_at = NULL,
+           updated_at = ?
+       WHERE id = ? AND status IN ('pending','unpaid')`,
+      ts,
+      ts,
+      sub.id,
+    );
+  });
+  return (await getSubscription(user.id))!;
+}
+
 export async function verifyCheckout(user: UserRow, reference: string): Promise<SubscriptionRow> {
   const payment = await getDb().get<PaymentRow>(
     "SELECT * FROM billing_payments WHERE paystack_reference = ?",
@@ -1349,13 +1543,33 @@ export async function verifyCheckout(user: UserRow, reference: string): Promise<
     stage: "transaction_verify",
     currency: sub.currency,
   });
-  if (data.status !== "success") {
-    await getDb().run(
-      "UPDATE billing_payments SET status = 'failed', failure_reason = ? WHERE paystack_reference = ?",
-      String(data.gateway_response ?? "verification failed"),
-      reference,
-    );
-    throw badRequest("Payment was not successful");
+  const verifiedStatus = String(data.status ?? "").toLowerCase();
+  if (verifiedStatus !== "success") {
+    // Only a terminal provider answer closes the attempt. An ongoing/pending
+    // verification keeps the attempt open so it can still complete and a
+    // replacement cannot be charged while Paystack is processing this one.
+    const terminal = ["failed", "abandoned", "cancelled", "reversed"].includes(verifiedStatus);
+    if (terminal) {
+      await getDb().run(
+        "UPDATE billing_payments SET status = 'failed', failure_reason = ? WHERE paystack_reference = ?",
+        String(data.gateway_response ?? verifiedStatus ?? "verification failed"),
+        reference,
+      );
+      await getDb().run(
+        "UPDATE billing_subscriptions SET checkout_status = 'failed', updated_at = ? WHERE id = ? AND status = 'pending'",
+        now(),
+        sub.id,
+      );
+      await notify({
+        userId: user.id,
+        eventKey: `billing-payment-failed:${reference}`,
+        category: "billing",
+        title: "Payment was not completed",
+        body: "Your account was not charged for this attempt. Open Billing to try again.",
+        url: `/billing`,
+      });
+    }
+    throw badRequest(terminal ? "Payment was not successful" : "Payment is still being processed");
   }
   if (Number(data.amount) !== sub.amount_minor || String(data.currency).toUpperCase() !== sub.currency) {
     throw badRequest("Payment amount or currency does not match");
@@ -1397,6 +1611,19 @@ export async function verifyCheckout(user: UserRow, reference: string): Promise<
     const mirrored = paidPlan === "weekly" ? "weekly" : "monthly";
     await tx.run("UPDATE users SET plan = ?, updated_at = ? WHERE id = ?", mirrored, ts, user.id);
     await clearFreeExpiry(tx, user.id);
+    await tx.run(
+      "UPDATE billing_subscriptions SET checkout_authorization_url = NULL, checkout_expires_at = NULL, checkout_status = 'completed', updated_at = ? WHERE id = ?",
+      ts,
+      sub.id,
+    );
+  });
+  await notify({
+    userId: user.id,
+    eventKey: `billing-payment:${reference}`,
+    category: "billing",
+    title: "Payment confirmed",
+    body: "Your Lintel plan is active. Your existing tournament was kept and no longer expires.",
+    url: `/billing`,
   });
 
   return (await getSubscription(user.id))!;
@@ -1662,21 +1889,62 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
             reference,
           );
           if (existingPayment) {
-            // Already recorded; ensure subscription active.
+            // Already recorded. A successful payment replayed by a duplicate
+            // webhook must not extend the period a second time.
             if (sub) {
               const ts = now();
-              const periodEnd = (sub.current_period_end ?? ts) < ts ? ts + PERIOD_DAYS * 86400000 : (sub.current_period_end as number);
-              // Extend if this is a new period.
-              const newEnd = Math.max(periodEnd, ts + planDaysForSubscription(sub) * 86400000);
-              await getDb().run(
-                `UPDATE billing_subscriptions SET status='active', current_period_start=COALESCE(current_period_start,current_period_start), current_period_end=?, next_payment_date=?, updated_at=? WHERE id=?`,
-                newEnd,
-                newEnd,
-                ts,
-                sub.id,
-              );
+              if (existingPayment.status === "success") {
+                if (sub.status !== "active") {
+                  const newEnd =
+                    sub.current_period_end !== null && Number(sub.current_period_end) > ts
+                      ? Number(sub.current_period_end)
+                      : ts + planDaysForSubscription(sub) * 86400000;
+                  await getDb().run(
+                    `UPDATE billing_subscriptions
+                     SET status='active', current_period_end=COALESCE(current_period_end, ?),
+                         next_payment_date=COALESCE(next_payment_date, ?), updated_at=?
+                     WHERE id=?`,
+                    newEnd,
+                    newEnd,
+                    ts,
+                    sub.id,
+                  );
+                }
+              } else {
+                const periodEnd = (sub.current_period_end ?? ts) < ts ? ts + PERIOD_DAYS * 86400000 : (sub.current_period_end as number);
+                const newEnd = Math.max(periodEnd, ts + planDaysForSubscription(sub) * 86400000);
+                await getDb().run(
+                  `UPDATE billing_subscriptions
+                   SET status='active', paystack_customer_code=COALESCE(?, paystack_customer_code),
+                       checkout_reference=NULL, checkout_authorization_url=NULL, checkout_expires_at=NULL,
+                       checkout_status='completed', current_period_start=COALESCE(current_period_start, ?),
+                       current_period_end=?, next_payment_date=?, updated_at=?
+                   WHERE id=?`,
+                  customerCode ?? null,
+                  ts,
+                  newEnd,
+                  newEnd,
+                  ts,
+                  sub.id,
+                );
+                await getDb().run(
+                  "UPDATE billing_payments SET status='success', paid_at=COALESCE(paid_at, ?) WHERE id=?",
+                  ts,
+                  existingPayment.id,
+                );
+              }
               await mirrorUserPlan(sub.user_id, subscriptionPlanId({ ...sub, status: "active" }, ts) === "weekly" ? "weekly" : "monthly");
               await clearFreeExpiry(getDb(), sub.user_id);
+              if (reference) {
+                await notify({
+                  userId: sub.user_id,
+                  eventKey: `billing-payment:${reference}`,
+                  category: "billing",
+                  title: "Payment confirmed",
+                  body: "Your Lintel plan is active. Your existing tournament was kept and no longer expires.",
+                  url: "/billing",
+                });
+              }
             }
             break;
           }
@@ -1732,6 +2000,16 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
                  AND (mandate_status IS NULL OR mandate_status IN ('requested','created'))`,
               sub.id,
             );
+            if (reference) {
+              await notify({
+                userId: sub.user_id,
+                eventKey: `billing-payment:${reference}`,
+                category: "billing",
+                title: "Payment confirmed",
+                body: "Your Lintel plan is active. Your existing tournament was kept and no longer expires.",
+                url: "/billing",
+              });
+            }
           }
         }
         break;
@@ -1764,6 +2042,14 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
             ts,
             sub.id,
           );
+          await notify({
+            userId: sub.user_id,
+            eventKey: `billing-event:${eventId}`,
+            category: "billing",
+            title: "Renewal payment failed",
+            body: "A renewal payment did not go through. Open Billing to keep your plan active.",
+            url: "/billing",
+          });
         }
         break;
       }
@@ -1783,6 +2069,14 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
             ts,
             sub.id,
           );
+          await notify({
+            userId: sub.user_id,
+            eventKey: `billing-event:${eventId}`,
+            category: "billing",
+            title: "Subscription cancellation scheduled",
+            body: "Your plan stays active until the end of the paid period. Open Billing for details.",
+            url: "/billing",
+          });
         }
         break;
       }
@@ -1889,6 +2183,16 @@ export function toSubscriptionDto(sub: SubscriptionRow | null) {
     planId: subscriptionPlanId(sub),
     planName: entitlementsForSubscription(sub).planName,
     planInterval: subscriptionPlanId(sub) === "weekly" ? "weekly" : subscriptionPlanId(sub) === "free" ? "free" : "monthly",
+    checkoutReference: sub.checkout_reference,
+    checkoutUrl: sub.status === "pending" ? (sub.checkout_authorization_url ?? null) : null,
+    checkoutExpiresAt: sub.status === "pending" ? (sub.checkout_expires_at ?? null) : null,
+    checkoutStatus: sub.checkout_status ?? null,
+    checkoutExpired:
+      sub.status === "pending" &&
+      (sub.checkout_status === "failed" ||
+        sub.checkout_status === "cancelled" ||
+        (sub.checkout_expires_at !== null && Number(sub.checkout_expires_at) <= Date.now()) ||
+        !sub.checkout_authorization_url),
   };
 }
 export function verifyPaystackSignature(raw: string, header: string, secret: string): boolean {

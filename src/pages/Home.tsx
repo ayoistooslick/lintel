@@ -43,7 +43,7 @@ export function HomePage() {
   const [params] = useSearchParams();
   const welcome = params.get("welcome") === "1";
   const subscription = useSubscription();
-  const { state, activeTour, start, restart, resume, skip, dismissedAt, dismissOnboarding } = useTour();
+  const { state, activeTour, start, restart, resume, skip, dismissedAt, dismissOnboarding, skipAll } = useTour();
   const instances = useApi<{ instances: InstanceDto[] }>("/api/instances", { pollMs: 5000 });
   const activity = useApi<ActivityPayload>("/api/activity", { pollMs: 5000 });
   const hosting = useApi<{ hostingAvailable: boolean; note?: string }>("/api/hosting/status");
@@ -197,13 +197,22 @@ export function HomePage() {
           <p className="text-sm leading-relaxed text-haze">
             Learn the real pages with Driver.js tours. Close a tour to pause; your step is saved to your account.
           </p>
-          <button
-            type="button"
-            onClick={dismissOnboarding}
-            className="mt-3 text-xs font-medium text-haze underline decoration-line-strong underline-offset-2 hover:text-mist"
-          >
-            Dismiss getting started
-          </button>
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <button
+              type="button"
+              onClick={skipAll}
+              className="text-xs font-semibold text-accent underline decoration-line-strong underline-offset-2 hover:text-accent-hover"
+            >
+              Skip all onboarding
+            </button>
+            <button
+              type="button"
+              onClick={dismissOnboarding}
+              className="text-xs font-medium text-haze underline decoration-line-strong underline-offset-2 hover:text-mist"
+            >
+              Dismiss getting started
+            </button>
+          </div>
           <div className="mt-4 space-y-2">
             {activeTour ? (
               <button

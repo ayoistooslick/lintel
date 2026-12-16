@@ -8,7 +8,9 @@ import { rateLimit } from "../lib/ratelimit";
 import { recordAudit } from "../lib/audit";
 import { getPlanDefinition } from "../../shared/plans";
 import {
+  cancelPendingCheckout,
   cancelSubscription,
+  checkPendingPayment,
   entitlementsForSubscription,
   getBillingSnapshot,
   getSubscription,
@@ -18,6 +20,7 @@ import {
   isSubscriptionActive,
   normalizeStatus,
   requireActiveSubscription,
+  resumePendingCheckout,
   subscriptionPlanId,
   syncPlans,
   toSubscriptionDto,
@@ -224,6 +227,59 @@ export function registerBillingRoutes(app: Hono<AppEnv>) {
     app.post(p, verify);
     app.get(p, verify);
   }
+
+  /** Re-open the original Paystack checkout after a closed tab or return visit. */
+  app.post("/api/billing/checkout/resume", async (c) => {
+    const user = currentUser(c);
+    const pending = await resumePendingCheckout(user);
+    if (pending.active) {
+      return c.json({ ok: true, active: true, subscription: toSubscriptionDto(await getSubscription(user.id)) });
+    }
+    return c.json({
+      ok: true,
+      active: false,
+      authorizationUrl: pending.authorizationUrl,
+      checkoutUrl: pending.authorizationUrl,
+      url: pending.authorizationUrl,
+      reference: pending.reference,
+      expiresAt: pending.expiresAt,
+    });
+  });
+
+  /** Reconcile the pending payment with Paystack (delayed webhook recovery). */
+  app.post("/api/billing/checkout/status", async (c) => {
+    const user = currentUser(c);
+    const result = await checkPendingPayment(user);
+    return c.json({
+      ok: true,
+      ...result,
+      subscription: toSubscriptionDto(await getSubscription(user.id)),
+    });
+  });
+  app.get("/api/billing/checkout/status", async (c) => {
+    const user = currentUser(c);
+    const result = await checkPendingPayment(user);
+    return c.json({
+      ok: true,
+      ...result,
+      subscription: toSubscriptionDto(await getSubscription(user.id)),
+    });
+  });
+
+  /** Abandon a pending attempt so a replacement checkout cannot double charge. */
+  app.post("/api/billing/checkout/cancel", async (c) => {
+    const user = currentUser(c);
+    const sub = await cancelPendingCheckout(user);
+    recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: "billing.checkout_cancel",
+      targetType: "subscription",
+      targetId: user.id,
+      ip: clientIp(c),
+    });
+    return c.json({ ok: true, subscription: toSubscriptionDto(sub), status: sub.status });
+  });
 
   /** Start a Nigerian bank mandate. It is a separate Paystack flow, not a
    *  transaction channel on the card checkout. */

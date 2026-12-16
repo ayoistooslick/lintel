@@ -17,6 +17,10 @@ export async function freshDb(): Promise<void> {
   await runMigrations();
   const db = getDb();
   for (const table of [
+    "notification_deliveries",
+    "push_subscriptions",
+    "notification_preferences",
+    "instance_expiry_reminders",
     "ai_operation_calls",
     "ai_operations",
     "job_events",

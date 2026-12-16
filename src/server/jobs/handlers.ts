@@ -162,20 +162,28 @@ const healthCheck: JobHandler = async ({ job }) => {
   // check records the same truthful categories the Maintenance page shows.
   const report = await runInstanceDiagnostics(instance);
   const healthy = report.status === "ok";
-  const healthStatus =
-    report.status === "ok"
-      ? "healthy"
-      : report.status === "attention"
-        ? "degraded"
-        : report.status === "failing"
-          ? "unhealthy"
-          : "unknown";
+  // One failed check can be a worker recycle or a brief timeout. Keep it as
+  // "degraded" and retry on the next tick; only consecutive failures become a
+  // genuine unhealthy state. A successful check clears the streak at once.
+  const previousFailures = Number(instance.health_failure_count ?? 0);
+  const failures = healthy ? 0 : previousFailures + 1;
+  const healthStatus = healthy
+    ? "healthy"
+    : failures >= 2
+      ? "unhealthy"
+      : "degraded";
+  const healthMessage = healthy
+    ? report.summary
+    : failures >= 2
+      ? report.summary
+      : `Temporary health-check failure; Lintel will retry automatically. ${report.summary}`;
   const changed = instance.health_status !== healthStatus;
   await updateInstance(instanceId, {
     health_status: healthStatus,
-    health_message: report.summary,
+    health_message: healthMessage,
     health_checked_at: Date.now(),
-    ...(healthy ? { last_error: null } : {}),
+    health_failure_count: failures,
+    ...(healthy ? { last_error: null } : failures >= 2 ? { last_error: report.summary } : {}),
   });
   if (!healthy || changed) {
     const task = await startMaintenanceTask({

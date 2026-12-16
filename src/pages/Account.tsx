@@ -5,6 +5,7 @@ import { useAuth } from "../lib/auth";
 import { Button, Card, Field, Input, Select } from "../components/ui";
 import { toast, reportActionError } from "../components/Toast";
 import { PageHelp } from "../components/Help";
+import { NotificationPanel } from "../components/NotificationPanel";
 import { useTour } from "../lib/tour";
 
 function browserTimezone(): string {
@@ -39,7 +40,7 @@ const COMMON_TIMEZONES = [
 
 export function AccountPage() {
   const { user, setUser, refresh } = useAuth();
-  const { dismissedAt, restoreOnboarding, restart } = useTour();
+  const { dismissedAt, restoreOnboarding, restart, skipAll } = useTour();
   const navigate = useNavigate();
   const [name, setName] = useState(user?.name ?? "");
   const [timezone, setTimezone] = useState(user?.timezone || browserTimezone());
@@ -125,6 +126,9 @@ export function AccountPage() {
           >
             Restart getting started tour
           </Button>
+          <Button variant="secondary" onClick={skipAll}>
+            Skip all onboarding
+          </Button>
           {dismissedAt === null ? (
             <span className="self-center text-xs text-haze">Getting started is shown on Home.</span>
           ) : (
@@ -133,6 +137,10 @@ export function AccountPage() {
             </Button>
           )}
         </div>
+      </Card>
+
+      <Card title="Notifications" id="notifications">
+        <NotificationPanel />
       </Card>
 
       <Card title="Your AI messages">

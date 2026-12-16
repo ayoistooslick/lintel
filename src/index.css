@@ -338,6 +338,68 @@ h6 {
   }
 }
 
+/*
+  Floating Liquid Glass layer: only navigation, popovers and the Discord bar.
+  The surface stays mostly opaque so text keeps its contrast on any page.
+*/
+.lintel-glass-menu {
+  background: color-mix(in oklab, var(--surface-2) 88%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.35);
+  backdrop-filter: blur(20px) saturate(1.35);
+  border: 1px solid color-mix(in oklab, var(--border-strong) 72%, white 28%);
+  border-radius: 1rem;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35), inset 0 1px 0 color-mix(in oklab, white 12%, transparent);
+  color: var(--text-1);
+}
+
+@keyframes lintel-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.lintel-menu-in {
+  animation: lintel-menu-in 150ms ease-out;
+  transform-origin: top right;
+}
+
+/* Small purposeful icon motion; all durations collapse under reduced motion. */
+@keyframes lintel-ai-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.72; transform: scale(0.94); }
+}
+.icon-ai {
+  color: var(--info);
+  animation: lintel-ai-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes lintel-success-pop {
+  0% { transform: scale(0.8); opacity: 0.5; }
+  60% { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.icon-success {
+  color: var(--ok-500);
+  animation: lintel-success-pop 360ms ease-out;
+}
+
+@keyframes lintel-bell-nudge {
+  0%, 88%, 100% { transform: rotate(0); }
+  91% { transform: rotate(10deg); }
+  95% { transform: rotate(-8deg); }
+}
+.icon-bell { animation: lintel-bell-nudge 4.5s ease-in-out infinite; }
+
+.icon-sync {
+  color: var(--info);
+  animation: spin 1s linear infinite;
+}
+
 /* The paywall sheet rises from the bottom on phones and fades in on desktop. */
 @keyframes lintel-sheet-in {
   from {

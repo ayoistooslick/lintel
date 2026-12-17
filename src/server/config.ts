@@ -237,6 +237,14 @@ export const config = {
   emailReplyTo: (process.env.LINTEL_EMAIL_REPLY_TO ?? process.env.EMAIL_REPLY_TO ?? "").trim(),
   emailBaseUrl: (process.env.LINTEL_EMAIL_BASE_URL ?? "").trim(),
   /**
+   * Repeatable bootstrap administrator. The email defaults to the initial
+   * owner address; a password is only ever read from the environment or CLI,
+   * never committed to source. Without a password the bootstrap does nothing.
+   */
+  adminEmail: (process.env.LINTEL_ADMIN_EMAIL ?? "davidayodele847@gmail.com").trim().toLowerCase(),
+  adminPassword: process.env.LINTEL_ADMIN_PASSWORD ?? "",
+  adminName: (process.env.LINTEL_ADMIN_NAME ?? "Administrator").trim() || "Administrator",
+  /**
    * Optional explicit Web Push VAPID keys. When these are empty, Lintel derives
    * a stable P-256 key pair from the master secret (never a hardcoded secret).
    */

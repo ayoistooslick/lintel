@@ -4,6 +4,8 @@ import { AppError } from "../lib/errors";
 import { createLogger } from "../lib/logger";
 import { rateLimit } from "../lib/ratelimit";
 import { isTrustedProxy } from "../lib/net";
+import { requirePermission } from "../lib/guards";
+import type { AccountPermissionId } from "../../shared/permissions";
 import {
   SESSION_COOKIE,
   getUserByToken,
@@ -98,6 +100,35 @@ export function securityHeaders(): Record<string, string> {
   };
 }
 
+/**
+ * Map a request to the independently configurable account permission that
+ * governs it. Normal reads stay available; restricted actions are refused on
+ * the server before the route handler runs.
+ */
+export function requiredPermissionForRequest(method: string, path: string): AccountPermissionId | null {
+  const upper = method.toUpperCase();
+  if (upper === "GET" || upper === "HEAD" || upper === "OPTIONS") {
+    if (/^\/api\/instances\/[^/]+\/tabbycat-credentials/.test(path)) return "tournament.manage";
+    return null;
+  }
+  if (path === "/api/ai/chat") return "assistant.use";
+  if (path === "/api/instances" && upper === "POST") return "tournament.create";
+  if (
+    /^\/api\/(backups|schedules)(\/|$)/.test(path) ||
+    /^\/api\/instances\/[^/]+\/(backups|tasks|health-check|diagnostics|updates|update|schedules)(\/|$)/.test(path)
+  ) {
+    return "maintenance.use";
+  }
+  if (
+    /^\/api\/(setup|uploads)(\/|$)/.test(path) ||
+    /^\/api\/instances\/[^/]+\/(setup|uploads|tournament-settings|tournament|institutions|teams|adjudicators|venues|rounds|motions|draw|standings)(\/|$)/.test(path)
+  ) {
+    return "tournament.content";
+  }
+  if (/^\/api\/instances(\/|$)/.test(path)) return "tournament.manage";
+  return null;
+}
+
 export function createApp(): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
@@ -115,6 +146,16 @@ export function createApp(): Hono<AppEnv> {
       // own Set-Cookie header, so never overwrite those.
       c.res.headers.set("Set-Cookie", refreshSessionCookie(token));
     }
+  });
+
+  // Independent permission restrictions are enforced server-side for every
+  // restricted action, regardless of what the frontend shows or hides.
+  app.use("/api/*", async (c, next) => {
+    const user = c.get("user");
+    if (!user) return next();
+    const permission = requiredPermissionForRequest(c.req.method, c.req.path);
+    if (permission) requirePermission(c, permission);
+    return next();
   });
 
   app.use("/api/*", async (c, next) => {

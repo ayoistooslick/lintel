@@ -552,4 +552,51 @@ SET email_verified_at = COALESCE(email_verified_at, created_at)
 WHERE email_verified_at IS NULL;
 `,
   },
+  {
+    version: 10,
+    name: "admin_account_states_permissions_and_invitations",
+    sql: `
+-- Explicit account state, independent permission restrictions, and reason text.
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS account_status TEXT NOT NULL DEFAULT 'active',
+  ADD COLUMN IF NOT EXISTS status_reason TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS status_updated_at BIGINT,
+  ADD COLUMN IF NOT EXISTS suspended_until BIGINT,
+  ADD COLUMN IF NOT EXISTS restrictions TEXT NOT NULL DEFAULT '[]';
+
+-- Legacy disabled accounts become banned so existing access stays revoked.
+UPDATE users
+SET account_status = 'banned',
+    disabled = 1,
+    status_updated_at = COALESCE(status_updated_at, updated_at)
+WHERE disabled = 1 AND account_status = 'active';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'users_account_status_check'
+  ) THEN
+    ALTER TABLE users
+      ADD CONSTRAINT users_account_status_check
+      CHECK (account_status IN ('active','suspended','banned'));
+  END IF;
+END $$;
+
+-- Invitations: optional recipient email ('' means unrestricted), expiry/revoke
+-- timestamps, label/note, and whether complimentary access is granted.
+ALTER TABLE invitations
+  ADD COLUMN IF NOT EXISTS label TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS revoked_at BIGINT,
+  ADD COLUMN IF NOT EXISTS revoked_by TEXT REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE invitations
+  ADD COLUMN IF NOT EXISTS complimentary_access SMALLINT;
+UPDATE invitations
+SET complimentary_access = CASE WHEN complimentary_days > 0 THEN 1 ELSE 0 END
+WHERE complimentary_access IS NULL;
+ALTER TABLE invitations
+  ALTER COLUMN complimentary_access SET DEFAULT 1,
+  ALTER COLUMN complimentary_access SET NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_invitations_status ON invitations(used_at, revoked_at, expires_at);
+`,
+  },
 ];

@@ -86,6 +86,12 @@ export async function createUser(
   const setCookie = res.headers.get("set-cookie") ?? "";
   const cookie = setCookie.split(";")[0]!;
   const body = (await res.json()) as { user: { id: string; role: "user" | "admin" } };
+  // Test accounts behave like accounts that finished email verification, so
+  // existing feature tests exercise the normal authenticated API.
+  await getDb().run(
+    "UPDATE users SET email_verified_at = COALESCE(email_verified_at, created_at) WHERE id = ?",
+    body.user.id,
+  );
   if (opts.role && opts.role !== body.user.role) {
     await getDb().run("UPDATE users SET role = ? WHERE id = ?", opts.role, body.user.id);
   }
@@ -236,12 +242,13 @@ export async function activateSubscription(
 export async function insertUserDirect(email: string, role: "user" | "admin" = "user"): Promise<string> {
   const id = newId("usr");
   await getDb().run(
-    `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at)
-     VALUES (?, ?, 'Direct', ?, ?, 0, ?, ?)`,
+    `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at, email_verified_at, account_status)
+     VALUES (?, ?, 'Direct', ?, ?, 0, ?, ?, ?, 'active')`,
     id,
     email,
     hashPassword("password12345"),
     role,
+    Date.now(),
     Date.now(),
     Date.now(),
   );

@@ -6,7 +6,6 @@ import {
   Heart,
   Home,
   LifeBuoy,
-  Menu,
   Moon,
   PiggyBank,
   Settings,
@@ -14,7 +13,6 @@ import {
   Sparkles,
   Sun,
   Wrench,
-  X,
 } from "lucide-react";
 import { useAuth } from "../lib/auth";
 import { api } from "../lib/api";
@@ -86,7 +84,6 @@ export function AppShell() {
   const { user, setUser } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [navOpen, setNavOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [unread, setUnread] = useState(0);
@@ -98,7 +95,6 @@ export function AppShell() {
   const { dark, toggle: toggleTheme } = useTheme();
 
   useEffect(() => {
-    setNavOpen(false);
     setAccountOpen(false);
     setNotifOpen(false);
   }, [location.pathname]);
@@ -106,7 +102,6 @@ export function AppShell() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setNavOpen(false);
         setAccountOpen(false);
         setNotifOpen(false);
         accountRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
@@ -233,30 +228,9 @@ export function AppShell() {
         <div className="beam" />
         <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-2 px-3 sm:gap-4 sm:px-4">
           <div className="flex min-w-0 items-center gap-6">
-            <NavLink to="/" className="flex shrink-0 items-center gap-2.5 text-mist" aria-label="Lintel home">
-              <LogoHorizontal className="h-5 w-auto max-w-[120px]" />
+            <NavLink to="/" className="flex shrink-0 items-center gap-2.5 text-mist" aria-label="Intel home">
+              <LogoHorizontal className="text-[1.35rem]" />
             </NavLink>
-            <nav className="hidden items-center gap-1 lg:flex" aria-label="Primary navigation">
-              {NAV_GROUPS.map((group) => (
-                <div key={group.label} className="flex items-center gap-1 border-l border-line pl-1 first:border-l-0 first:pl-0">
-                  {group.items.map((item) => (
-                    <NavLink
-                      key={item.to}
-                      to={item.to}
-                      end={item.end}
-                      className={({ isActive }) =>
-                        `flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors ${
-                          isActive ? "bg-signal/15 font-medium text-mist" : "text-haze hover:bg-ink-850 hover:text-mist"
-                        }`
-                      }
-                    >
-                      <item.icon className="h-3.5 w-3.5" aria-hidden="true" />
-                      {item.label}
-                    </NavLink>
-                  ))}
-                </div>
-              ))}
-            </nav>
           </div>
           <div className="flex shrink-0 items-center gap-1 sm:gap-2">
             <div className="relative" ref={notifRef}>
@@ -265,7 +239,6 @@ export function AppShell() {
                 onClick={() => {
                   setNotifOpen((v) => !v);
                   setAccountOpen(false);
-                  setNavOpen(false);
                 }}
                 aria-label="Notifications"
                 aria-expanded={notifOpen}
@@ -291,7 +264,6 @@ export function AppShell() {
                 className="flex min-w-0 items-center gap-2 rounded-md border border-line-strong bg-ink-850 px-2 py-1.5 text-sm text-mist hover:bg-ink-800"
                 onClick={() => {
                   setAccountOpen((v) => !v);
-                  setNavOpen(false);
                   setNotifOpen(false);
                 }}
                 aria-label="Account menu"
@@ -343,56 +315,9 @@ export function AppShell() {
             >
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
-            <button
-              className="rounded-md p-2 text-haze hover:bg-ink-850 hover:text-mist lg:hidden"
-              onClick={() => {
-                setNavOpen((v) => !v);
-                setAccountOpen(false);
-                setNotifOpen(false);
-              }}
-              aria-label={navOpen ? "Close navigation" : "Open navigation"}
-              aria-expanded={navOpen}
-              aria-controls="mobile-nav"
-            >
-              {navOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-            </button>
           </div>
         </div>
       </header>
-      {navOpen && (
-        <div className="fixed inset-0 z-30 bg-overlay/30 lg:hidden" onClick={() => setNavOpen(false)} aria-hidden="true" />
-      )}
-      {navOpen && (
-        <nav
-          id="mobile-nav"
-          className="lintel-glass-menu lintel-menu-in fixed right-3 top-16 z-50 max-h-[calc(100dvh-5rem)] w-[min(19rem,calc(100vw-1.5rem))] overflow-y-auto p-2 lg:hidden"
-          aria-label="Navigation menu"
-        >
-          {NAV_GROUPS.map((group) => (
-            <div key={group.label} className="py-1 first:pt-0 last:pb-0">
-              <div className="px-3 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-haze">
-                {group.label}
-              </div>
-              {group.items.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  onClick={() => setNavOpen(false)}
-                  className={({ isActive }) =>
-                    `flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm transition-colors ${
-                      isActive ? "bg-signal/15 font-medium text-mist" : "text-haze hover:bg-ink-800/70 hover:text-mist"
-                    }`
-                  }
-                >
-                  <item.icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  {item.label}
-                </NavLink>
-              ))}
-            </div>
-          ))}
-        </nav>
-      )}
       {user?.emailVerified === false && (
         <div className="border-b border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200 sm:px-4">
           <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2">
@@ -414,12 +339,13 @@ export function AppShell() {
       <main
         className={
           isAssistant
-            ? "mx-auto w-full max-w-6xl flex-1 px-0 py-0"
-            : "mx-auto w-full max-w-6xl flex-1 px-3 py-6 sm:px-4 sm:py-8"
+            ? "mx-auto w-full max-w-6xl flex-1 px-0 pb-28 pt-0 sm:pb-24"
+            : "mx-auto w-full max-w-6xl flex-1 px-3 pb-28 pt-6 sm:px-4 sm:pb-24 sm:pt-8"
         }
       >
         <Outlet />
       </main>
+      <FloatingNav />
       {!isAssistant && (
         <footer className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-3 pb-8 pt-4 text-xs text-faint sm:px-4">
           <p>Real Tabbycat tournaments, hosted for you.</p>
@@ -439,6 +365,59 @@ export function AppShell() {
         </footer>
       )}
     </div>
+  );
+}
+
+function FloatingNav() {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const items = NAV_GROUPS.flatMap((group) => group.items);
+
+  const moveFocus = (direction: 1 | -1, current: HTMLElement) => {
+    const links = Array.from(containerRef.current?.querySelectorAll<HTMLAnchorElement>("a") ?? []);
+    if (links.length === 0) return;
+    const index = links.indexOf(current as HTMLAnchorElement);
+    const next = links[(index + direction + links.length) % links.length];
+    next?.focus();
+  };
+
+  return (
+    <nav
+      id="floating-nav"
+      className="lintel-float-nav fixed left-1/2 z-40 -translate-x-1/2"
+      aria-label="Primary navigation"
+    >
+      <div ref={containerRef} className="lintel-glass-nav lintel-float-nav-in flex items-center gap-0.5 overflow-x-auto p-1.5">
+        {items.map((item) => {
+          const Icon = item.icon;
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) =>
+                `lintel-float-nav-item group relative flex shrink-0 flex-col items-center gap-0.5 rounded-2xl px-2.5 py-1.5 text-[10px] font-medium leading-none transition-all duration-200 sm:flex-row sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-sm ${
+                  isActive
+                    ? "lintel-float-nav-active bg-signal/20 text-mist shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+                    : "text-haze hover:bg-white/5 hover:text-mist"
+                }`
+              }
+              onKeyDown={(event) => {
+                if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+                  event.preventDefault();
+                  moveFocus(1, event.currentTarget);
+                } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  moveFocus(-1, event.currentTarget);
+                }
+              }}
+            >
+              <Icon className="h-4 w-4 shrink-0 transition-transform duration-200 group-active:scale-95" aria-hidden="true" />
+              <span className="whitespace-nowrap">{item.label}</span>
+            </NavLink>
+          );
+        })}
+      </div>
+    </nav>
   );
 }
 

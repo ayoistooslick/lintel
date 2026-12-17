@@ -17,6 +17,7 @@ import { PricingPage } from "./pages/Pricing";
 import { HelpPage } from "./pages/Help";
 import { TourProvider } from "./lib/tour";
 import { ForgotPasswordPage, ResetPasswordPage, VerifyEmailPage } from "./pages/AccountRecovery";
+import { VerificationPendingPage } from "./pages/VerificationPending";
 import { BillingPolicyPage, PrivacyPage, TermsPage } from "./pages/Legal";
 
 export function App() {
@@ -29,6 +30,7 @@ export function App() {
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route path="/verify-email" element={<VerifyEmailPage />} />
+      <Route path="/verify-email-pending" element={<VerificationPendingPage />} />
       <Route path="/privacy" element={<PrivacyPage />} />
       <Route path="/terms" element={<TermsPage />} />
       <Route path="/billing-policy" element={<BillingPolicyPage />} />

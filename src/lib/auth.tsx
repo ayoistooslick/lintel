@@ -51,5 +51,11 @@ export function RequireAuth({ children }: { children: ReactNode }) {
     const returnTo = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/auth?returnTo=${returnTo}`} replace />;
   }
+  // Unverified accounts stay in the verification-pending flow and never reach
+  // normal authenticated pages. The server enforces the same rule on every API.
+  if (user.emailVerified === false) {
+    const returnTo = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/verify-email-pending?returnTo=${returnTo}`} replace />;
+  }
   return <>{children}</>;
 }

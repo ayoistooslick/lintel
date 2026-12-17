@@ -14,9 +14,9 @@ interface HelpArticle {
 export const HELP_ARTICLES: HelpArticle[] = [
   {
     slug: "overview",
-    title: "What is Lintel?",
+    title: "What is Intel?",
     tags: ["overview", "getting started", "home"],
-    body: "Lintel hosts real Tabbycat tournaments. Home is your overview. You create a tournament in Lintel, then manage teams, rounds, draws and results either in Lintel or in Tabbycat itself.",
+    body: "Intel hosts real Tabbycat tournaments. Home is your overview. You create a tournament in Intel, then manage teams, rounds, draws and results either in Intel or in Tabbycat itself.",
   },
   {
     slug: "create-tournament",
@@ -50,9 +50,9 @@ export const HELP_ARTICLES: HelpArticle[] = [
   },
   {
     slug: "tabbycat",
-    title: "Use Tabbycat through Lintel",
+    title: "Use Tabbycat through Intel",
     tags: ["tabbycat", "credentials", "login"],
-    body: "Each tournament has its own Tabbycat username (the slug) and unique password. Open the tournament page, copy them, and type them at the Tabbycat login URL yourself. Lintel does not sign you in automatically. They are separate from your Lintel login. The password is never shown in the tournament list.",
+    body: "Each tournament has its own Tabbycat username (the slug) and unique password. Open the tournament page, copy them, and type them at the Tabbycat login URL yourself. Intel does not sign you in automatically. They are separate from your Intel login. The password is never shown in the tournament list.",
   },
   {
     slug: "billing",

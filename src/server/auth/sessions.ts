@@ -19,6 +19,26 @@ export interface UserRow {
   plan?: string;
   /** Set when the account owner has proved control of the email address. */
   email_verified_at?: number | null;
+  /** Explicit account state managed by administrators. */
+  account_status?: "active" | "suspended" | "banned";
+  status_reason?: string;
+  status_updated_at?: number | null;
+  suspended_until?: number | null;
+  /** JSON array of restricted permission ids. */
+  restrictions?: string;
+}
+
+/** Suspended accounts become active again once a timed suspension passes. */
+export function effectiveAccountStatus(
+  user: Pick<UserRow, "account_status" | "suspended_until" | "disabled">,
+  nowMs = now(),
+): "active" | "suspended" | "banned" {
+  if (user.account_status === "banned" || Number(user.disabled ?? 0) === 1) return "banned";
+  if (user.account_status === "suspended") {
+    if (user.suspended_until && Number(user.suspended_until) <= nowMs) return "active";
+    return "suspended";
+  }
+  return "active";
 }
 
 /**
@@ -53,8 +73,13 @@ export async function getUserByToken(token: string): Promise<UserRow | null> {
   const ts = now();
   const row = await getDb().get<UserRow>(
     `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND (s.expires_at = 0 OR s.expires_at > ?) AND u.disabled = 0`,
+     WHERE s.token_hash = ? AND (s.expires_at = 0 OR s.expires_at > ?) AND u.disabled = 0
+       AND (
+         COALESCE(u.account_status, 'active') = 'active'
+         OR (u.account_status = 'suspended' AND u.suspended_until IS NOT NULL AND u.suspended_until <= ?)
+       )`,
     hashToken(token),
+    ts,
     ts,
   );
   return row ?? null;

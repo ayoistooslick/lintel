@@ -2,6 +2,10 @@ export type ErrorCode =
   | "bad_request"
   | "unauthorized"
   | "forbidden"
+  | "email_verification_required"
+  | "permission_restricted"
+  | "account_suspended"
+  | "account_banned"
   | "not_found"
   | "conflict"
   /** The account has no active subscription for this feature. */
@@ -16,6 +20,10 @@ const STATUS: Record<ErrorCode, number> = {
   bad_request: 400,
   unauthorized: 401,
   forbidden: 403,
+  email_verification_required: 403,
+  permission_restricted: 403,
+  account_suspended: 403,
+  account_banned: 403,
   not_found: 404,
   conflict: 409,
   /** Still forbidden, with details that name the feature and the state. */

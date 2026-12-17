@@ -7,6 +7,7 @@ import { createApp, securityHeaders } from "./http/app";
 import { handleTournamentHostRequest, handleTournamentRequest } from "./http/proxy";
 import { startWorker, stopWorkerAndDrain } from "./jobs/worker";
 import { reconcileInstances } from "./boot";
+import { bootstrapAdministratorFromEnv } from "./admin/bootstrap";
 import { purgeExpiredSessions } from "./auth/sessions";
 import { startRateLimitJanitor } from "./lib/ratelimit";
 import { checkPrerequisites } from "./tabbycat/prereqs";
@@ -61,6 +62,7 @@ async function main() {
   }
   const migrations = await runMigrations();
   if (migrations.applied.length > 0) log.info("applied migrations", { versions: migrations.applied });
+  await bootstrapAdministratorFromEnv();
   if (config.secretKeyGenerated) {
     log.info("generated a master key for this data directory (set LINTEL_SECRET_KEY to pin it)");
   }

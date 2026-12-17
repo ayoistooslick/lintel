@@ -77,7 +77,7 @@ describe("contextual help", () => {
     expect(screen.queryByText("Create draws and rounds")).toBeNull();
 
     fireEvent.change(search, { target: { value: "credentials" } });
-    expect(screen.getByText("Use Tabbycat through Lintel")).toBeInTheDocument();
+    expect(screen.getByText("Use Tabbycat through Intel")).toBeInTheDocument();
     expect(screen.queryByText("What the Free plan includes")).toBeNull();
 
     fireEvent.change(search, { target: { value: "nothing matches this" } });

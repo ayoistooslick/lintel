@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { Button, Card, Field, Input, Select } from "../components/ui";
+import { Button, Card, Field, Input, PasswordInput, Select } from "../components/ui";
 import { toast, reportActionError } from "../components/Toast";
 import { PageHelp } from "../components/Help";
 import { NotificationPanel } from "../components/NotificationPanel";
@@ -177,17 +177,17 @@ export function AccountPage() {
         <p className="text-sm leading-relaxed text-haze">
           Each account gets five AI assistant messages per day. The count is kept on the server, so it follows you
           between devices, and it resets at midnight in your timezone ({timezone.replace(/_/g, " ")}). Ordinary
-          Lintel pages and actions are not limited.
+          Intel pages and actions are not limited.
         </p>
       </Card>
 
       <Card title="Password">
         <form onSubmit={changePassword} className="space-y-4">
           <Field label="Current password">
-            <Input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required />
+            <PasswordInput value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required />
           </Field>
           <Field label="New password" hint="At least 8 characters.">
-            <Input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required />
+            <PasswordInput value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required minLength={8} />
           </Field>
           <Button type="submit" variant="secondary" disabled={busy}>
             {busy ? "Updating…" : "Change password"}

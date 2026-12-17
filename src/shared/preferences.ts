@@ -93,7 +93,7 @@ const TYPE_LABEL: Record<PreferenceType, string> = {
   long_string: "text",
   choice: "one of the listed options",
   multiple_choice: "a list of the listed options",
-  unsupported: "a setting Lintel cannot change",
+  unsupported: "a setting Intel cannot change",
 };
 
 export function preferenceTypeLabel(type: PreferenceType): string {
@@ -133,7 +133,7 @@ export function coercePreferenceValue(
   raw: unknown,
 ): { ok: true; value: NormalizedChange["value"] } | { ok: false; message: string } {
   if (!meta.editable) {
-    return { ok: false, message: `"${meta.label}" cannot be changed from Lintel.` };
+    return { ok: false, message: `"${meta.label}" cannot be changed from Intel.` };
   }
 
   const asString =
@@ -202,7 +202,7 @@ export function coercePreferenceValue(
       return { ok: true, value: unique };
     }
     default:
-      return { ok: false, message: `"${meta.label}" cannot be changed from Lintel.` };
+      return { ok: false, message: `"${meta.label}" cannot be changed from Intel.` };
   }
 }
 

@@ -7,7 +7,7 @@ export function PricingPage() {
   return (
     <div className="mx-auto max-w-6xl px-4 py-10">
       <header className="mb-8 text-center">
-        <LogoHorizontal className="mx-auto h-7 w-auto text-mist" />
+        <LogoHorizontal className="mx-auto text-3xl" />
         <h1 className="mt-4 text-3xl font-semibold tracking-tight">Simple plans for tournament hosting</h1>
         <p className="mt-2 text-sm text-haze">
           Start free with one tournament. Upgrade when you need more.

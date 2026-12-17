@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { Button, ErrorBanner, Field, Input } from "../components/ui";
+import { Button, ErrorBanner, Field, Input, PasswordInput } from "../components/ui";
+import { storeVerificationStatus } from "./VerificationPending";
 import { LogoHorizontal } from "../components/Logo";
 import { safeReturnPath } from "../shared/preferences";
 import type { UserDto } from "../shared/types";
@@ -24,7 +25,10 @@ export function AuthPage() {
   const [busy, setBusy] = useState(false);
   const [registered] = useState(false);
 
-  if (!loading && user && !registered) return <Navigate to={returnTo} replace />;
+  if (inviteToken) return <InvitationAccept token={inviteToken} returnTo={returnTo} />;
+  if (!loading && user && !registered) {
+    return <Navigate to={user.emailVerified === false ? "/verify-email-pending" : returnTo} replace />;
+  }
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -34,17 +38,32 @@ export function AuthPage() {
     try {
       const res =
         mode === "login"
-          ? await api.post<{ user: UserDto }>("/api/auth/login", { email, password })
-          : await api.post<{ user: UserDto }>("/api/auth/register", { email, name, password, plan });
+          ? await api.post<{
+              user: UserDto;
+              emailVerification?: { sent: boolean; emailConfigured: boolean; reason?: string };
+            }>("/api/auth/login", { email, password })
+          : await api.post<{
+              user: UserDto;
+              emailVerification?: { sent: boolean; emailConfigured: boolean; reason?: string };
+            }>("/api/auth/register", { email, name, password, plan });
       setUser(res.user);
-      if (mode === "register") {
-        if (plan === "free") {
-          // The default return path is Home; show the new-account guidance
-          // there instead of dropping the person on a plain dashboard.
-          window.location.assign(returnTo && returnTo !== "/" ? returnTo : "/?welcome=1");
-        } else {
-          window.location.assign(`/billing?plan=${plan}`);
-        }
+      if (mode === "register" || res.user.emailVerified === false) {
+        const destination =
+          mode === "register" && plan !== "free"
+            ? `/billing?plan=${plan}`
+            : returnTo && returnTo !== "/"
+              ? returnTo
+              : mode === "register"
+                ? "/?welcome=1"
+                : returnTo;
+        const verification = mode === "register" ? res.emailVerification : undefined;
+        storeVerificationStatus({
+          email: res.user.email,
+          sent: verification?.sent ?? false,
+          emailConfigured: verification?.emailConfigured ?? true,
+          reason: verification?.reason,
+        });
+        window.location.assign(`/verify-email-pending?returnTo=${encodeURIComponent(destination)}`);
         return;
       }
       // A full navigation (rather than a client-side route change) makes sure
@@ -54,63 +73,12 @@ export function AuthPage() {
       setError(
         err instanceof ApiError
           ? err.message
-          : "Could not reach Lintel. Check your connection and try again.",
+          : "Could not reach Intel. Check your connection and try again.",
       );
     } finally {
       setBusy(false);
     }
   };
-
-  if (inviteToken) {
-    const accept = async (e: FormEvent) => {
-      e.preventDefault();
-      if (busy) return;
-      setBusy(true);
-      setError(null);
-      try {
-        const res = await api.post<{ user: UserDto; complimentaryDays?: number }>(
-          "/api/auth/accept-invitation",
-          { token: inviteToken, name, password },
-        );
-        setUser(res.user);
-        window.location.assign(returnTo);
-      } catch (err) {
-        setError(
-          err instanceof ApiError
-            ? err.message
-            : "Could not reach Lintel. Check your connection and try again.",
-        );
-      } finally {
-        setBusy(false);
-      }
-    };
-    return (
-      <div className="mx-auto max-w-md px-4 py-10">
-        <h1 className="text-2xl font-semibold">Accept your invitation</h1>
-        <p className="mt-2 text-sm text-haze">
-          Set your name and a password to create your account. This invitation can only be used once.
-        </p>
-        <form onSubmit={accept} className="panel mt-6 space-y-4 p-6">
-          <ErrorBanner message={error} />
-          <Field label="Your name">
-            <Input value={name} onChange={(e) => setName(e.target.value)} required autoComplete="name" maxLength={120} />
-          </Field>
-          <Field label="Password" hint="Make it at least 8 characters long.">
-            <Input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              autoComplete="new-password"
-            />
-          </Field>
-          <Button type="submit" disabled={busy} className="w-full">
-            {busy ? "Please wait…" : "Create account"}
-          </Button>
-        </form>
-      </div>
-    );
-  }
 
   if (registered) {
     return (
@@ -149,7 +117,7 @@ export function AuthPage() {
       <div className="grid min-h-screen lg:grid-cols-2">
       <div className="hidden flex-col justify-between p-10 lg:flex">
         <div className="flex items-center gap-3">
-          <LogoHorizontal className="h-7 w-auto text-mist" />
+          <LogoHorizontal className="text-3xl" />
         </div>
         <div className="max-w-md">
           <h1 className="text-3xl font-semibold leading-tight tracking-tight">
@@ -158,7 +126,7 @@ export function AuthPage() {
             tournaments from one place.
           </h1>
           <p className="mt-4 text-sm leading-relaxed text-haze">
-            Create a tournament, add your teams and speakers, and open Tabbycat when you need it. Lintel keeps an eye on
+            Create a tournament, add your teams and speakers, and open Tabbycat when you need it. Intel keeps an eye on
             health and backups, and its assistant can do routine jobs from a sentence.
           </p>
           <div className="mt-8 grid gap-3 text-sm text-haze">
@@ -176,7 +144,9 @@ export function AuthPage() {
           <div>
             <h2 className="text-lg font-semibold text-mist">{mode === "login" ? "Sign in" : "Create your account"}</h2>
             <p className="mt-1 text-sm text-haze">
-              {mode === "login" ? "Welcome back." : "The first account on a new Lintel installation becomes the administrator."}
+              {mode === "login"
+                ? "Welcome back."
+                : "New accounts verify their email address before entering the workspace."}
             </p>
           </div>
           <ErrorBanner message={error} />
@@ -189,12 +159,13 @@ export function AuthPage() {
             </Field>
           )}
           <Field label="Password" hint={mode === "register" ? "Make it at least 8 characters long." : undefined}>
-            <Input
-              type="password"
+            <PasswordInput
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
               autoComplete={mode === "login" ? "current-password" : "new-password"}
+              minLength={mode === "register" ? 8 : undefined}
+              maxLength={200}
             />
           </Field>
           {mode === "register" && (
@@ -255,6 +226,190 @@ export function AuthPage() {
       </div>
       </div>
     </>
+  );
+}
+
+interface InvitationInfo {
+  valid: boolean;
+  status: string;
+  message?: string;
+  email?: string | null;
+  label?: string;
+  expiresAt?: number;
+  complimentaryDays?: number;
+  complimentaryAccess?: boolean;
+}
+
+function InvitationAccept({ token, returnTo }: { token: string; returnTo: string }) {
+  const { user, setUser } = useAuth();
+  const [info, setInfo] = useState<InvitationInfo | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [email, setEmail] = useState("");
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    // Remove the single-use token from the visible address as soon as it has
+    // been captured, so it cannot leak through copy/paste or browser history UI.
+    try {
+      if (typeof window !== "undefined" && window.history?.replaceState) {
+        window.history.replaceState(null, "", window.location.pathname);
+      }
+    } catch {
+      /* history may be unavailable in tests */
+    }
+    void (async () => {
+      try {
+        const res = await api.post<InvitationInfo>("/api/auth/invitation/validate", { token });
+        if (!alive) return;
+        setInfo(res);
+        if (res.email) setEmail(res.email);
+      } catch (err) {
+        if (!alive) return;
+        setInfo({
+          valid: false,
+          status: "invalid",
+          message: err instanceof ApiError ? err.message : "Could not check this invitation.",
+        });
+      } finally {
+        if (alive) setChecking(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [token]);
+
+  const accept = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const body = user
+        ? { token }
+        : {
+            token,
+            ...(info?.email ? {} : { email }),
+            name,
+            password,
+          };
+      const res = await api.post<{
+        user: UserDto;
+        emailVerification?: { sent: boolean; emailConfigured: boolean; reason?: string };
+      }>("/api/auth/accept-invitation", body);
+      setUser(res.user);
+      if (res.user.emailVerified === false) {
+        storeVerificationStatus({
+          email: res.user.email,
+          sent: res.emailVerification?.sent ?? false,
+          emailConfigured: res.emailVerification?.emailConfigured ?? false,
+          reason: res.emailVerification?.reason,
+        });
+        window.location.assign(`/verify-email-pending?returnTo=${encodeURIComponent(returnTo)}`);
+        return;
+      }
+      window.location.assign(returnTo);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not reach Intel. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const shell = (children: React.ReactNode) => (
+    <div className="flex min-h-screen flex-col items-center justify-center px-4 py-10">
+      <div className="w-full max-w-md">
+        <Link to="/" className="mb-6 inline-flex items-center" aria-label="Intel home">
+          <LogoHorizontal className="text-2xl" />
+        </Link>
+        <div className="panel p-6">{children}</div>
+      </div>
+    </div>
+  );
+
+  if (checking) return shell(<p className="text-sm text-haze">Checking your invitation…</p>);
+
+  if (!info?.valid) {
+    return shell(
+      <>
+        <h1 className="text-xl font-semibold text-mist">Invitation unavailable</h1>
+        <p className="mt-2 text-sm text-haze">
+          {info?.message ?? "This invitation link is not valid, expired, revoked or already used."}
+        </p>
+        <Link to="/auth" className="mt-4 inline-block text-sm text-accent hover:underline">
+          Go to sign in
+        </Link>
+      </>,
+    );
+  }
+
+  return shell(
+    <>
+      <h1 className="text-xl font-semibold text-mist">Accept your invitation</h1>
+      <p className="mt-1 text-sm text-haze">
+        {info.label ? `${info.label} · ` : ""}
+        {info.complimentaryAccess
+          ? info.complimentaryDays && info.complimentaryDays > 0
+            ? `Complimentary access for ${info.complimentaryDays} day${info.complimentaryDays === 1 ? "" : "s"}.`
+            : "Complimentary access with no expiry."
+          : "Free account access."}
+      </p>
+      <p className="mt-1 text-xs text-haze">This single-use invitation expires {new Date(info.expiresAt ?? Date.now()).toLocaleString()}.</p>
+      <form onSubmit={accept} className="mt-5 space-y-4">
+        <ErrorBanner message={error} />
+        {user ? (
+          <div className="rounded-md border border-line bg-ink-900/60 px-3 py-2.5 text-sm text-haze">
+            Signed in as <strong className="font-medium text-mist">{user.email}</strong>. Accepting will attach this
+            invitation to your current account. You can sign out first to use a different account.
+          </div>
+        ) : (
+          <>
+            {info.email ? (
+              <div className="space-y-1.5">
+                <div className="label-caps">Invitation email</div>
+                <div className="rounded-md border border-line bg-ink-900/60 px-3 py-2 text-sm text-mist">
+                  {info.email}
+                </div>
+              </div>
+            ) : (
+              <Field label="Email" hint="Use the address you want on your account.">
+                <Input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                  autoComplete="email"
+                  maxLength={254}
+                />
+              </Field>
+            )}
+            <Field label="Your name">
+              <Input value={name} onChange={(e) => setName(e.target.value)} required autoComplete="name" maxLength={120} />
+            </Field>
+            <Field
+              label="Password"
+              hint={info.email ? "Enter your existing password, or choose one to create the account." : "Make it at least 8 characters long."}
+            >
+              <PasswordInput
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                autoComplete="new-password"
+                minLength={8}
+                maxLength={200}
+              />
+            </Field>
+          </>
+        )}
+        <Button type="submit" disabled={busy} className="w-full">
+          {busy ? "Please wait…" : "Accept invitation"}
+        </Button>
+      </form>
+    </>,
   );
 }
 

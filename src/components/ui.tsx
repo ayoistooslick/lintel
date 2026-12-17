@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
-import { Loader2, TriangleAlert, X } from "lucide-react";
+import { Eye, EyeOff, Loader2, TriangleAlert, X } from "lucide-react";
 
 export function Button({
   variant = "primary",
@@ -65,6 +65,32 @@ export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
       className={`w-full rounded-md border border-line-strong bg-ink-900 px-3 py-2 text-sm text-mist placeholder:text-faint focus:border-focus focus:outline-none ${className}`}
       {...rest}
     />
+  );
+}
+
+export function PasswordInput({ className = "", ...rest }: InputHTMLAttributes<HTMLInputElement>) {
+  const [visible, setVisible] = useState(false);
+  const id = useId();
+  return (
+    <div className="relative">
+      <input
+        id={id}
+        {...rest}
+        type={visible ? "text" : "password"}
+        className={`w-full rounded-md border border-line-strong bg-ink-900 px-3 py-2 pr-10 text-sm text-mist placeholder:text-faint focus:border-focus focus:outline-none ${className}`}
+      />
+      <button
+        type="button"
+        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-md text-haze transition-colors hover:text-mist focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus"
+        onClick={() => setVisible((value) => !value)}
+        aria-label={visible ? "Hide password" : "Show password"}
+        aria-controls={id}
+        aria-pressed={visible}
+        title={visible ? "Hide password" : "Show password"}
+      >
+        {visible ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+      </button>
+    </div>
   );
 }
 

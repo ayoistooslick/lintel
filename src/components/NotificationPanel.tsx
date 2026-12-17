@@ -159,11 +159,11 @@ export function NotificationPanel({ compact = false }: { compact?: boolean }) {
             <div className="text-sm font-medium text-mist">Browser notifications</div>
             <p className="mt-0.5 text-xs leading-relaxed text-haze">
               {!state.supported
-                ? "This browser does not support notifications. You will still see notices inside Lintel."
+                ? "This browser does not support notifications. You will still see notices inside Intel."
                 : permission === "denied"
                   ? "Notifications are blocked in your browser settings. In-app notices still work."
                   : isGranted
-                    ? "Tournament, assistant, expiry and billing updates can reach you when Lintel is in the background."
+                    ? "Tournament, assistant, expiry and billing updates can reach you when Intel is in the background."
                     : "Get notified when a tournament is ready, something fails, an assistant reply arrives, or a Free tournament is about to expire."}
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-2">

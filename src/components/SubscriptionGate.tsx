@@ -134,7 +134,7 @@ export function SubscriptionGateProvider({ children }: { children: ReactNode }) 
       setCheckNote(
         next
           ? "Still not active. If you just paid, Paystack may need a few seconds; check again, or open Billing."
-          : "Could not reach Lintel. Check your connection and try again.",
+          : "Could not reach Intel. Check your connection and try again.",
       );
     }
   }, [subscription]);
@@ -259,7 +259,7 @@ export function SubscriptionGateProvider({ children }: { children: ReactNode }) 
               </div>
 
               <div>
-                <div className="label-caps">What Lintel Pro unlocks</div>
+                <div className="label-caps">What Intel Pro unlocks</div>
                 <ul className="mt-2 space-y-1.5">
                   {SUBSCRIPTION_BENEFITS.map((benefit) => (
                     <li key={benefit} className="flex items-start gap-2 text-sm text-haze">

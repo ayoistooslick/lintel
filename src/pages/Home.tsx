@@ -96,7 +96,7 @@ export function HomePage() {
   );
   const processing = list.filter((i) => i.status === "deploying" || i.status === "deleting");
   const instanceName = (id: string | null) =>
-    list.find((i) => i.id === id)?.name ?? (id ? "a deleted tournament" : "Lintel");
+    list.find((i) => i.id === id)?.name ?? (id ? "a deleted tournament" : "Intel");
 
   const doneCount = steps.filter((step) => checklist[step.key]).length;
   const entitlements = subscription.access?.entitlements;

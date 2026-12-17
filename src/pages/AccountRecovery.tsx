@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { LogoHorizontal } from "../components/Logo";
-import { Button, ErrorBanner, Field, Input, SuccessBanner } from "../components/ui";
+import { Button, ErrorBanner, Field, Input, PasswordInput, SuccessBanner } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 
 function PublicShell({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-md">
-        <Link to="/" className="mb-6 inline-flex items-center text-mist" aria-label="Lintel home">
-          <LogoHorizontal className="h-6 w-auto" />
+        <Link to="/" className="mb-6 inline-flex items-center" aria-label="Intel home">
+          <LogoHorizontal className="text-2xl" />
         </Link>
         <div className="panel p-6">
           <h1 className="text-xl font-semibold text-mist">{title}</h1>
@@ -44,7 +44,7 @@ export function ForgotPasswordPage() {
       const res = await api.post<{ message?: string }>("/api/auth/forgot-password", { email });
       setSent(res.message ?? "If an account exists for that address, a password reset link has been sent.");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not reach Lintel. Check your connection and try again.");
+      setError(err instanceof ApiError ? err.message : "Could not reach Intel. Check your connection and try again.");
     } finally {
       setBusy(false);
     }
@@ -98,7 +98,7 @@ export function ResetPasswordPage() {
       await api.post("/api/auth/reset-password", { token, password });
       setDone(true);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not reach Lintel. Check your connection and try again.");
+      setError(err instanceof ApiError ? err.message : "Could not reach Intel. Check your connection and try again.");
     } finally {
       setBusy(false);
     }
@@ -134,8 +134,7 @@ export function ResetPasswordPage() {
       <form onSubmit={submit} className="space-y-4">
         <ErrorBanner message={error} />
         <Field label="New password" hint="At least 8 characters.">
-          <Input
-            type="password"
+          <PasswordInput
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
@@ -145,8 +144,7 @@ export function ResetPasswordPage() {
           />
         </Field>
         <Field label="Confirm new password">
-          <Input
-            type="password"
+          <PasswordInput
             value={confirm}
             onChange={(e) => setConfirm(e.target.value)}
             required

@@ -1,24 +1,26 @@
 import { z } from "zod";
-import crypto from "node:crypto";
 import type { Hono } from "hono";
 import { getDb, now, transaction } from "../db";
 import { hashPassword, hashToken, verifyPassword } from "../lib/crypto";
 import { newId, randomToken } from "../lib/ids";
-import { AppError, badRequest, conflict, notFound, serviceUnavailable, unauthorized, validationFailed } from "../lib/errors";
+import { AppError, badRequest, conflict, forbidden, notFound, serviceUnavailable, unauthorized, validationFailed } from "../lib/errors";
 import { createLogger } from "../lib/logger";
 import { rateLimit } from "../lib/ratelimit";
 import { recordAudit } from "../lib/audit";
 import { clientIp, type AppEnv } from "../http/app";
-import { currentUser, emailSchema, parseBody, passwordSchema } from "../lib/guards";
+import { emailSchema, parseBody, passwordSchema } from "../lib/guards";
 import { emailConfigured, emailLayout, publicAppUrl, sendTransactionalEmail } from "../email/service";
 import {
   SESSION_COOKIE,
   clearSessionCookie,
   createSession,
+  effectiveAccountStatus,
   revokeSession,
   sessionCookie,
   type UserRow,
 } from "./sessions";
+import { applyComplimentaryGrant } from "../billing/grants";
+import { parseRestrictions } from "../../shared/permissions";
 
 const log = createLogger("auth");
 
@@ -48,6 +50,9 @@ export function toUserDto(user: UserRow) {
     plan: user.plan ?? "free",
     emailVerified: Boolean(user.email_verified_at),
     emailVerifiedAt: user.email_verified_at ?? null,
+    accountStatus: effectiveAccountStatus(user),
+    suspendedUntil: effectiveAccountStatus(user) === "suspended" ? (user.suspended_until ?? null) : null,
+    restrictions: parseRestrictions(user.restrictions),
   };
 }
 
@@ -74,6 +79,13 @@ const emailOnlySchema = z.object({
 const resetPasswordSchema = z.object({
   token: z.string().trim().min(1, "Token is required").max(256),
   password: passwordSchema,
+});
+
+const acceptInvitationSchema = z.object({
+  token: z.string().trim().min(1, "Token is required").max(256),
+  email: emailSchema.optional(),
+  name: z.string().trim().min(1, "Name is required").max(120).optional(),
+  password: z.string().min(8, "Password must be at least 8 characters").max(200).optional(),
 });
 
 function isUniqueViolation(err: unknown): boolean {
@@ -121,22 +133,22 @@ async function issueAuthToken(userId: string, purpose: TokenPurpose, ttlMs: numb
   return rawToken;
 }
 
-async function sendVerificationEmail(user: UserRow): Promise<{ sent: boolean; reason?: string }> {
+export async function sendVerificationEmail(user: UserRow): Promise<{ sent: boolean; reason?: string }> {
   if (!emailConfigured()) return { sent: false, reason: "not_configured" };
   const token = await issueAuthToken(user.id, "email_verification", VERIFICATION_TOKEN_TTL_MS);
   const link = `${publicAppUrl()}/verify-email?token=${encodeURIComponent(token)}`;
   const content = emailLayout({
-    heading: "Verify your Lintel email address",
+    heading: "Verify your Intel email address",
     body: [
       `Hello ${user.name || "there"},`,
-      "Confirm that this email address belongs to your Lintel account. This link works once and expires in 24 hours.",
+      "Confirm that this email address belongs to your Intel account. This link works once and expires in 24 hours.",
     ],
     actionLabel: "Verify email address",
     actionUrl: link,
   });
   const result = await sendTransactionalEmail({
     to: user.email,
-    subject: "Verify your Lintel email address",
+    subject: "Verify your Intel email address",
     ...content,
   });
   return result.sent ? { sent: true } : { sent: false, reason: result.reason ?? "delivery_failed" };
@@ -147,7 +159,7 @@ async function sendPasswordResetEmail(user: UserRow): Promise<{ sent: boolean; r
   const token = await issueAuthToken(user.id, "password_reset", PASSWORD_RESET_TTL_MS);
   const link = `${publicAppUrl()}/reset-password?token=${encodeURIComponent(token)}`;
   const content = emailLayout({
-    heading: "Reset your Lintel password",
+    heading: "Reset your Intel password",
     body: [
       `Hello ${user.name || "there"},`,
       "Use this link to choose a new password. It works once and expires in 30 minutes. Your existing sessions will be signed out.",
@@ -157,7 +169,7 @@ async function sendPasswordResetEmail(user: UserRow): Promise<{ sent: boolean; r
   });
   const result = await sendTransactionalEmail({
     to: user.email,
-    subject: "Reset your Lintel password",
+    subject: "Reset your Intel password",
     ...content,
   });
   return result.sent ? { sent: true } : { sent: false, reason: result.reason ?? "delivery_failed" };
@@ -437,7 +449,20 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
       });
       throw unauthorized("Invalid email or password");
     }
-    if (user.disabled) throw unauthorized("This account has been disabled");
+    const status = effectiveAccountStatus(user);
+    if (status === "banned") {
+      throw new AppError("account_banned", "This account has been banned.", {
+        accountStatus: status,
+        reason: user.status_reason || undefined,
+      });
+    }
+    if (status === "suspended") {
+      throw new AppError("account_suspended", "This account is temporarily suspended.", {
+        accountStatus: status,
+        suspendedUntil: user.suspended_until ?? null,
+        reason: user.status_reason || undefined,
+      });
+    }
 
     const { token } = await createSession(user.id, c.req.header("user-agent") ?? "");
     recordAudit({
@@ -468,75 +493,217 @@ export function registerAuthRoutes(app: Hono<AppEnv>) {
   });
 
   app.get("/api/auth/me", (c) => {
-    const user = currentUser(c);
+    // The pending-verification UI needs to know who is signed in, so /me is
+    // the one normal endpoint that accepts an unverified session. Banned and
+    // suspended accounts still fail closed.
+    const user = c.get("user");
+    if (!user) throw unauthorized();
+    const status = effectiveAccountStatus(user);
+    if (status === "banned") {
+      throw new AppError("account_banned", "This account has been banned.", { accountStatus: status });
+    }
+    if (status === "suspended") {
+      throw new AppError("account_suspended", "This account is temporarily suspended.", {
+        accountStatus: status,
+        suspendedUntil: user.suspended_until ?? null,
+      });
+    }
     return c.json({ user: toUserDto(user) });
   });
 
-  app.post("/api/auth/accept-invitation", async (c) => {
-    const body = await c.req.json().catch(() => ({}));
-    const token = String(body?.token ?? c.req.query("token") ?? "");
-    const name = String(body?.name ?? "").trim();
-    const password = String(body?.password ?? "");
-    if (!token) throw badRequest("invitation token is required");
-    if (name.length < 1) throw validationFailed("Name is required");
-    if (password.length < 8) throw validationFailed("Password must be at least 8 characters");
-    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-    const email = await getDb().get<{ email: string }>("SELECT email FROM invitations WHERE token_hash = ?", tokenHash);
-    if (!email) throw notFound("Invitation not found");
-    // create user
-    const id = newId("usr");
+  app.post("/api/auth/invitation/validate", async (c) => {
+    const body = parseBody(tokenSchema, await c.req.json().catch(() => ({})));
+    const tokenHash = hashToken(body.token);
+    const inv = await getDb().get<{
+      email: string;
+      label: string;
+      expires_at: number;
+      used_at: number | null;
+      revoked_at: number | null;
+      complimentary_days: number;
+      complimentary_access: number;
+    }>(
+      "SELECT email, label, expires_at, used_at, revoked_at, complimentary_days, complimentary_access FROM invitations WHERE token_hash = ?",
+      tokenHash,
+    );
+    if (!inv) return c.json({ valid: false, status: "invalid", message: "This invitation link is not valid." });
     const ts = now();
-    await transaction(async (tx) => {
+    if (inv.revoked_at) {
+      return c.json({ valid: false, status: "revoked", message: "This invitation has been revoked." });
+    }
+    if (inv.used_at) {
+      return c.json({ valid: false, status: "accepted", message: "This invitation has already been used." });
+    }
+    if (Number(inv.expires_at) <= ts) {
+      return c.json({ valid: false, status: "expired", message: "This invitation has expired." });
+    }
+    return c.json({
+      valid: true,
+      status: "pending",
+      email: inv.email || null,
+      label: inv.label || "",
+      expiresAt: inv.expires_at,
+      complimentaryDays: Number(inv.complimentary_days ?? 0),
+      complimentaryAccess: Number(inv.complimentary_access ?? 1) === 1,
+    });
+  });
+
+  app.post("/api/auth/accept-invitation", async (c) => {
+    const ip = clientIp(c);
+    enforceRateLimit(`accept-invitation:${ip}`, 12, 10 * 60_000, "Too many invitation attempts, try again later");
+    const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const body = parseBody(acceptInvitationSchema, {
+      ...rawBody,
+      token: rawBody?.token ?? c.req.query("token") ?? "",
+    });
+    const tokenHash = hashToken(body.token);
+    const ts = now();
+    const sessionUser = c.get("user");
+    if (sessionUser) {
+      const sessionStatus = effectiveAccountStatus(sessionUser);
+      if (sessionStatus !== "active") throw forbidden("This account cannot accept an invitation");
+    }
+
+    const result = await transaction(async (tx) => {
       await tx.run("SELECT pg_advisory_xact_lock(hashtext(?))", `lintel-invitation:${tokenHash}`);
-      const inv = await tx.get<any>("SELECT * FROM invitations WHERE token_hash = ?", tokenHash);
+      const inv = await tx.get<{
+        id: string;
+        email: string;
+        label: string;
+        token_hash: string;
+        created_by: string | null;
+        expires_at: number;
+        used_at: number | null;
+        revoked_at: number | null;
+        complimentary_days: number;
+        complimentary_access: number;
+        complimentary_reason: string;
+      }>("SELECT * FROM invitations WHERE token_hash = ?", tokenHash);
       if (!inv) throw notFound("Invitation not found");
       if (inv.used_at) throw conflict("This invitation has already been used");
-      if (Number(inv.expires_at) < ts) throw conflict("This invitation has expired");
+      if (inv.revoked_at) throw conflict("This invitation has been revoked");
+      if (Number(inv.expires_at) <= ts) throw conflict("This invitation has expired");
+
+      const boundEmail = String(inv.email ?? "").trim().toLowerCase() || null;
+      let user: UserRow | null = null;
+      let created = false;
+      if (sessionUser) {
+        if (boundEmail && sessionUser.email.toLowerCase() !== boundEmail) {
+          throw forbidden("This invitation was sent to a different email address");
+        }
+        user = (await tx.get<UserRow>("SELECT * FROM users WHERE id = ?", sessionUser.id)) ?? null;
+      } else {
+        const email = boundEmail ?? body.email?.trim().toLowerCase() ?? "";
+        if (!email) throw validationFailed("Email is required for this invitation");
+        if (boundEmail && body.email && body.email.trim().toLowerCase() !== boundEmail) {
+          throw validationFailed("This invitation was sent to a different email address");
+        }
+        const password = body.password ?? "";
+        if (password.length < 8) throw validationFailed("Password must be at least 8 characters");
+        const existing = await tx.get<UserRow>(
+          "SELECT * FROM users WHERE lower(email) = ? ORDER BY created_at ASC LIMIT 1",
+          email,
+        );
+        if (existing) {
+          // Safely associate an existing account only after proving its password.
+          if (!verifyPassword(password, existing.password_hash)) {
+            throw unauthorized("Enter the password for the existing account to accept this invitation");
+          }
+          const status = effectiveAccountStatus(existing);
+          if (status !== "active") throw forbidden("This account cannot accept an invitation");
+          user = existing;
+        } else {
+          const name = body.name?.trim() ?? "";
+          if (!name) throw validationFailed("Name is required");
+          const id = newId("usr");
+          await tx.run(
+            `INSERT INTO users
+               (id, email, name, password_hash, role, disabled, created_at, updated_at, plan, email_verified_at, account_status, status_updated_at)
+             VALUES (?, ?, ?, ?, 'user', 0, ?, ?, 'free', NULL, 'active', ?)`,
+            id,
+            email,
+            name,
+            hashPassword(password),
+            ts,
+            ts,
+            ts,
+          );
+          user = await tx.get<UserRow>("SELECT * FROM users WHERE id = ?", id);
+          created = true;
+        }
+      }
+      if (!user) throw notFound("Account not found");
+      const status = effectiveAccountStatus(user);
+      if (status !== "active") throw forbidden("This account cannot accept an invitation");
+
       await tx.run(
-        `INSERT INTO users (id, email, name, password_hash, role, disabled, created_at, updated_at, email_verified_at, plan)
-         VALUES (?, ?, ?, ?, 'user', 0, ?, ?, ?, 'free')`,
-        id,
-        String(inv.email),
-        name,
-        hashPassword(password),
+        "UPDATE invitations SET used_at = ?, used_by_user_id = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL",
         ts,
-        ts,
-        ts,
-      );
-      await tx.run(
-        "UPDATE invitations SET used_at = ?, used_by_user_id = ? WHERE id = ? AND used_at IS NULL",
-        ts,
-        id,
+        user.id,
         inv.id,
       );
-      const days = Number(inv.complimentary_days ?? 0);
-      if (days > 0) {
-        const grantedBy = inv.created_by;
-        const grantExpires = ts + days * 24 * 60 * 60 * 1000;
-        const periodEnd = grantExpires;
-        await tx.run(
-          `INSERT INTO billing_subscriptions
-            (id, user_id, plan_id, currency, amount_minor, status, current_period_start, current_period_end, next_payment_date,
-             cancel_at_period_end, created_at, updated_at, source, granted_by, granted_at, grant_expires_at, grant_reason)
-           VALUES (?, ?, NULL, 'NGN', 0, 'active', ?, ?, ?, 0, ?, ?, 'complimentary', ?, ?, ?, ?)`,
-          `sub_${id}`,
-          id,
-          ts,
-          periodEnd,
-          periodEnd,
-          ts,
-          ts,
-          grantedBy,
-          ts,
-          grantExpires,
-          String(inv.complimentary_reason ?? "sibling testing"),
-        );
+      let expiresAt: number | null = null;
+      if (Number(inv.complimentary_access ?? 1) === 1) {
+        const grant = await applyComplimentaryGrant(tx, {
+          userId: user.id,
+          grantedBy: inv.created_by,
+          days: Number(inv.complimentary_days ?? 0),
+          reason: inv.complimentary_reason || inv.label || "Invitation complimentary access",
+          nowMs: ts,
+        });
+        expiresAt = grant.expiresAt;
       }
+      return {
+        userId: user.id,
+        created,
+        invitationId: inv.id,
+        complimentaryDays: Number(inv.complimentary_days ?? 0),
+        expiresAt,
+      };
     });
-    const { token: sessionToken } = await createSession(id, c.req.header("user-agent") ?? "");
-    const user = await getDb().get<UserRow>("SELECT * FROM users WHERE id = ?", id);
-    c.header("Set-Cookie", sessionCookie(sessionToken));
-    return c.json({ user: toUserDto(user!), complimentaryDays: Number((await getDb().get<{ complimentary_days: number }>("SELECT complimentary_days FROM invitations WHERE token_hash = ?", tokenHash))?.complimentary_days ?? 0) }, 201);
+
+    const fresh = await getDb().get<UserRow>("SELECT * FROM users WHERE id = ?", result.userId);
+    if (!sessionUser) {
+      const session = await createSession(result.userId, c.req.header("user-agent") ?? "");
+      c.header("Set-Cookie", sessionCookie(session.token));
+    }
+    let verification: { sent: boolean; emailConfigured: boolean; reason?: string } = {
+      sent: false,
+      emailConfigured: emailConfigured(),
+    };
+    if (fresh && !fresh.email_verified_at) {
+      const sent = await sendVerificationEmail(fresh);
+      verification = {
+        sent: sent.sent,
+        emailConfigured: emailConfigured(),
+        reason: sent.sent ? undefined : sent.reason ?? "delivery_failed",
+      };
+    }
+    recordAudit({
+      actorId: result.userId,
+      actorEmail: fresh?.email ?? "",
+      action: "auth.invitation_accepted",
+      targetType: "invitation",
+      targetId: result.invitationId,
+      ip,
+      meta: {
+        userId: result.userId,
+        created: result.created,
+        complimentaryDays: result.complimentaryDays,
+        expiresAt: result.expiresAt,
+        verificationSent: verification.sent,
+      },
+    });
+    return c.json(
+      {
+        user: toUserDto(fresh!),
+        created: result.created,
+        complimentaryDays: result.complimentaryDays,
+        entitlementExpiresAt: result.expiresAt,
+        emailVerification: verification,
+      },
+      201,
+    );
   });
 }
 

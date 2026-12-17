@@ -234,6 +234,14 @@ describe("release e2e: Free, Weekly and Monthly billing and tournament ownership
       cookie: (user.headers.get("set-cookie") ?? "").split(";")[0]!,
       role: "admin",
     };
+    // New accounts must prove their email address before using normal APIs.
+    const verifyEmail = emails.find((m) => m.to === owner.email && m.subject.toLowerCase().includes("verify"))!;
+    expect(verifyEmail).toBeTruthy();
+    const verify = await api(app, "POST", "/api/auth/verify-email", {
+      body: { token: tokenFromEmail(verifyEmail, "verify-email") },
+      headers: { "x-forwarded-for": "10.91.0.09" },
+    });
+    expect(verify.status).toBe(200);
 
     // Free plan: one living tournament, 48-hour expiry. Record the first
     // tournament through the real service; the public API then refuses a

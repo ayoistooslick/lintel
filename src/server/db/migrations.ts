@@ -523,4 +523,33 @@ CREATE INDEX IF NOT EXISTS idx_expiry_reminders_due ON instance_expiry_reminders
 CREATE INDEX IF NOT EXISTS idx_expiry_reminders_user ON instance_expiry_reminders(user_id, status);
 `,
   },
+  {
+    version: 9,
+    name: "account_verification_and_password_recovery",
+    sql: `
+-- Single-use, expiring tokens for email verification and password recovery.
+-- Only the SHA-256 hash of the raw token is stored. Raw tokens live only in
+-- the email link handed to the account owner.
+CREATE TABLE IF NOT EXISTS auth_tokens (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  purpose    TEXT NOT NULL CHECK (purpose IN ('email_verification','password_reset')),
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at BIGINT NOT NULL,
+  used_at    BIGINT,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_user_purpose
+  ON auth_tokens(user_id, purpose, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_expires
+  ON auth_tokens(expires_at);
+
+-- Existing accounts were created before email verification existed. Do not
+-- lock them out: mark them verified from their original creation time. New
+-- registrations leave email_verified_at NULL until the owner proves control.
+UPDATE users
+SET email_verified_at = COALESCE(email_verified_at, created_at)
+WHERE email_verified_at IS NULL;
+`,
+  },
 ];

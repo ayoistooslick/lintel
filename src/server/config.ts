@@ -226,6 +226,17 @@ export const config = {
   paystackPublicKey: (process.env.PAYSTACK_PUBLIC_KEY ?? "").trim(),
   paystackWebhookSecret: (process.env.PAYSTACK_WEBHOOK_SECRET ?? "").trim(),
   /**
+   * Transactional email for verification and password recovery. Resend's HTTP
+   * API is used when RESEND_API_KEY and LINTEL_EMAIL_FROM are present. Without
+   * both, no provider is configured and the API reports that honestly instead
+   * of claiming an email was sent.
+   */
+  emailProvider: (process.env.LINTEL_EMAIL_PROVIDER ?? "").trim().toLowerCase(),
+  resendApiKey: (process.env.RESEND_API_KEY ?? "").trim(),
+  emailFrom: (process.env.LINTEL_EMAIL_FROM ?? process.env.EMAIL_FROM ?? "").trim(),
+  emailReplyTo: (process.env.LINTEL_EMAIL_REPLY_TO ?? process.env.EMAIL_REPLY_TO ?? "").trim(),
+  emailBaseUrl: (process.env.LINTEL_EMAIL_BASE_URL ?? "").trim(),
+  /**
    * Optional explicit Web Push VAPID keys. When these are empty, Lintel derives
    * a stable P-256 key pair from the master secret (never a hardcoded secret).
    */

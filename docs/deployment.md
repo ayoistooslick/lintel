@@ -8,7 +8,20 @@ The intended stack:
 | Backend | Render (Docker) | `bun src/server/index.ts` plus the Tabbycat child processes it starts |
 | Metadata database | Neon PostgreSQL | Accounts, sessions, tournaments, jobs, backups, uploads |
 | Tournament databases | PostgreSQL (`LINTEL_PG_*`) | One database per tournament |
-| Files | Neon Object Storage (S3) or the Render disk | CSV uploads, chat attachments, backup archives |
+| Files | S3-compatible object storage (Neon Object Storage or equivalent) | CSV uploads, chat attachments, backup archives |
+| Email | Resend HTTP API | Email verification and password recovery links |
+
+The current production pair is:
+
+- **Render backend:** service `lintel-api`, Docker, free plan, hostname
+  `lintel-api-m9iw.onrender.com`. `LINTEL_DATA_DIR=/tmp/lintel`; there is no
+  persistent disk.
+- **Vercel frontend:** project alias `lintel-ayoistooslicks-projects.vercel.app`.
+  `vercel.json` rewrites `/api/*` and `/t/*` to the Render service above.
+- **Neon:** PostgreSQL metadata database, with a pooled URL for requests and a
+  direct URL for migrations.
+- **Tournament PostgreSQL:** external cluster reached through `LINTEL_PG_*`; one
+  `lintel_<instanceId>` database per tournament.
 
 Nothing in this repository contains a secret. Everything below is configured in
 the Vercel, Render or Neon dashboards.
@@ -124,6 +137,38 @@ has no tournament PostgreSQL: sign-in and downloads still work, hosting does
 not. The process deliberately stays "alive" in that state so the operator can
 sign in and read the diagnosis.
 
+### Payments, email, notifications and legal pages
+
+- **Paystack:** set `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY` and
+  `PAYSTACK_WEBHOOK_SECRET` on Render. The public checkout flow is NGN card
+  payment for Weekly (₦5,000 / 7 days) and Monthly (₦15,000 / month). The
+  optional USD plan is not offered unless the Paystack business is approved for
+  USD settlement. Add the Paystack webhook URL
+  `https://<public-site>/api/webhooks/paystack` in the Paystack dashboard. The
+  handlers are `/api/webhooks/paystack`, `/api/billing/webhook` and
+  `/api/paystack/webhook`. Only a verified Paystack API response or a correctly
+  signed webhook can activate a subscription; a browser callback or query string
+  never grants access. Duplicate webhook events are recorded by event id and
+  ignored.
+- **Transactional email:** set `LINTEL_EMAIL_PROVIDER=resend`,
+  `RESEND_API_KEY` and `LINTEL_EMAIL_FROM` (verified sender on a domain in
+  Resend). Lintel uses the Resend HTTP API for single-use verification links
+  (24-hour lifetime) and password-reset links (30-minute lifetime). If the
+  provider is not configured, the API returns a clear `email_not_configured`
+  error instead of claiming delivery. Existing accounts are marked verified by
+  migration 9 and are not locked out.
+- **Web Push:** set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT`
+  for a fixed key pair, or leave them unset to derive a stable pair from
+  `LINTEL_SECRET_KEY`. Changing `LINTEL_SECRET_KEY` invalidates existing derived
+  push subscriptions and sessions; set explicit VAPID keys to keep push stable
+  across a secret rotation.
+- **Support and legal:** `/support` shows the existing Paystack support link
+  (`https://paystack.shop/pay/supp-lintel`) for voluntary contributions, which
+  are separate from subscriptions. `/privacy`, `/terms` and `/billing-policy`
+  are public. Their text flags the owner-supplied legal entity, address,
+  privacy contact and governing jurisdiction that must be completed before
+  public launch.
+
 ### CORS and proxies
 
 Lintel does not enable CORS. The frontend reaches it through the Vercel rewrite,
@@ -181,8 +226,10 @@ Notes:
 
 See [docs/storage.md](storage.md) for the inventory, the `LINTEL_S3_*`
 variables, Neon Object Storage's regions/limits, and the upgrade path for
-existing data. With `LINTEL_STORAGE_DRIVER=local`, uploads and backups live on
-the Render disk instead.
+existing data. Production must use `LINTEL_STORAGE_DRIVER=s3`: Render Free has
+no persistent disk, so the `local` driver would lose uploads and backups on a
+restart. A self-hosted deployment with a persistent volume may opt into local
+storage with `LINTEL_ALLOW_LOCAL_STORAGE=1`.
 
 ## 6. Environment variables
 
@@ -190,8 +237,8 @@ the Render disk instead.
 | --- | --- | --- | --- |
 | `PORT` | HTTP port. Render supplies it. | Set by host | Render |
 | `LINTEL_BASE_URL` | Public URL in the browser's bar, used for links and CSRF. | Yes | Render |
-| `LINTEL_SECRET_KEY` | ≥16 chars. Signs sessions and derives the local PostgreSQL role password. | Yes in production | Render |
-| `LINTEL_DATA_DIR` | Rebuildable tournament files, logs, staging. | No | Render |
+| `LINTEL_SECRET_KEY` | ≥16 chars. Signs sessions and derives keys, including fallback VAPID keys. | Yes in production | Render |
+| `LINTEL_DATA_DIR` | Rebuildable tournament files, logs, staging. Production uses `/tmp/lintel`. | No | Render |
 | `LINTEL_APP_DATABASE_URL` | Pooled PostgreSQL URL for all Lintel metadata. | Yes | Render |
 | `LINTEL_APP_DATABASE_URL_DIRECT` | Direct PostgreSQL URL for migrations/provisioning. | Yes | Render |
 | `LINTEL_PG_HOST` / `_PORT` / `_USER` / `_PASSWORD` | Tournament PostgreSQL, direct connection. | For hosting | Render |
@@ -200,7 +247,12 @@ the Render disk instead.
 | `LINTEL_STORAGE_DRIVER` | `local` (default) or `s3`. | No | Render |
 | `LINTEL_S3_ENDPOINT` / `_REGION` / `_BUCKET` / `_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` | S3-compatible object storage. | With `s3` | Render |
 | `LINTEL_STORAGE_PREFIX` | Optional key prefix, e.g. `production`. | No | Render |
-| `LINTEL_SUPPORT_URL` | Optional external payment page for `/support`. The OPay details are built in. | No | Render |
+| `PAYSTACK_SECRET_KEY` / `PAYSTACK_PUBLIC_KEY` / `PAYSTACK_WEBHOOK_SECRET` | Paystack API and webhook signing. Use test keys in staging. | For paid plans | Render |
+| `LINTEL_EMAIL_PROVIDER` / `RESEND_API_KEY` / `LINTEL_EMAIL_FROM` / `LINTEL_EMAIL_REPLY_TO` | Transactional email for verification and password recovery. Provider and sender are required for delivery. | For email | Render |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Explicit Web Push keys; otherwise derived from `LINTEL_SECRET_KEY`. | No | Render |
+| `LINTEL_TOURNAMENT_DOMAIN` | Wildcard tournament hostname. | No | Render |
+| `LINTEL_DISCORD_INVITE_URL` | Discord invitation. | No | Render |
+| `LINTEL_SUPPORT_URL` | Optional override for the external support link. The built-in link is `https://paystack.shop/pay/supp-lintel`. | No | Render |
 | `LINTEL_TOURNAMENT_DOMAIN` | Wildcard domain for tournament hostnames (`<slug>.example.com`). Default `lintel.goldens.dev`. | No | Render |
 | `LINTEL_DISCORD_INVITE_URL` | Discord invitation. Only `https://discord.gg/...` or `https://discord.com/invite/...`. | No | Render |
 | `LINTEL_TRUSTED_PROXIES` | Proxies whose `X-Forwarded-For` may be believed (IPs or CIDR). | Recommended | Render |

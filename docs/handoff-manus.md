@@ -34,25 +34,30 @@ See `docs/deployment.md` §1 for why these are not optional.
 
 ## 2. Deploy the backend on Render
 
-1. Create a Web Service from the repository, runtime **Docker**.
-2. Attach a disk: mount path `/var/lib/lintel`, 10 GB or more.
+1. Create a Web Service from the repository, runtime **Docker** (or use the
+   `render.yaml` blueprint, service name `lintel-api`, free plan).
+2. Use **no persistent disk**. `render.yaml` sets `LINTEL_DATA_DIR=/tmp/lintel`.
+   Durable state is in Neon and S3-compatible storage; the image contains the
+   prebuilt Tabbycat release at `/opt/lintel-tabbycat`.
 3. Health check path: `/api/health`.
 4. Set the environment variables in §5 (Render dashboard → Environment).
 5. Deploy. The image installs `git`, `tar`, Python 3.11 tooling, `uv`,
    `postgresql-client`, Node/npm — Tabbycat's prepare step needs all of them.
-6. Copy the service hostname, e.g. `lintel-api.onrender.com`.
+6. The current service hostname is `lintel-api-m9iw.onrender.com` (the Vercel
+   rewrite already points at it). If you create a different service, update
+   `vercel.json` to the new hostname.
 
 ## 3. Deploy the frontend on Vercel
 
 1. Import the repository; framework **Vite**, root directory `/`.
-2. Install `bun install`; build `bun run build`; output `dist`.
-3. In `vercel.json`, replace both occurrences of
-   `REPLACE-WITH-YOUR-RENDER-SERVICE.onrender.com` with the Render hostname
-   from step 2.6. Commit that change (it is a hostname, not a secret).
-4. Deploy, then set `LINTEL_BASE_URL` on Render to the Vercel URL
-   (`https://<project>.vercel.app`) and redeploy the backend. Sessions, links
-   and the CSRF check all use this value, so it must be the address in the
-   browser's address bar.
+2. Install `bun install`; build `bun run build`; output `dist`. `vercel.json`
+   already holds these settings and rewrites `/api/*` and `/t/*` to
+   `lintel-api-m9iw.onrender.com` (the current Render service).
+3. Deploy. The current production alias is
+   `https://lintel-ayoistooslicks-projects.vercel.app`.
+4. Set `LINTEL_BASE_URL` on Render to the exact public browser origin (the
+   Vercel production alias or custom domain) and redeploy the backend.
+   Sessions, email links and the CSRF check all use this value.
 
 ## 4. Database setup
 
@@ -112,7 +117,7 @@ Required:
 | --- | --- |
 | `LINTEL_BASE_URL` | The Vercel URL, no trailing slash |
 | `LINTEL_SECRET_KEY` | A long random string (≥16 chars); `render.yaml` generates one |
-| `LINTEL_DATA_DIR` | `/var/lib/lintel` |
+| `LINTEL_DATA_DIR` | `/tmp/lintel` (rebuildable; no disk) |
 | `PORT` | `3000` (Render may override) |
 
 For hosting tournaments: `LINTEL_PG_HOST`, `LINTEL_PG_PORT`, `LINTEL_PG_USER`,
@@ -121,14 +126,27 @@ with the admin variables above.
 
 For object storage (`LINTEL_STORAGE_DRIVER=s3`): `LINTEL_S3_ENDPOINT`,
 `LINTEL_S3_REGION`, `LINTEL_S3_BUCKET`, `LINTEL_S3_ACCESS_KEY_ID`,
-`LINTEL_S3_SECRET_ACCESS_KEY`, optional `LINTEL_STORAGE_PREFIX`.
+`LINTEL_S3_SECRET_ACCESS_KEY`, optional `LINTEL_STORAGE_PREFIX`. Production
+must use `s3`; do not rely on the Render disk.
 
-Optional: `LINTEL_TRUSTED_PROXIES` (Render's private range, e.g.
-`10.0.0.0/8`, so per-IP rate limits and audit addresses are real),
-`LINTEL_AI_API_KEY` + `LINTEL_AI_BASE_URL` + `LINTEL_AI_MODEL` for the assistant,
-`LINTEL_SUPPORT_URL` for the support page's payment link, `LINTEL_MAX_INSTANCES`,
-`LINTEL_JOB_CONCURRENCY`, `LINTEL_BACKUP_RETENTION`,
-`LINTEL_SCHEDULER_ENABLED`, `LINTEL_AUTO_RESTART`.
+For payments: `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY`,
+`PAYSTACK_WEBHOOK_SECRET`. In the Paystack dashboard add webhook URL
+`https://<vercel-host>/api/webhooks/paystack`. Use test keys for staging and
+live keys only in production.
+
+For account email: `LINTEL_EMAIL_PROVIDER=resend`, `RESEND_API_KEY` and
+`LINTEL_EMAIL_FROM` (a sender verified in Resend). Optional `LINTEL_EMAIL_REPLY_TO`
+and `LINTEL_EMAIL_BASE_URL`. Without the key and sender, verification and
+password recovery endpoints return a clear `email_not_configured` error.
+
+Optional: `VAPID_PUBLIC_KEY` + `VAPID_PRIVATE_KEY` + `VAPID_SUBJECT` for fixed
+Web Push keys (otherwise derived from `LINTEL_SECRET_KEY`),
+`LINTEL_TRUSTED_PROXIES` (Render's private range, e.g. `10.0.0.0/8`, so per-IP
+rate limits and audit addresses are real), `LINTEL_AI_API_KEY` +
+`LINTEL_AI_BASE_URL` + `LINTEL_AI_MODEL` for the assistant,
+`LINTEL_SUPPORT_URL` to override the support link, `LINTEL_TOURNAMENT_DOMAIN`,
+`LINTEL_DISCORD_INVITE_URL`, `LINTEL_MAX_INSTANCES`, `LINTEL_JOB_CONCURRENCY`,
+`LINTEL_BACKUP_RETENTION`, `LINTEL_SCHEDULER_ENABLED`, `LINTEL_AUTO_RESTART`.
 
 Full table with purposes: `docs/deployment.md` §6 and `docs/environment.md`.
 
@@ -218,14 +236,19 @@ connection problem, and a restart as a restart — not as "Failed to fetch".
 
 ## 10. Remaining manual work
 
-- Replace the Render hostname placeholder in `vercel.json` and commit it.
-- Choose and enter the Render environment values; no secret is in the repository.
-- Attach the Render disk (a payment-plan feature).
+- Enter the Render environment values; no secret is in the repository.
 - Provide tournament PostgreSQL credentials and create one tournament to prove
   provisioning works.
-- Create the object storage bucket and credential.
-- Set `LINTEL_SUPPORT_URL` only if there is a real, verified payment link;
-  without it the support page deliberately shows a coming-soon state.
+- Create the object storage bucket and credential; keep `LINTEL_STORAGE_DRIVER=s3`.
+- Configure Paystack live keys and the webhook URL, then run a small real
+  checkout to prove the live account works.
+- Configure Resend: verify a sending domain, set `RESEND_API_KEY` and
+  `LINTEL_EMAIL_FROM`, then verify a test account end to end.
+- Complete the owner-supplied legal details in `/privacy`, `/terms` and
+  `/billing-policy`: legal entity name, registered address, privacy/billing
+  contact email and governing jurisdiction.
+- The existing Paystack support link (`https://paystack.shop/pay/supp-lintel`)
+  is published on `/support`; `LINTEL_SUPPORT_URL` is only an optional override.
 - Optionally set `LINTEL_AI_API_KEY` (Coarena) to enable the assistant.
 
 ## 11. Known limitations

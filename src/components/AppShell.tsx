@@ -90,6 +90,7 @@ export function AppShell() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [unread, setUnread] = useState(0);
+  const [verifyBusy, setVerifyBusy] = useState(false);
   const accountRef = useRef<HTMLDivElement | null>(null);
   const notifRef = useRef<HTMLDivElement | null>(null);
   const startedAt = useRef(Date.now());
@@ -207,6 +208,21 @@ export function AppShell() {
     await api.post("/api/auth/logout");
     setUser(null);
     navigate("/auth");
+  };
+
+  const resendVerification = async () => {
+    if (!user) return;
+    setVerifyBusy(true);
+    try {
+      await api.post("/api/auth/resend-verification", { email: user.email });
+      toast.success({ description: "If your account still needs verification, a new link is on its way." });
+    } catch (err) {
+      toast.error({
+        description: err instanceof Error ? err.message : "The verification email could not be sent. Try again later.",
+      });
+    } finally {
+      setVerifyBusy(false);
+    }
   };
 
   const isAssistant = location.pathname === "/assistant";
@@ -377,6 +393,24 @@ export function AppShell() {
           ))}
         </nav>
       )}
+      {user?.emailVerified === false && (
+        <div className="border-b border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200 sm:px-4">
+          <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2">
+            <span>
+              Verify your email address. We sent a link to <strong className="font-semibold">{user.email}</strong>.
+              Check your inbox, or resend it if it did not arrive.
+            </span>
+            <button
+              type="button"
+              disabled={verifyBusy}
+              onClick={() => void resendVerification()}
+              className="rounded-md border border-amber-400/50 px-2.5 py-1 font-medium text-amber-100 hover:bg-amber-400/15 disabled:opacity-50"
+            >
+              {verifyBusy ? "Sending…" : "Resend verification email"}
+            </button>
+          </div>
+        </div>
+      )}
       <main
         className={
           isAssistant
@@ -389,7 +423,10 @@ export function AppShell() {
       {!isAssistant && (
         <footer className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-3 pb-8 pt-4 text-xs text-faint sm:px-4">
           <p>Real Tabbycat tournaments, hosted for you.</p>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <NavLink to="/privacy" className="hover:text-mist">Privacy</NavLink>
+            <NavLink to="/terms" className="hover:text-mist">Terms</NavLink>
+            <NavLink to="/billing-policy" className="hover:text-mist">Billing and refunds</NavLink>
             <DiscordInvite compact />
             <NavLink
               to="/support"

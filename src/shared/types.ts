@@ -42,6 +42,9 @@ export interface UserDto {
   timezone?: string;
   /** Current account plan: free, weekly or monthly. */
   plan?: string;
+  /** True only after the account owner proves control of the email address. */
+  emailVerified?: boolean;
+  emailVerifiedAt?: number | null;
 }
 
 export interface InstanceDto {

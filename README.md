@@ -27,8 +27,12 @@ authenticated reverse proxy at `/t/<slug>/`.
   tarball, checked by restoring into a scratch database and comparing row
   counts. Restores keep a pre-restore copy and roll back if the instance does
   not come back healthy.
-- **Accounts & roles.** First registered account becomes admin. Admins
+- **Accounts, roles and recovery.** The first registered account becomes admin
+  with a database-level lock that prevents concurrent bootstrap races. Admins
   manage users, quotas and the instance fleet. No default credentials ship.
+  New accounts can verify their email address, and users can recover a
+  forgotten password with a single-use, expiring link. Existing accounts are
+  marked verified during migration so they are not locked out.
 - **Job queue.** Long operations (deploy, update, backup, restore) run as
   background jobs with live progress events streamed to the UI.
 - **Tournament operations.** Rounds, motions and info slides, availability,
@@ -62,9 +66,14 @@ authenticated reverse proxy at `/t/<slug>/`.
   bucket (including Neon Object Storage) when `LINTEL_STORAGE_DRIVER=s3`. The
   database keeps ownership, size, checksum and the object key, never the file
   itself. See [docs/storage.md](docs/storage.md).
-- **Support page:** `/support` is public and needs no account. It prints the
-  OPay account details directly, with copy buttons, and keeps the optional
-  external payment page when `LINTEL_SUPPORT_URL` is set.
+- **Support page:** `/support` is public and needs no account. It shows the
+  existing Paystack support-payment link (`https://paystack.shop/pay/supp-lintel`)
+  for voluntary contributions. These contributions do not purchase or extend a
+  subscription. `LINTEL_SUPPORT_URL` can override the external link when an
+  operator has another verified support page.
+- **Public legal pages:** `/privacy`, `/terms` and `/billing-policy` are public
+  and linked from sign-in, registration, account settings and the application
+  footer. The legal pages mark owner-supplied details that are still needed.
 - **Tournament hostnames:** every tournament is also served at
   `<slug>.lintel.goldens.dev` (configurable with `LINTEL_TOURNAMENT_DOMAIN`).
   The `/t/<slug>/` address keeps working, and the dashboard stays on the
@@ -118,13 +127,25 @@ The intended stack, with a step-by-step handoff, is in
 
 - **Frontend on Vercel** (Vite, `bun run build`, output `dist`). `vercel.json`
   proxies `/api/*` and `/t/*` to the backend so browser calls stay same-origin.
-- **Backend on Render** as a Docker service from the included `Dockerfile`.
-  Render is disposable: metadata is in Neon and uploads/backups are in object
-  storage, so no persistent disk is needed.
+  The checked-in configuration points at `lintel-api-m9iw.onrender.com`; the
+  current Vercel production alias is `lintel-ayoistooslicks-projects.vercel.app`.
+- **Backend on Render** as a Docker service from the included `Dockerfile` and
+  `render.yaml` (service `lintel-api`, free plan). Render is disposable:
+  metadata is in Neon, uploads and backups are in object storage, and the
+  Tabbycat release is baked into the image. `LINTEL_DATA_DIR` is `/tmp/lintel`,
+  so **no persistent disk is required or declared**.
 - **PostgreSQL for tournament databases** (`LINTEL_PG_*`), one database per
   tournament. Use the direct connection, not a pooler, and set
   `LINTEL_PG_CREATE_ROLE=false` with `LINTEL_PG_PASSWORD` on a managed cluster.
+  Each tournament database stores that tournament's Tabbycat data; none of it
+  lives in Neon.
 - **Object storage** for uploads and backups (`LINTEL_STORAGE_DRIVER=s3`).
+- **Payments** through Paystack NGN card checkout for Weekly and Monthly plans,
+  with signed webhook verification. Browser return alone never activates a
+  plan.
+- **Email** through Resend's HTTP API (`RESEND_API_KEY` + `LINTEL_EMAIL_FROM`)
+  for email verification and password recovery. Without both variables, the
+  API reports that email is not configured; it does not claim delivery.
 - Health: `GET /api/health` (liveness) and `GET /api/health/ready` (metadata
   database + object storage, 503 when either is unusable).
 
@@ -153,7 +174,15 @@ to set on the hosting dashboard are:
   `LINTEL_PG_ADMIN_*`) for hosting: how Lintel reaches PostgreSQL.
 - `LINTEL_APP_DATABASE_URL` / `LINTEL_APP_DATABASE_URL_DIRECT`: pooled and
   direct Neon PostgreSQL URLs for Lintel's metadata.
-- `LINTEL_DATA_DIR`: where rebuildable tournament code and data live.
+- `LINTEL_DATA_DIR`: where rebuildable tournament code and data live. On
+  Render this is `/tmp/lintel`; nothing durable should live there.
+- `PAYSTACK_SECRET_KEY` and `PAYSTACK_WEBHOOK_SECRET`: Paystack API and webhook
+  signing secrets. Keep test keys in staging and live keys in production.
+- `RESEND_API_KEY` and `LINTEL_EMAIL_FROM`: transactional email for account
+  verification and password recovery. Both are needed for email delivery.
+- `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`: optional explicit
+  Web Push keys. When unset, Lintel derives a stable pair from
+  `LINTEL_SECRET_KEY`.
 - `LINTEL_SECRET_KEY`: a long random string (at least 16 characters). It
   signs sessions and derives per-instance secrets. Pick a new one for each
   deployment; do not reuse it across environments. If it is left unset, Lintel
@@ -176,10 +205,11 @@ Lintel ships a Bun app. A typical hosting setup looks like this:
 - Build command: `bun run build` (produces the static web bundle)
 - Start command: `bun run start`
 
-If your host runs a Node.js-only build image and you need Tabbycat tooling
-available at runtime, keep the Tabbycat-side install on the host itself
-(outside the build step) and point `LINTEL_DATA_DIR` at a persistent volume
-where the Tabbycat code and venvs live.
+The included Dockerfile installs the Tabbycat toolchain and prebuilds the
+Tabbycat release at `/opt/lintel-tabbycat`, so Render does not need npm or a
+persistent volume at runtime. A self-hosted deployment that skips the prebuilt
+bundle must provide the Tabbycat toolchain itself and should use storage that
+survives restarts.
 
 ### First boot
 
@@ -195,12 +225,17 @@ page.
 
 ### Backups on a hosted machine
 
-Backup archives are published to the configured object store, so with
-`LINTEL_STORAGE_DRIVER=s3` they survive a host that loses its disk; with the
-default `local` driver they live under `LINTEL_DATA_DIR` and need a persistent
-volume. Restores fetch the archive from wherever it is stored. An interrupted
-backup or restore is never left recorded as available: the row only becomes
-`available` after the archive is uploaded and its SHA-256 matches.
+Backup archives are published to the configured object store. Production uses
+`LINTEL_STORAGE_DRIVER=s3`, so archives survive a Render restart that loses
+`/tmp`. With the `local` driver they live under `LINTEL_DATA_DIR` and require a
+self-hosted persistent volume; the local driver is not suitable for the Render
+Free architecture. Each backup contains a `pg_dump -Fc` of that tournament's
+PostgreSQL database, a media tarball, and a manifest. It is verified by
+restoring the dump into a scratch database and comparing row counts before the
+row becomes `available`. Restores verify the archive SHA-256, keep a
+pre-restore safety copy, swap the database and media, and roll back if the
+tournament does not return healthy. Lintel's own metadata is not in the backup
+archive; it lives in Neon.
 
 ### PostgreSQL access on hosted platforms
 
@@ -240,24 +275,25 @@ You never need to do this for day-to-day work — the Assistant and the Setup
 page cover routine changes — but Tabbycat's full admin surface is always
 reachable:
 
-- **One-click: open Tabbycat from Lintel.** On a tournament's page, press
-  **Open Tabbycat**. Lintel signs you in to that tournament's built-in
-  administrator account on the server and hands your browser only the real,
-  short-lived Tabbycat session cookie, scoped to `/t/<slug>/`. No password is
-  ever created for you, shown, or stored anywhere. The session is exactly what
-  Tabbycat would have issued after a normal dashboard login.
-- **Direct URL.** The tournament lives at `<your-lintel-url>/t/<slug>/`; the
-  instance's URL is shown on its Hosting page, next to a one-click "Open
-  Tabbycat" button.
-- **Password-less by design.** Lintel does not expose the administrator's
-  password, and rotates it automatically when signing in again, so anyone who
-  once knew it cannot keep. Individuals who need their own named account can
-  create one from Tabbycat's `Admin` console after signing in through Lintel.
-- **Currently not possible:** exposing the administrator password (deliberately
-  — passwords that Lintel knows can leak), managing registered non-admin
-  users' passwords and accounts from Lintel beyond what Tabbycat's admin
-  console provides per account, or hosting from a phone or thin client in a
-  way that can survive a close — the server must be reachable at a URL that
+- **Credentials on the tournament page.** Each tournament gets a unique
+  Tabbycat administrator account: the username is the tournament slug and the
+  password is random and unique to that tournament. Lintel encrypts the
+  password at rest with `LINTEL_SECRET_KEY`. The owner or a platform
+  administrator can reveal and copy it from the **Tabbycat credentials** card
+  on the tournament page; the API returns it only to an authorized owner with
+  `Cache-Control: no-store` and never logs it.
+- **Open Tabbycat.** The **Open Tabbycat** button opens the tournament's normal
+  Tabbycat login page at `<your-lintel-url>/t/<slug>/accounts/login/`. Type or
+  paste the username and password shown in the credentials card.
+- **Rotate or repair.** Replacing the password runs inside Tabbycat first,
+  verifies the new credentials, signs existing Tabbycat sessions out, and saves
+  the matching ciphertext only after Tabbycat accepts the change.
+- **Separate from Lintel login.** Tabbycat credentials are not your Lintel
+  account. Individuals who need their own named Tabbycat account can create one
+  from Tabbycat's `Admin` console after signing in with the administrator
+  credentials.
+- **Not supported:** hosting from a phone or thin client in a way that
+  survives closing the browser — the server must stay reachable at a URL that
   Tabbycat can serve.
 
 ## Lintel and Tabbycat
@@ -372,12 +408,11 @@ conversation.
 
 ## Security notes
 
-- Lintel never collects or stores a tournament administrator's password. It
-  creates the account inside the instance at deploy time with a password that
-  is generated and immediately discarded, and it signs Lintel users in by
-  minting a short-lived Tabbycat session on the server and handing the browser
-  only that session cookie, scoped to `/t/<slug>/`. No password is shown,
-  stored in browser storage, put in a URL, or returned by the API.
+- Each tournament gets a unique Tabbycat administrator (username = tournament
+  slug) with a random password generated at deploy time. Lintel encrypts the
+  password at rest with the master key; the plaintext is returned only to an
+  authorized owner or platform administrator on a no-store endpoint, is never
+  logged, and is not put in a public URL or browser storage.
 - Tournament names and settings are authorised on the server, and the values
   that were validated are the values that get written.
 - Lintel's own metadata lives in PostgreSQL (Neon on the intended deployment),
@@ -388,8 +423,6 @@ conversation.
   built from server-side ids so an uploaded filename cannot escape its prefix,
   and every download is authorized before any bytes — or a signed URL — are
   handed to the browser.
-- Lintel never collects or stores a tournament administrator's password; owners
-  are signed in with a server-side hand-off.
 - The shared PostgreSQL application-role password (hosting mode only) is derived
   from the master secret and provisioned on boot.
 - Instance ports bind to loopback only. Everything reaches the browser

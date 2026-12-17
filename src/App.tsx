@@ -16,6 +16,8 @@ import { SupportPage } from "./pages/Support";
 import { PricingPage } from "./pages/Pricing";
 import { HelpPage } from "./pages/Help";
 import { TourProvider } from "./lib/tour";
+import { ForgotPasswordPage, ResetPasswordPage, VerifyEmailPage } from "./pages/AccountRecovery";
+import { BillingPolicyPage, PrivacyPage, TermsPage } from "./pages/Legal";
 
 export function App() {
   return (
@@ -24,6 +26,12 @@ export function App() {
       {/* The support page is public: a supporter should not need an account. */}
       <Route path="/support" element={<SupportPage />} />
       <Route path="/pricing" element={<PricingPage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
+      <Route path="/privacy" element={<PrivacyPage />} />
+      <Route path="/terms" element={<TermsPage />} />
+      <Route path="/billing-policy" element={<BillingPolicyPage />} />
       <Route
         element={
           <RequireAuth>

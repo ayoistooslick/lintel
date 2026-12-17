@@ -118,8 +118,10 @@ against a live Neon project**):
 
 If Object Storage is not available in the project's region, **do not silently
 switch providers**. Point the `LINTEL_S3_*` variables at another S3-compatible
-bucket, or leave the driver on `local` and give the Render service a disk. The
-abstraction is the same either way.
+bucket. Do not use the `local` driver on Render Free because that service has
+no persistent disk; local storage is only for a self-hosted deployment with its
+own persistent volume and `LINTEL_ALLOW_LOCAL_STORAGE=1`. The abstraction is the
+same either way.
 
 ## Failure handling
 

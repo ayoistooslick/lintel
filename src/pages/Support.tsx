@@ -98,7 +98,12 @@ export function SupportPage() {
           <DiscordInvite />
         </div>
 
-        <p className="mt-6 text-center text-xs text-faint">
+        <p className="mt-6 flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs text-haze">
+          <Link to="/privacy" className="hover:text-mist">Privacy policy</Link>
+          <Link to="/terms" className="hover:text-mist">Terms of service</Link>
+          <Link to="/billing-policy" className="hover:text-mist">Billing and refunds</Link>
+        </p>
+        <p className="mt-3 text-center text-xs text-faint">
           Lintel is built and maintained by one developer.
         </p>
       </div>

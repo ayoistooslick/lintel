@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { LINTEL_PLANS } from "../shared/plans";
 import { Button } from "../components/ui";
 import { LogoHorizontal } from "../components/Logo";
@@ -87,6 +88,11 @@ export function PricingPage() {
           Paid plans renew automatically at the end of each billing period. You can cancel at any time;
           access continues until the end of the paid period. Failed payments keep access for a 3-day grace period.
           When a plan expires, paid tournaments are not deleted; creation limits apply again.
+        </p>
+        <p className="mt-3">
+          Read the <Link to="/billing-policy" className="text-accent hover:underline">Billing and refunds</Link> page,
+          the <Link to="/terms" className="text-accent hover:underline">Terms of service</Link>, and the{" "}
+          <Link to="/privacy" className="text-accent hover:underline">Privacy policy</Link>.
         </p>
       </section>
     </div>

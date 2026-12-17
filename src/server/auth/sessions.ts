@@ -17,6 +17,8 @@ export interface UserRow {
   /** IANA timezone chosen by the account, or "" until it is set. */
   timezone: string;
   plan?: string;
+  /** Set when the account owner has proved control of the email address. */
+  email_verified_at?: number | null;
 }
 
 /**

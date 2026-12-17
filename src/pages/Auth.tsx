@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Navigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Button, ErrorBanner, Field, Input } from "../components/ui";
@@ -228,6 +228,13 @@ export function AuthPage() {
           <Button type="submit" disabled={busy} className="w-full">
             {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}
           </Button>
+          {mode === "login" && (
+            <div className="text-center">
+              <Link to="/forgot-password" className="text-xs text-haze hover:text-mist">
+                Forgot your password?
+              </Link>
+            </div>
+          )}
           <button
             type="button"
             className="w-full text-center text-xs text-haze hover:text-mist"
@@ -238,6 +245,12 @@ export function AuthPage() {
           >
             {mode === "login" ? "New here? Create an account" : "Already have an account? Sign in"}
           </button>
+          <p className="border-t border-line pt-3 text-center text-[11px] leading-relaxed text-faint">
+            By continuing you agree to the{" "}
+            <Link to="/terms" className="text-haze hover:text-mist">Terms of service</Link> and{" "}
+            <Link to="/privacy" className="text-haze hover:text-mist">Privacy policy</Link>. See{" "}
+            <Link to="/billing-policy" className="text-haze hover:text-mist">Billing and refunds</Link>.
+          </p>
         </form>
       </div>
       </div>

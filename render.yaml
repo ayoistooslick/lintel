@@ -92,5 +92,38 @@ services:
         sync: false
       - key: LINTEL_AI_DAILY_MESSAGES
         value: 5
+      # Paystack subscriptions and webhook verification. Use test keys in a
+      # staging service; live keys belong only in the production service.
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
+      - key: PAYSTACK_PUBLIC_KEY
+        sync: false
+      - key: PAYSTACK_WEBHOOK_SECRET
+        sync: false
+      # Transactional email (Resend HTTP API) for verification and password
+      # recovery. Without RESEND_API_KEY and LINTEL_EMAIL_FROM those features
+      # report that email is not configured; they do not pretend to send.
+      - key: LINTEL_EMAIL_PROVIDER
+        value: resend
+      - key: RESEND_API_KEY
+        sync: false
+      - key: LINTEL_EMAIL_FROM
+        sync: false
+      - key: LINTEL_EMAIL_REPLY_TO
+        sync: false
+      # Optional explicit Web Push keys. When unset, a stable pair is derived
+      # from LINTEL_SECRET_KEY.
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false
+      - key: LINTEL_TOURNAMENT_DOMAIN
+        value: lintel.goldens.dev
+      - key: LINTEL_DISCORD_INVITE_URL
+        value: https://discord.gg/wCGzg6dBP
+      # Optional legacy external support link. The public support page uses the
+      # built-in Paystack support link unless this overrides it.
       - key: LINTEL_SUPPORT_URL
         sync: false

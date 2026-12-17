@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Button, Card, Field, Input, Select } from "../components/ui";
@@ -48,6 +48,20 @@ export function AccountPage() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+
+  const resendVerification = async () => {
+    if (!user) return;
+    setVerifyBusy(true);
+    try {
+      await api.post("/api/auth/resend-verification", { email: user.email });
+      toast.success("If your account still needs verification, a new link is on its way.");
+    } catch (err) {
+      reportActionError(err, "The verification email could not be sent. Try again later.");
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
 
   const saveProfile = async (e: FormEvent) => {
     e.preventDefault();
@@ -86,6 +100,22 @@ export function AccountPage() {
       </div>
 
       <PageHelp topic="account" />
+
+      <Card title="Email verification">
+        {user?.emailVerified ? (
+          <p className="text-sm text-moss-500">Your email address is verified.</p>
+        ) : (
+          <div className="space-y-3">
+            <p className="text-sm leading-relaxed text-haze">
+              Your email address is not verified yet. Open the verification link sent to {user?.email}. If email
+              delivery is not configured on this server, contact the operator.
+            </p>
+            <Button variant="secondary" onClick={() => void resendVerification()} disabled={verifyBusy}>
+              {verifyBusy ? "Sending…" : "Resend verification email"}
+            </Button>
+          </div>
+        )}
+      </Card>
 
       <Card title="Profile">
         <form onSubmit={saveProfile} className="space-y-4">
@@ -180,6 +210,13 @@ export function AccountPage() {
           </Button>
         </div>
       </Card>
+
+      <p className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-haze">
+        <Link to="/privacy" className="hover:text-mist">Privacy policy</Link>
+        <Link to="/terms" className="hover:text-mist">Terms of service</Link>
+        <Link to="/billing-policy" className="hover:text-mist">Billing and refunds</Link>
+        <Link to="/support" className="hover:text-mist">Support</Link>
+      </p>
     </div>
   );
 }

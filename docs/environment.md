@@ -36,8 +36,10 @@ LINTEL_SECRET_KEY=change-me-to-a-long-random-string
 # LINTEL_VAPID_PRIVATE_KEY=
 # LINTEL_VAPID_SUBJECT=
 
-# Where Lintel keeps its database, instance files, backups and uploads. Mount
-# this entire directory on persistent panel storage.
+# Where Lintel keeps rebuildable runtime files: Tabbycat code/data trees, logs,
+# staging, and local uploads/backups only when LINTEL_STORAGE_DRIVER=local.
+# Production on Render uses /tmp/lintel and needs no persistent disk: durable
+# metadata is in Neon, and uploads/backups are in S3-compatible storage.
 LINTEL_DATA_DIR=./.lintel-data
 # Lintel's *own* metadata lives in PostgreSQL. The pooled endpoint serves
 # queries; the direct endpoint runs migrations and provisioning. On Neon, copy
@@ -123,10 +125,34 @@ LINTEL_STORAGE_DRIVER=local
 # Optional key prefix for every object, e.g. production.
 # LINTEL_STORAGE_PREFIX=
 
+# --- Payments (Paystack) -----------------------------------------------------------------------
+# NGN Weekly and Monthly subscriptions use Paystack Checkout. Set the secret
+# key for API calls and the webhook secret for signed webhook verification.
+# Use test-mode keys in staging; live keys belong only in production.
+# PAYSTACK_SECRET_KEY=sk_live_...
+# PAYSTACK_PUBLIC_KEY=pk_live_...
+# PAYSTACK_WEBHOOK_SECRET=whsec_...
+# Point the Paystack dashboard webhook at:
+#   https://<your-public-site>/api/webhooks/paystack
+# Events used: charge.success, subscription.create, subscription.disable,
+# subscription.not_renew, invoice.payment_failed, direct_debit.authorization.*
+
+# --- Transactional email (verification and password recovery) ---------------------------------
+# Resend HTTP API. Both RESEND_API_KEY and LINTEL_EMAIL_FROM are required for
+# verification/reset email delivery. If either is missing, Lintel reports that
+# email is not configured instead of pretending an email was sent.
+# LINTEL_EMAIL_PROVIDER=resend
+# RESEND_API_KEY=re_...
+# LINTEL_EMAIL_FROM=Lintel <no-reply@your-verified-domain>
+# LINTEL_EMAIL_REPLY_TO=
+# Optional public URL used in email links. Defaults to LINTEL_BASE_URL.
+# LINTEL_EMAIL_BASE_URL=
+
 # --- Support page ------------------------------------------------------------------------------
-# The OPay account details are printed in the app (src/shared/support.ts) and
-# need no configuration. This optional link adds an external payment page for
-# deployments that have a verified one.
+# The public /support page uses the existing Paystack support-payment link
+# (https://paystack.shop/pay/supp-lintel) from src/shared/support.ts. Optional:
+# override the external link with another verified support page. Voluntary
+# support does not purchase or extend a subscription.
 # LINTEL_SUPPORT_URL=
 
 # --- Tournament hostnames ----------------------------------------------------------------------

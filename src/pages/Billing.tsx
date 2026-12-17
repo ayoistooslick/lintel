@@ -575,6 +575,10 @@ export function BillingPage() {
             <ExternalLink className="h-3.5 w-3.5" />
             Weekly subscriptions renew every 7 days; Monthly subscriptions renew every month. Cancel anytime; access continues until the paid period ends.
           </div>
+          <p className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-haze">
+            <Link to="/billing-policy" className="text-accent hover:underline">Billing and refunds</Link>
+            <Link to="/support" className="text-accent hover:underline">Support and refund requests</Link>
+          </p>
         </>
       )}
     </div>

@@ -31,6 +31,7 @@ export async function freshDb(): Promise<void> {
     "maintenance_tasks",
     "schedules",
     "sessions",
+    "auth_tokens",
     "audit_events",
     "ai_usage",
     "ai_replies",

@@ -1880,9 +1880,40 @@ export async function handleWebhookEvent(payload: any, raw: string): Promise<voi
       }
       case "charge.success": {
         const reference = data?.reference ?? data?.transaction?.reference ?? null;
-        // Find or create payment.
+        // Find or create payment. A webhook can arrive before the browser
+        // callback and without customer metadata; the pending payment reference
+        // is still enough to find the exact account that started checkout.
         let sub = await findSubscriptionByCustomerOrCode(customerCode, subscriptionCode, userIdHint);
         if (!sub && userIdHint) sub = await getSubscription(userIdHint);
+        if (!sub && reference) {
+          const pending = await getDb().get<{ subscription_id: string | null }>(
+            "SELECT subscription_id FROM billing_payments WHERE paystack_reference = ?",
+            reference,
+          );
+          if (pending?.subscription_id) {
+            sub = await getDb().get<SubscriptionRow>(
+              "SELECT * FROM billing_subscriptions WHERE id = ?",
+              pending.subscription_id,
+            );
+          }
+        }
+        if (sub) {
+          const paidAmount = data?.amount === undefined || data?.amount === null ? null : Number(data.amount);
+          const paidCurrency = data?.currency ? String(data.currency).toUpperCase() : null;
+          if (
+            (paidAmount !== null && paidAmount !== Number(sub.amount_minor)) ||
+            (paidCurrency !== null && paidCurrency !== String(sub.currency).toUpperCase())
+          ) {
+            log.error("charge webhook amount or currency does not match the subscription", {
+              userId: sub.user_id,
+              expectedAmount: sub.amount_minor,
+              expectedCurrency: sub.currency,
+              paidAmount,
+              paidCurrency,
+            });
+            break;
+          }
+        }
         if (reference) {
           const existingPayment = await getDb().get<PaymentRow>(
             "SELECT * FROM billing_payments WHERE paystack_reference = ?",

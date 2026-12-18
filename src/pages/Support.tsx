@@ -17,14 +17,14 @@ export function SupportPage() {
       <div className="mx-auto w-full max-w-3xl px-3 py-6 sm:px-4 sm:py-10">
         <div className="mb-6 flex items-center justify-between gap-3">
           <Link to="/" className="text-lg font-black tracking-tight text-mist">
-            Intel
+            Lintel
           </Link>
           <Link
             to="/"
             className="inline-flex items-center gap-1.5 text-sm text-haze hover:text-mist"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            Back to Intel
+            Back to Lintel
           </Link>
         </div>
 
@@ -34,7 +34,7 @@ export function SupportPage() {
             Voluntary support
           </div>
           <h1 className="mt-2 text-2xl font-semibold tracking-tight text-mist sm:text-3xl">
-            Support Intel
+            Support Lintel
           </h1>
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-haze">
             Help keep tournament hosting, maintenance and development running.
@@ -46,7 +46,7 @@ export function SupportPage() {
           className="mt-4 rounded-xl border border-line bg-ink-900 p-5 sm:p-7"
         >
           <h2 id="support-heading" className="text-lg font-semibold text-mist">
-            Support Intel
+            Support Lintel
           </h2>
           <p className="mt-1 text-sm text-haze">
             This is a voluntary contribution. It does not purchase or extend a subscription.
@@ -58,7 +58,7 @@ export function SupportPage() {
             rel="noreferrer noopener"
             className="mt-4 inline-flex items-center gap-2 rounded-md border border-primary bg-primary px-4 py-2.5 text-sm font-medium text-on-primary hover:bg-primary-hover"
           >
-            Support Intel
+            Support Lintel
             <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
           </a>
 
@@ -66,8 +66,8 @@ export function SupportPage() {
 
           <p className="mt-4 flex items-start gap-2 border-t border-line pt-4 text-xs leading-relaxed text-faint">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            Contributions go through Paystack. Intel does not process the payment automatically and
-            cannot confirm it. Intel will never ask for your OTP, PIN or card details.
+            Contributions go through Paystack. Lintel does not process the payment automatically and
+            cannot confirm it. Lintel will never ask for your OTP, PIN or card details.
           </p>
         </section>
 
@@ -90,7 +90,7 @@ export function SupportPage() {
             </li>
           </ul>
           <p className="mt-4 text-sm font-medium text-mist">
-            No pressure. Using Intel is already appreciated.
+            No pressure. Using Lintel is already appreciated.
           </p>
         </section>
 
@@ -104,7 +104,7 @@ export function SupportPage() {
           <Link to="/billing-policy" className="hover:text-mist">Billing and refunds</Link>
         </p>
         <p className="mt-3 text-center text-xs text-faint">
-          Intel is built and maintained by one developer.
+          Lintel is built and maintained by one developer.
         </p>
       </div>
     </div>

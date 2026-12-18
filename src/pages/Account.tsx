@@ -177,7 +177,7 @@ export function AccountPage() {
         <p className="text-sm leading-relaxed text-haze">
           Each account gets five AI assistant messages per day. The count is kept on the server, so it follows you
           between devices, and it resets at midnight in your timezone ({timezone.replace(/_/g, " ")}). Ordinary
-          Intel pages and actions are not limited.
+          Lintel pages and actions are not limited.
         </p>
       </Card>
 

@@ -27,7 +27,7 @@ export function DepositPage() {
           </div>
           <div className="mt-2 flex items-center gap-2 rounded-md border border-line bg-ink-900/60 px-3 py-2 text-xs text-haze">
             <Lock className="h-3.5 w-3.5 text-accent" />
-            Intel keeps no payment details and charges nothing.
+            Lintel keeps no payment details and charges nothing.
           </div>
           <p className="max-w-md text-xs text-faint">Every service stays free until payments open.</p>
           <Link

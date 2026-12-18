@@ -8,7 +8,7 @@ function PublicShell({ title, subtitle, children }: { title: string; subtitle: s
   return (
     <div className="flex min-h-screen flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-md">
-        <Link to="/" className="mb-6 inline-flex items-center" aria-label="Intel home">
+        <Link to="/" className="mb-6 inline-flex items-center" aria-label="Lintel home">
           <LogoHorizontal className="text-2xl" />
         </Link>
         <div className="panel p-6">
@@ -44,7 +44,7 @@ export function ForgotPasswordPage() {
       const res = await api.post<{ message?: string }>("/api/auth/forgot-password", { email });
       setSent(res.message ?? "If an account exists for that address, a password reset link has been sent.");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not reach Intel. Check your connection and try again.");
+      setError(err instanceof ApiError ? err.message : "Could not reach Lintel. Check your connection and try again.");
     } finally {
       setBusy(false);
     }
@@ -98,7 +98,7 @@ export function ResetPasswordPage() {
       await api.post("/api/auth/reset-password", { token, password });
       setDone(true);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not reach Intel. Check your connection and try again.");
+      setError(err instanceof ApiError ? err.message : "Could not reach Lintel. Check your connection and try again.");
     } finally {
       setBusy(false);
     }

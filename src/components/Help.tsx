@@ -50,7 +50,7 @@ export const PAGE_HELP: Record<string, PageHelpContent> = {
     summary: "This page controls one Tabbycat site and shows the credentials to sign in to it.",
     tips: [
       "Run tournament opens rounds, motions, draws and results.",
-      "Tabbycat credentials are for Tabbycat, not Intel. The username is always the slug.",
+      "Tabbycat credentials are for Tabbycat, not Lintel. The username is always the slug.",
       "Health checks and backups are on the Health & backups page.",
     ],
     search: "tabbycat",
@@ -71,7 +71,7 @@ export const PAGE_HELP: Record<string, PageHelpContent> = {
     summary: "Check that the tournament works, keep tested backups and update Tabbycat safely.",
     tips: [
       "Health checks and backups run automatically for each tournament.",
-      "A backup is tested before you rely on it. Download a copy to keep it off Intel.",
+      "A backup is tested before you rely on it. Download a copy to keep it off Lintel.",
       "Making backups, restoring and updating need a Weekly or Monthly plan.",
     ],
     search: "expiry",

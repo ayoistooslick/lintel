@@ -354,6 +354,7 @@ h6 {
 }
 .lintel-glass-nav {
   max-width: calc(100vw - 1rem);
+  overflow: hidden;
   border-radius: 1.35rem;
   border: 1px solid color-mix(in oklab, var(--border-strong) 58%, white 42%);
   background:
@@ -409,6 +410,21 @@ h6 {
   border-radius: 1rem;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35), inset 0 1px 0 color-mix(in oklab, white 12%, transparent);
   color: var(--text-1);
+}
+
+@keyframes lintel-more-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.lintel-more-menu {
+  animation: lintel-more-menu-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: bottom right;
 }
 
 @keyframes lintel-menu-in {

@@ -42,7 +42,7 @@ export function DiscordInvite({ compact = false }: { compact?: boolean }) {
             Stay updated
           </h2>
           <p className="mt-0.5 text-sm leading-relaxed text-haze">
-            Join our Discord for Intel news, updates and maintenance announcements.
+            Join our Discord for Lintel news, updates and maintenance announcements.
           </p>
         </div>
       </div>

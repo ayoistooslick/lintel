@@ -20,19 +20,19 @@ function LegalShell({
     <div className="min-h-screen bg-ink-950">
       <div className="mx-auto w-full max-w-3xl px-3 py-6 sm:px-4 sm:py-10">
         <div className="mb-6 flex items-center justify-between gap-3">
-          <Link to="/" aria-label="Intel home" className="inline-flex items-center text-mist">
+          <Link to="/" aria-label="Lintel home" className="inline-flex items-center text-mist">
             <LogoHorizontal className="text-xl" />
           </Link>
           <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-haze hover:text-mist">
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            Back to Intel
+            Back to Lintel
           </Link>
         </div>
 
         <header className="rounded-xl border border-line bg-ink-900 p-5 sm:p-7">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-accent">
             {icon}
-            Intel legal
+            Lintel legal
           </div>
           <h1 className="mt-2 text-2xl font-semibold tracking-tight text-mist sm:text-3xl">{title}</h1>
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-haze">{description}</p>
@@ -49,8 +49,8 @@ function LegalShell({
           <Link to="/auth" className="hover:text-mist">Sign in</Link>
         </footer>
         <p className="mt-4 text-xs text-faint">
-          Intel is an independent, self-hosted tournament hosting service built on Tabbycat. Tabbycat is a separate
-          open-source project and is not maintained by Intel.
+          Lintel is an independent, self-hosted tournament hosting service built on Tabbycat. Tabbycat is a separate
+          open-source project and is not maintained by Lintel.
         </p>
       </div>
     </div>
@@ -78,12 +78,12 @@ export function PrivacyPage() {
   return (
     <LegalShell
       title="Privacy policy"
-      description="This policy explains what Intel stores, why it stores it, who processes it, and how you can ask for changes or deletion."
+      description="This policy explains what Lintel stores, why it stores it, who processes it, and how you can ask for changes or deletion."
       icon={<ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />}
     >
-      <Section title="Who runs Intel">
+      <Section title="Who runs Lintel">
         <p>
-          Intel is operated by the owner of this deployment. This policy describes the software and the third-party
+          Lintel is operated by the owner of this deployment. This policy describes the software and the third-party
           services the current deployment is configured to use. The deployment owner must supply the legal entity
           details and a private contact address before public launch.
         </p>
@@ -95,45 +95,45 @@ export function PrivacyPage() {
           Until a dedicated privacy address is published, you can reach the operator through the{" "}
           <Link to="/support" className="text-accent hover:underline">support page</Link> or the{" "}
           <a href="https://discord.gg/wCGzg6dBP" target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
-            Intel Discord
+            Lintel Discord
           </a>.
         </p>
       </Section>
 
       <Section title="Account information">
-        <p>When you create an account, Intel stores your email address, display name, password hash, role, account plan, timezone, onboarding preferences, and notification preferences.</p>
-        <p>Intel also stores session records (a hash of the session token, creation and last-seen times, and a truncated browser user-agent), audit events for sign-in, registration, password and billing actions, and your IP address when it is available.</p>
-        <p>Passwords are hashed with scrypt and a random salt. Intel never stores your plain-text password. The session cookie is HTTP-only and SameSite=Lax, and the server stores only a hash of its token.</p>
+        <p>When you create an account, Lintel stores your email address, display name, password hash, role, account plan, timezone, onboarding preferences, and notification preferences.</p>
+        <p>Lintel also stores session records (a hash of the session token, creation and last-seen times, and a truncated browser user-agent), audit events for sign-in, registration, password and billing actions, and your IP address when it is available.</p>
+        <p>Passwords are hashed with scrypt and a random salt. Lintel never stores your plain-text password. The session cookie is HTTP-only and SameSite=Lax, and the server stores only a hash of its token.</p>
       </Section>
 
       <Section title="Email verification and password recovery">
-        <p>To verify an email address or recover a password, Intel creates a random, single-use token. Only its hash is stored in the database. Verification links expire after 24 hours; reset links expire after 30 minutes. A successful password reset signs out every existing session.</p>
+        <p>To verify an email address or recover a password, Lintel creates a random, single-use token. Only its hash is stored in the database. Verification links expire after 24 hours; reset links expire after 30 minutes. A successful password reset signs out every existing session.</p>
         <p>Transactional email is sent through the configured email provider. The recipient address, message subject and message content are shared with that provider for delivery. Resend is the provider implemented in this codebase when it is configured.</p>
       </Section>
 
       <Section title="Tournament data">
         <p>Each Tabbycat tournament has its own PostgreSQL database. That database stores the tournament name, settings, institutions, teams, speakers, adjudicators, venues, rounds, motions, debates, ballots, draws, standings and Tabbycat user records that you or your participants enter.</p>
-        <p>Uploaded CSV files, chat attachments, and backup archives are stored in the configured object store (for example an S3-compatible bucket). Intel's metadata database stores who owns a tournament, its address, status, job history, file metadata, backup checksums, and verification reports. Intel does not copy the full contents of your tournament database into its metadata database.</p>
-        <p>For each tournament, Intel also stores the Tabbycat administrator username and an encrypted copy of the generated administrator password, so the owner can view, copy, verify or rotate it. The password is decrypted only for an authorized owner or platform administrator request and is never put in a public URL or log.</p>
-        <p>Tournaments marked public are available to anyone with their address. Private tournaments require a signed-in Intel account that owns the tournament or an administrator.</p>
+        <p>Uploaded CSV files, chat attachments, and backup archives are stored in the configured object store (for example an S3-compatible bucket). Lintel's metadata database stores who owns a tournament, its address, status, job history, file metadata, backup checksums, and verification reports. Lintel does not copy the full contents of your tournament database into its metadata database.</p>
+        <p>For each tournament, Lintel also stores the Tabbycat administrator username and an encrypted copy of the generated administrator password, so the owner can view, copy, verify or rotate it. The password is decrypted only for an authorized owner or platform administrator request and is never put in a public URL or log.</p>
+        <p>Tournaments marked public are available to anyone with their address. Private tournaments require a signed-in Lintel account that owns the tournament or an administrator.</p>
       </Section>
 
       <Section title="Payments">
-        <p>Paid plans are processed by Paystack. Intel sends Paystack the email address, selected plan, amount, currency and an internal reference needed to start a checkout. Paystack handles card details and payment authorization. Intel does not receive or store full card numbers, CVV codes or bank credentials.</p>
-        <p>Intel stores your plan, subscription status, billing period, payment references, amounts, currency, payment status, and provider customer or authorization identifiers needed to manage the plan.</p>
+        <p>Paid plans are processed by Paystack. Lintel sends Paystack the email address, selected plan, amount, currency and an internal reference needed to start a checkout. Paystack handles card details and payment authorization. Lintel does not receive or store full card numbers, CVV codes or bank credentials.</p>
+        <p>Lintel stores your plan, subscription status, billing period, payment references, amounts, currency, payment status, and provider customer or authorization identifiers needed to manage the plan.</p>
         <p>Voluntary support payments use the existing Paystack support link on the support page. Those payments are separate from subscriptions and are not applied to an account automatically.</p>
       </Section>
 
       <Section title="Notifications">
-        <p>If you enable browser notifications, your browser gives Intel a Web Push subscription endpoint and encryption keys. Intel stores that subscription with your account so it can deliver notifications. You can disable notifications at any time on the Account page or in your browser.</p>
-        <p>Intel also stores notification delivery records (title, body, link, category, status and seen time) so the same event is not delivered twice. Push notification content is written to avoid private tournament data on a lock screen. In-app fallback notices are shown only while the page is open.</p>
+        <p>If you enable browser notifications, your browser gives Lintel a Web Push subscription endpoint and encryption keys. Lintel stores that subscription with your account so it can deliver notifications. You can disable notifications at any time on the Account page or in your browser.</p>
+        <p>Lintel also stores notification delivery records (title, body, link, category, status and seen time) so the same event is not delivered twice. Push notification content is written to avoid private tournament data on a lock screen. In-app fallback notices are shown only while the page is open.</p>
       </Section>
 
       <Section title="Third-party services">
         <p>Depending on the deployment configuration, data may be processed by:</p>
         <ul className="list-disc space-y-1 pl-5">
           <li>Vercel for serving the frontend and proxying API requests.</li>
-          <li>Render for running the Intel backend.</li>
+          <li>Render for running the Lintel backend.</li>
           <li>Neon or another PostgreSQL provider for the metadata database, and the configured PostgreSQL host for tournament databases.</li>
           <li>An S3-compatible object storage provider for uploads and backups.</li>
           <li>Paystack for payment processing.</li>
@@ -154,7 +154,7 @@ export function PrivacyPage() {
       </Section>
 
       <Section title="Security and changes">
-        <p>Intel uses server-side authorization checks, hashed passwords, hashed session and recovery tokens, rate limits, and signed Paystack webhooks. No online service can promise absolute security. If this policy changes, the effective date on this page will be updated.</p>
+        <p>Lintel uses server-side authorization checks, hashed passwords, hashed session and recovery tokens, rate limits, and signed Paystack webhooks. No online service can promise absolute security. If this policy changes, the effective date on this page will be updated.</p>
       </Section>
     </LegalShell>
   );
@@ -164,11 +164,11 @@ export function TermsPage() {
   return (
     <LegalShell
       title="Terms of service"
-      description="These terms govern use of this Intel deployment. By creating an account or using the service, you agree to them."
+      description="These terms govern use of this Lintel deployment. By creating an account or using the service, you agree to them."
       icon={<FileText className="h-3.5 w-3.5" aria-hidden="true" />}
     >
       <Section title="The service">
-        <p>Intel provides hosting, setup, backup and management tools for Tabbycat debate tournaments. Tabbycat is separate open-source software released under its own licence. Intel does not change Tabbycat's licence or grant rights to Tabbycat itself.</p>
+        <p>Lintel provides hosting, setup, backup and management tools for Tabbycat debate tournaments. Tabbycat is separate open-source software released under its own licence. Lintel does not change Tabbycat's licence or grant rights to Tabbycat itself.</p>
       </Section>
 
       <Section title="Accounts and account security">
@@ -177,7 +177,7 @@ export function TermsPage() {
       </Section>
 
       <Section title="Acceptable use">
-        <p>You may use Intel to run legitimate debate tournaments and related administration. You may not use it to break the law, send spam, attack or probe the service, upload malware, attempt to access another account or tournament without permission, scrape other users' data, or interfere with the hosting environment.</p>
+        <p>You may use Lintel to run legitimate debate tournaments and related administration. You may not use it to break the law, send spam, attack or probe the service, upload malware, attempt to access another account or tournament without permission, scrape other users' data, or interfere with the hosting environment.</p>
         <p>You are responsible for the content you upload, including CSV files, motions, participant information and any personal data about speakers, adjudicators or other people. Make sure you have the right to submit that data.</p>
       </Section>
 
@@ -188,9 +188,9 @@ export function TermsPage() {
       </Section>
 
       <Section title="Subscriptions, renewals and cancellation">
-        <p>Intel offers Free, Weekly and Monthly plans. Weekly and Monthly plans are recurring paid plans in Nigerian naira (NGN), paid by card through Paystack. Prices and limits are shown on the Pricing and Billing pages and on the Billing and refunds page.</p>
+        <p>Lintel offers Free, Weekly and Monthly plans. Weekly and Monthly plans are recurring paid plans in Nigerian naira (NGN), paid by card through Paystack. Prices and limits are shown on the Pricing and Billing pages and on the Billing and refunds page.</p>
         <p>Paid access starts only after Paystack confirms a successful payment. Paid plans renew automatically at the end of each billing period until cancelled. You can cancel from the Billing page; access continues until the end of the period already paid for. If a renewal payment fails, the account may enter a limited grace period (currently 3 days) before paid access ends.</p>
-        <p>A browser return from Paystack is not proof of payment. Intel checks payment status with Paystack and accepts verified webhook events. Attempts to forge a confirmation do not grant access.</p>
+        <p>A browser return from Paystack is not proof of payment. Lintel checks payment status with Paystack and accepts verified webhook events. Attempts to forge a confirmation do not grant access.</p>
       </Section>
 
       <Section title="Refunds">
@@ -207,7 +207,7 @@ export function TermsPage() {
       </Section>
 
       <Section title="Intellectual property">
-        <p>Intel's own software, design and documentation belong to their respective authors. Tabbycat and its trademarks belong to their respective owners. You keep ownership of your tournament content. These terms do not transfer ownership of either side's intellectual property.</p>
+        <p>Lintel's own software, design and documentation belong to their respective authors. Tabbycat and its trademarks belong to their respective owners. You keep ownership of your tournament content. These terms do not transfer ownership of either side's intellectual property.</p>
       </Section>
 
       <Section title="Limitation of liability">
@@ -255,12 +255,12 @@ export function BillingPolicyPage() {
               <tr className="border-b border-line">
                 <td className="py-3 pr-3 font-medium text-mist">Weekly</td>
                 <td className="py-3 pr-3">₦5,000 / 7 days</td>
-                <td className="py-3">Full Intel tools, unlimited tournament creation and management, recurring weekly card billing.</td>
+                <td className="py-3">Full Lintel tools, unlimited tournament creation and management, recurring weekly card billing.</td>
               </tr>
               <tr>
                 <td className="py-3 pr-3 font-medium text-mist">Monthly</td>
                 <td className="py-3 pr-3">₦15,000 / month</td>
-                <td className="py-3">Full Intel tools, unlimited tournament creation and management, recurring monthly card billing. Best value.</td>
+                <td className="py-3">Full Lintel tools, unlimited tournament creation and management, recurring monthly card billing. Best value.</td>
               </tr>
             </tbody>
           </table>
@@ -269,9 +269,9 @@ export function BillingPolicyPage() {
       </Section>
 
       <Section title="Renewal and cancellation">
-        <p>Weekly plans renew every 7 days. Monthly plans renew every month. Intel stores the next renewal date and shows it on the Billing page. Paystack charges the saved authorization when the period renews.</p>
+        <p>Weekly plans renew every 7 days. Monthly plans renew every month. Lintel stores the next renewal date and shows it on the Billing page. Paystack charges the saved authorization when the period renews.</p>
         <p>You can cancel at any time from the Billing page. Cancellation stops future renewals; access continues until the end of the period you already paid for. If a renewal charge fails, the account can enter a 3-day grace period while payment is retried. Paid access ends when the grace period or paid period ends without a successful payment.</p>
-        <p>A pending Paystack checkout does not grant access and does not renew anything. Intel only activates a plan after it verifies a successful payment with Paystack or receives a correctly signed, verified webhook event. Checkout links expire after 30 minutes; Intel can resume a still-valid checkout or safely replace an abandoned one.</p>
+        <p>A pending Paystack checkout does not grant access and does not renew anything. Lintel only activates a plan after it verifies a successful payment with Paystack or receives a correctly signed, verified webhook event. Checkout links expire after 30 minutes; Lintel can resume a still-valid checkout or safely replace an abandoned one.</p>
       </Section>
 
       <Section title="What happens when a plan ends">
@@ -281,10 +281,10 @@ export function BillingPolicyPage() {
 
       <Section title="Refund requests">
         <p>The current policy is: contact the operator before opening a card dispute. Refund requests are reviewed case by case. A refund is not guaranteed, especially for a billing period that has already been used, but the operator will check payment records, duplicate charges, failed activations and cancellation timing with Paystack. If a refund is approved, it is returned through Paystack to the original payment method; timing depends on the bank or card issuer.</p>
-        <p>To request a refund, use the <Link to="/support" className="text-accent hover:underline">support page</Link> or the <a href="https://discord.gg/wCGzg6dBP" target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">Intel Discord</a>. Include the account email, payment reference, amount and date. Never send your full card number, CVV, OTP or Paystack password.</p>
+        <p>To request a refund, use the <Link to="/support" className="text-accent hover:underline">support page</Link> or the <a href="https://discord.gg/wCGzg6dBP" target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">Lintel Discord</a>. Include the account email, payment reference, amount and date. Never send your full card number, CVV, OTP or Paystack password.</p>
       </Section>
 
-      <Section title="Support Intel">
+      <Section title="Support Lintel">
         <p>Voluntary support payments are separate from subscriptions. They do not purchase or extend a plan and are not applied to an account automatically. The existing support link is:</p>
         <p>
           <a href={SUPPORT_PAYMENT_URL} target="_blank" rel="noopener noreferrer" className="break-all text-accent hover:underline">

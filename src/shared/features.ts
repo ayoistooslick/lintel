@@ -50,7 +50,7 @@ export const PAID_FEATURES: Record<PaidFeatureId, PaidFeature> = {
   "tournament.signin": {
     id: "tournament.signin",
     label: "open Tabbycat as organiser",
-    summary: " Sign in to the tournament's own admin area from Intel.",
+    summary: "Sign in to the tournament's own admin area from Lintel.",
   },
   "tournament.setup": {
     id: "tournament.setup",
@@ -87,7 +87,7 @@ export function featureRequiresPaidPlan(feature: PaidFeatureId): boolean {
   return feature.startsWith("maintenance.");
 }
 
-/** What an active Intel subscription unlocks, in the order the paywall shows. */
+/** What an active Lintel subscription unlocks, in the order the paywall shows. */
 export const SUBSCRIPTION_BENEFITS: string[] = [
   "Host and run real Tabbycat tournaments",
   "Change settings and import people, rooms and adjudicators",
@@ -167,6 +167,6 @@ export function subscriptionGateReason(
   return {
     headline: "You do not have an active subscription.",
     action:
-      "Intel needs an active subscription to host and edit tournaments. Your account, billing, exports and public tournament pages stay available without one.",
+      "Lintel needs an active subscription to host and edit tournaments. Your account, billing, exports and public tournament pages stay available without one.",
   };
 }

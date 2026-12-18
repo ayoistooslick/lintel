@@ -31,7 +31,7 @@ describe("support page", () => {
     const restore = stubApi();
     try {
       renderPage();
-      expect(screen.getByRole("heading", { level: 1 }).textContent).toMatch(/support intel/i);
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toMatch(/support lintel/i);
       expect(screen.getByText("https://paystack.shop/pay/supp-lintel")).toBeInTheDocument();
       expect(screen.queryByText(/OPay/i)).toBeNull();
       expect(screen.queryByText("9012834275")).toBeNull();

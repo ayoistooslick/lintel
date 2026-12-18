@@ -153,11 +153,11 @@ function savePending(userId: string | undefined, pending: PendingRequest | null)
 function describeFailure(kind: AiErrorKind | null, fallback: string): string {
   switch (kind) {
     case "network":
-      return "Your connection dropped before Intel could answer. The work continues on the server — check this page again in a moment.";
+      return "Your connection dropped before Lintel could answer. The work continues on the server — check this page again in a moment.";
     case "timeout":
-      return "Intel's server took too long to answer. The work may still be running; check this page again in a moment.";
+      return "Lintel's server took too long to answer. The work may still be running; check this page again in a moment.";
     case "backend_unavailable":
-      return "Intel's server is restarting or unavailable. The work was saved and will not run twice.";
+      return "Lintel's server is restarting or unavailable. The work was saved and will not run twice.";
     case "server_restart":
       return fallback;
     case "provider":
@@ -569,7 +569,7 @@ export function AssistantPage() {
           {outOfMessages && !aiUnavailable ? (
             <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-500">
               You have used all {usage?.limit} AI messages for today. Your messages will reset at midnight ({usage?.resetLabel}).
-              Everything else in Intel still works.
+              Everything else in Lintel still works.
             </div>
           ) : null}
 

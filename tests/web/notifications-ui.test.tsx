@@ -138,7 +138,7 @@ describe("browser notification permission handling", () => {
     const result = await enableBrowserNotifications();
     expect(result.ok).toBe(true);
     expect(result.message).toContain("cannot receive background push");
-    expect(result.message).toContain("inside Intel");
+    expect(result.message).toContain("inside Lintel");
   });
 
   it("turns browser notifications off by unsubscribing and removing the server record", async () => {

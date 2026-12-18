@@ -51,7 +51,7 @@ export const TOURS: Record<TourId, TourDefinition> = {
       {
         route: () => "/",
         target: '[data-tour="home-welcome"]',
-        title: "Welcome to Intel",
+        title: "Welcome to Lintel",
         description: "This is your home page. It shows your account, your tournaments and what needs attention.",
         side: "bottom",
         align: "start",

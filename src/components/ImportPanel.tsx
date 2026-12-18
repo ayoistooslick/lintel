@@ -127,7 +127,7 @@ export function ImportPanel({ instance }: { instance: InstanceDto }) {
       <Card title="Add data from a CSV file">
         <div className="space-y-4">
           <p className="text-sm text-haze">
-            One CSV per data type. Intel reads the column headings to tell what the file holds.
+            One CSV per data type. Lintel reads the column headings to tell what the file holds.
           </p>
           <p className="text-xs text-haze">
             Nothing is saved until you check the file and press import. A bad row stops the whole import and shows its row

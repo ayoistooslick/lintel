@@ -577,7 +577,7 @@ export function MaintenancePage() {
                 <>
                   <p>
                     Your tournament is moved from {currentVersion || "its current version"} to{" "}
-                    {updateVersion || updateTargets[0]?.tag}. Intel backs it up first, then updates it and checks that it
+                    {updateVersion || updateTargets[0]?.tag}. Lintel backs it up first, then updates it and checks that it
                     comes back healthy.
                   </p>
                   <p className="mt-2">

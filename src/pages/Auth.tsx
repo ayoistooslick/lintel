@@ -73,7 +73,7 @@ export function AuthPage() {
       setError(
         err instanceof ApiError
           ? err.message
-          : "Could not reach Intel. Check your connection and try again.",
+          : "Could not reach Lintel. Check your connection and try again.",
       );
     } finally {
       setBusy(false);
@@ -126,7 +126,7 @@ export function AuthPage() {
             tournaments from one place.
           </h1>
           <p className="mt-4 text-sm leading-relaxed text-haze">
-            Create a tournament, add your teams and speakers, and open Tabbycat when you need it. Intel keeps an eye on
+            Create a tournament, add your teams and speakers, and open Tabbycat when you need it. Lintel keeps an eye on
             health and backups, and its assistant can do routine jobs from a sentence.
           </p>
           <div className="mt-8 grid gap-3 text-sm text-haze">
@@ -314,7 +314,7 @@ function InvitationAccept({ token, returnTo }: { token: string; returnTo: string
       }
       window.location.assign(returnTo);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not reach Intel. Check your connection and try again.");
+      setError(err instanceof ApiError ? err.message : "Could not reach Lintel. Check your connection and try again.");
     } finally {
       setBusy(false);
     }
@@ -323,7 +323,7 @@ function InvitationAccept({ token, returnTo }: { token: string; returnTo: string
   const shell = (children: React.ReactNode) => (
     <div className="flex min-h-screen flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-md">
-        <Link to="/" className="mb-6 inline-flex items-center" aria-label="Intel home">
+        <Link to="/" className="mb-6 inline-flex items-center" aria-label="Lintel home">
           <LogoHorizontal className="text-2xl" />
         </Link>
         <div className="panel p-6">{children}</div>

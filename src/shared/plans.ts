@@ -24,7 +24,7 @@ export const LINTEL_PLANS: PlanDefinition[] = [
     interval: "free",
     intervalDays: 0,
     priceLabel: "₦0",
-    tagline: "Try Intel with one tournament.",
+    tagline: "Try Lintel with one tournament.",
     features: [
       "One living tournament at a time.",
       "Each tournament lives for 48 hours from creation.",
@@ -41,9 +41,9 @@ export const LINTEL_PLANS: PlanDefinition[] = [
     interval: "weekly",
     intervalDays: 7,
     priceLabel: "₦5,000 / 7 days",
-    tagline: "Full Intel, billed weekly.",
+    tagline: "Full Lintel, billed weekly.",
     features: [
-      "Full Intel functionality.",
+      "Full Lintel functionality.",
       "Unlimited tournament creation and management.",
       "Seven-day recurring billing.",
       "Clear renewal and cancellation information.",
@@ -60,7 +60,7 @@ export const LINTEL_PLANS: PlanDefinition[] = [
     priceLabel: "₦15,000 / month",
     tagline: "Best value for regular use.",
     features: [
-      "Full Intel functionality.",
+      "Full Lintel functionality.",
       "Unlimited tournament creation and management.",
       "Monthly recurring billing.",
       "Better value than weekly.",

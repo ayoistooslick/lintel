@@ -151,7 +151,7 @@ describe("subscription gate", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create backup" }));
 
     const sheet = await screen.findByTestId("subscription-paywall");
-    expect(sheet).toHaveTextContent("Intel Pro");
+    expect(sheet).toHaveTextContent("Lintel Pro");
     expect(sheet).toHaveTextContent("You tried to create a backup.");
     expect(sheet).toHaveTextContent("₦15,000");
     expect(sheet).toHaveTextContent(/active subscription/i);

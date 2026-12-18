@@ -138,17 +138,17 @@ export async function sendVerificationEmail(user: UserRow): Promise<{ sent: bool
   const token = await issueAuthToken(user.id, "email_verification", VERIFICATION_TOKEN_TTL_MS);
   const link = `${publicAppUrl()}/verify-email?token=${encodeURIComponent(token)}`;
   const content = emailLayout({
-    heading: "Verify your Intel email address",
+    heading: "Verify your Lintel email address",
     body: [
       `Hello ${user.name || "there"},`,
-      "Confirm that this email address belongs to your Intel account. This link works once and expires in 24 hours.",
+      "Confirm that this email address belongs to your Lintel account. This link works once and expires in 24 hours.",
     ],
     actionLabel: "Verify email address",
     actionUrl: link,
   });
   const result = await sendTransactionalEmail({
     to: user.email,
-    subject: "Verify your Intel email address",
+    subject: "Verify your Lintel email address",
     ...content,
   });
   return result.sent ? { sent: true } : { sent: false, reason: result.reason ?? "delivery_failed" };
@@ -159,7 +159,7 @@ async function sendPasswordResetEmail(user: UserRow): Promise<{ sent: boolean; r
   const token = await issueAuthToken(user.id, "password_reset", PASSWORD_RESET_TTL_MS);
   const link = `${publicAppUrl()}/reset-password?token=${encodeURIComponent(token)}`;
   const content = emailLayout({
-    heading: "Reset your Intel password",
+    heading: "Reset your Lintel password",
     body: [
       `Hello ${user.name || "there"},`,
       "Use this link to choose a new password. It works once and expires in 30 minutes. Your existing sessions will be signed out.",
@@ -169,7 +169,7 @@ async function sendPasswordResetEmail(user: UserRow): Promise<{ sent: boolean; r
   });
   const result = await sendTransactionalEmail({
     to: user.email,
-    subject: "Reset your Intel password",
+    subject: "Reset your Lintel password",
     ...content,
   });
   return result.sent ? { sent: true } : { sent: false, reason: result.reason ?? "delivery_failed" };

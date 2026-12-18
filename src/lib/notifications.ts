@@ -90,7 +90,7 @@ export async function enableBrowserNotifications(): Promise<{ ok: boolean; messa
   if (!state.pushSupported) {
     return {
       ok: permission === "granted",
-      message: "Permission is on, but this browser cannot receive background push. You will still see notices inside Intel.",
+      message: "Permission is on, but this browser cannot receive background push. You will still see notices inside Lintel.",
     };
   }
   const registration = await registerServiceWorker();
@@ -137,7 +137,7 @@ export async function disableBrowserNotifications(): Promise<{ ok: boolean; mess
   } catch {
     /* best effort */
   }
-  return { ok: true, message: "Notifications are off. You can still see notices inside Intel." };
+  return { ok: true, message: "Notifications are off. You can still see notices inside Lintel." };
 }
 
 /**

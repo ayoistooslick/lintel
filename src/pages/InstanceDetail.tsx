@@ -165,7 +165,7 @@ export function InstanceDetailPage() {
         checks,
       });
     } catch (err) {
-      setVerifyResult({ ok: false, message: "Intel could not check the Tabbycat credentials." });
+      setVerifyResult({ ok: false, message: "Lintel could not check the Tabbycat credentials." });
       reportActionError(err, "Could not check the Tabbycat credentials.");
     } finally {
       setBusyAction(null);
@@ -441,7 +441,7 @@ export function InstanceDetailPage() {
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-haze">
-                    <EyeOff className="h-3.5 w-3.5" /> Private — Intel sign-in required
+                    <EyeOff className="h-3.5 w-3.5" /> Private — Lintel sign-in required
                   </span>
                 )}
               </span>
@@ -456,7 +456,7 @@ export function InstanceDetailPage() {
             </div>
             <p className="text-xs text-haze">
               <strong className="text-mist">Public</strong>: anyone with the link can look.{" "}
-              <strong className="text-mist">Private</strong>: a Intel sign-in is required. Public never means editable.
+              <strong className="text-mist">Private</strong>: a Lintel sign-in is required. Public never means editable.
             </p>
           </div>
         </Card>
@@ -464,7 +464,7 @@ export function InstanceDetailPage() {
         <Card data-tour="tabbycat-credentials" title="Tabbycat credentials">
           <div className="space-y-3">
             <p className="text-xs leading-relaxed text-haze">
-              These are separate from your Intel login. The username is always the tournament slug. The password is
+              These are separate from your Lintel login. The username is always the tournament slug. The password is
               unique to this tournament. Type both at the Tabbycat login page yourself.
             </p>
             {creds.loading && !creds.data && <Spinner label="Loading Tabbycat credentials…" />}
@@ -473,7 +473,7 @@ export function InstanceDetailPage() {
                 <ErrorBanner message={creds.error} />
                 <p className="text-xs text-haze">
                   Use <strong>Repair credentials</strong> to create a missing account or replace a password that cannot
-                  be read. Intel saves the new password only after Tabbycat accepts it.
+                  be read. Lintel saves the new password only after Tabbycat accepts it.
                 </p>
               </div>
             )}
@@ -609,7 +609,7 @@ export function InstanceDetailPage() {
                 body={
                   <>
                     <p>
-                      Intel will create the administrator account with username <strong>{instance.slug}</strong> if it
+                      Lintel will create the administrator account with username <strong>{instance.slug}</strong> if it
                       is missing, make sure it has administrator permissions, and set a new unique password. Anyone
                       signed in to Tabbycat will be signed out.
                     </p>

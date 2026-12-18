@@ -114,7 +114,7 @@ export function VerificationPendingPage() {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center px-4 py-10">
         <div className="w-full max-w-md">
-          <Link to="/" className="mb-6 inline-flex items-center" aria-label="Intel home">
+          <Link to="/" className="mb-6 inline-flex items-center" aria-label="Lintel home">
             <LogoHorizontal className="text-2xl" />
           </Link>
           <div className="panel p-6">
@@ -139,7 +139,7 @@ export function VerificationPendingPage() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-md">
-        <Link to="/" className="mb-6 inline-flex items-center" aria-label="Intel home">
+        <Link to="/" className="mb-6 inline-flex items-center" aria-label="Lintel home">
           <LogoHorizontal className="text-2xl" />
         </Link>
         <div className="panel p-6">
@@ -154,7 +154,7 @@ export function VerificationPendingPage() {
           <h1 className="mt-3 text-xl font-semibold text-mist">Verify your email address</h1>
           <p className="mt-1 break-words text-sm text-haze">
             Confirm that <strong className="font-medium text-mist">{user.email}</strong> belongs to your account
-            before using Intel.
+            before using Lintel.
           </p>
 
           {configured ? (

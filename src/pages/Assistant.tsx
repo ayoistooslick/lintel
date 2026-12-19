@@ -197,6 +197,24 @@ function currentTimezone(): string {
 }
 
 export function AssistantPage() {
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const root = document.documentElement;
+    const updateViewportHeight = () => {
+      const height = viewport?.height ?? window.innerHeight;
+      root.style.setProperty("--lintel-assistant-height", `${Math.round(height)}px`);
+    };
+    updateViewportHeight();
+    viewport?.addEventListener("resize", updateViewportHeight);
+    viewport?.addEventListener("scroll", updateViewportHeight);
+    window.addEventListener("resize", updateViewportHeight);
+    return () => {
+      viewport?.removeEventListener("resize", updateViewportHeight);
+      viewport?.removeEventListener("scroll", updateViewportHeight);
+      window.removeEventListener("resize", updateViewportHeight);
+      root.style.removeProperty("--lintel-assistant-height");
+    };
+  }, []);
   const { user, setUser } = useAuth();
   const [instanceId, setInstanceId] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadHistory(user?.id));
@@ -524,7 +542,7 @@ export function AssistantPage() {
   };
 
   return (
-    <div className="flex h-[calc(100dvh-3.5rem)] flex-col">
+    <div className="flex flex-col" style={{ height: "calc(var(--lintel-assistant-height, 100dvh) - 3.5rem)" }}>
       <header className="border-b border-line px-3 py-3 sm:px-4 md:px-6">
         <div className="mx-auto flex max-w-3xl flex-col gap-2 sm:flex-row sm:items-center">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">

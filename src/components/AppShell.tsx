@@ -351,7 +351,7 @@ export function AppShell() {
       >
         <Outlet />
       </main>
-      <FloatingNav />
+      {!isAssistant && <FloatingNav />}
       {!isAssistant && (
         <footer className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-3 pb-8 pt-4 text-xs text-faint sm:px-4">
           <p>Real Tabbycat tournaments, hosted for you.</p>

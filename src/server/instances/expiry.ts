@@ -18,6 +18,12 @@ export async function deleteInstanceFully(instanceId: string, emit: Emit = () =>
     emit(`Could not fully remove files: ${err instanceof Error ? err.message : String(err)}`, { level: "warning", step: "delete" });
   });
 
+  // Tournament media lives outside the instance directory when S3 is active.
+  // Do not mark the instance deleted while its private bucket objects remain.
+  const { deleteInstanceMedia } = await import("../storage/media");
+  const mediaDeleted = await deleteInstanceMedia(instanceId);
+  if (mediaDeleted > 0) emit(`Removed ${mediaDeleted} stored media file(s)`, { step: "delete" });
+
   const db = getDb();
   const { deleteBackupFile } = await import("../maintenance/backups");
   const backups = await db.all<{ id: string }>(

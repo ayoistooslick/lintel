@@ -16,7 +16,7 @@ and how the object store is configured.
 | Tournament backup archives | Object store: `backups/<instanceId>/<backupId>.tar.gz` | **Yes** | Built locally (pg_dump + tar), verified, then published. Row in `backups` holds size, SHA-256 and object key. |
 | Lintel metadata (accounts, sessions, tournaments, jobs, audit, AI usage) | Neon PostgreSQL (`LINTEL_APP_DATABASE_URL`) | **Yes** | PostgreSQL is the source of truth. The file metadata rows point at the object keys below. |
 | Tabbycat code + Python venvs | `LINTEL_DATA_DIR/instances/<slug>/code`, `.../venv` | Only until the next redeploy | Rebuildable from the git mirror and pinned release tag. Losing it means the tournament must be redeployed, not restored from backup. |
-| Tabbycat media (logos, images, generated files) | `LINTEL_DATA_DIR/instances/<slug>/data/media` | **Yes, for the tournament's appearance** | Included in every backup archive. Restored with it. |
+| Tabbycat media (logos, images, generated files) | S3-compatible store: `media/<instanceId>/<relative path>`; local directory only with the local driver | **Yes** | Django writes to the private bucket. Lintel serves through the tournament access gate. Legacy local files are migrated before the next tournament process starts. Every backup snapshots these objects; restore replaces them with rollback protection. |
 | Tabbycat logs | `LINTEL_DATA_DIR/instances/<slug>/data/logs` | No | Diagnostic only; rotated by size. |
 | Temporary build/verify/staging files | `LINTEL_DATA_DIR/instances/...`, `backups/<id>.staging`, `*.verify` | No | Removed after use. A restart mid-way leaves a staging directory that is cleaned by the next run. |
 | PostgreSQL data for each tournament | The PostgreSQL cluster (`LINTEL_PG_*`) | **Yes** | One database per tournament, `lintel_<instanceId>`. Backed up by `pg_dump -Fc`. |
@@ -27,7 +27,7 @@ and how the object store is configured.
 `src/server/storage` is the only code that touches stored files.
 
 - `types.ts` — the `ObjectStore` contract: put, get, stream, head, exists,
-  delete, signed URL, readiness check.
+  delete, list, signed URL, readiness check.
 - `keys.ts` — builds every object key from server-side ids and rejects path
   traversal. A filename is only display metadata and is stripped to a safe
   basename.
@@ -40,6 +40,10 @@ and how the object store is configured.
   layer.
 - `backups.ts` — publishing, materialising, streaming and deleting backup
   archives.
+- `media.ts` — migrates legacy media, snapshots remote objects, and replaces a
+  tournament's media set during restore. The Django media storage backend is
+  installed with the pinned Tabbycat runtime and emits Lintel proxy URLs, not
+  public bucket links.
 
 ### Configuration
 
@@ -62,6 +66,22 @@ LINTEL_STORAGE_PREFIX=production
 and `AWS_SESSION_TOKEN` are read as fallbacks, which is the shape
 `neon env pull` writes. The keys stay on the server: they are never sent to a
 browser, put in a URL, logged or committed.
+
+### Tournament media
+
+The Django media backend uses the same S3 endpoint, bucket, credentials and
+optional global prefix as Lintel's own uploads and backups. Each tournament has
+its own object prefix, so one instance cannot read another instance's media
+through the Lintel proxy. Django-generated media URLs stay on the tournament
+host; the proxy checks tournament access before reading the private object.
+
+When a tournament starts with the S3 driver, Lintel copies any existing files
+from its old local media directory to the bucket before starting Gunicorn.
+The migration is repeatable and does not overwrite an object already present.
+New files are written directly to S3. Backup creation takes its media snapshot
+from the bucket, and restore replaces only that tournament's media objects.
+The restore keeps a separate copy of the current bucket objects and reinstates
+them if the restored tournament does not become healthy.
 
 ### Backwards compatibility
 

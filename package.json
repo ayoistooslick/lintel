@@ -12,7 +12,8 @@
     "typecheck": "tsc -b --noEmit",
     "test": "bun test --preload ./tests/setup.ts tests/server",
     "test:web": "vitest run",
-    "test:all": "bun test --preload ./tests/setup.ts tests/server && vitest run",
+    "test:e2e": "bun test --preload ./tests/setup.ts tests/e2e",
+    "test:all": "bun test --preload ./tests/setup.ts tests/server && bun test --preload ./tests/setup.ts tests/e2e && vitest run",
     "test:integration": "bun test --timeout 300000 tests/integration",
     "db:migrate": "bun src/server/db/migrate-cli.ts",
     "create-admin": "bun scripts/create-admin.ts"

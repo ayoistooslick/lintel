@@ -5,7 +5,6 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -134,10 +133,3 @@ export async function replaceInstanceMediaFromDirectory(
   return verified.length;
 }
 
-/** Copy local media into a stable snapshot directory for an archive. */
-export function copyLocalMediaSnapshot(localMediaDir: string, destinationDir: string): number {
-  rmSync(destinationDir, { recursive: true, force: true });
-  mkdirSync(destinationDir, { recursive: true });
-  if (existsSync(localMediaDir)) cpSync(localMediaDir, destinationDir, { recursive: true });
-  return filesBelow(destinationDir).length;
-}

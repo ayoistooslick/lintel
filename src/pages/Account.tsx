@@ -195,6 +195,19 @@ export function AccountPage() {
         </form>
       </Card>
 
+      <Card title="Your data">
+        <div className="space-y-3">
+          <p className="text-sm leading-relaxed text-haze">
+            Download a copy of your Lintel account data, including profile details, billing history, tournament
+            records, notifications and assistant history. Tournament database contents, media and uploaded file
+            contents are separate, so download a verified backup from each tournament's Maintenance page too.
+          </p>
+          <Button variant="secondary" onClick={() => window.location.assign("/api/account/export")}>
+            Download account data
+          </Button>
+        </div>
+      </Card>
+
       <Card title="Sessions">
         <div className="space-y-3">
           <p className="text-sm text-haze">Sign out of every device, including this one.</p>

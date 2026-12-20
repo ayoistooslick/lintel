@@ -82,5 +82,5 @@ export function mediaObjectKey(instanceId: string, relativePath: string): string
   ) {
     throw new Error("Unsafe media path for an object key");
   }
-  return mediaObjectPrefix(instanceId) + "/" + parts.map((part) => part.normalize("NFC")).join("/");
+  return mediaObjectPrefix(instanceId) + "/" + parts.join("/");
 }

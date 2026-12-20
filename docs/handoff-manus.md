@@ -244,9 +244,9 @@ connection problem, and a restart as a restart — not as "Failed to fetch".
   checkout to prove the live account works.
 - Configure Resend: verify a sending domain, set `RESEND_API_KEY` and
   `LINTEL_EMAIL_FROM`, then verify a test account end to end.
-- Complete the owner-supplied legal details in `/privacy`, `/terms` and
-  `/billing-policy`: legal entity name, registered address, privacy/billing
-  contact email and governing jurisdiction.
+- Legal pages identify the individual operator, Ayodele Ayokunle David
+  (`davidayodele847@gmail.com`), and Nigeria as the operating jurisdiction.
+  Lintel is described as an independently operated product, not a company.
 - The existing Paystack support link (`https://paystack.shop/pay/supp-lintel`)
   is published on `/support`; `LINTEL_SUPPORT_URL` is only an optional override.
 - Optionally set `LINTEL_AI_API_KEY` (Coarena) to enable the assistant.

@@ -173,6 +173,26 @@ describe("S3-compatible store (Neon Object Storage shape)", () => {
     expect(await store.exists("backups/ins_1/bkp_1.tar.gz")).toBe(false);
   });
 
+  test("requires HTTPS for production object storage", () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      expect(
+        () =>
+          new S3ObjectStore({
+            endpoint: base,
+            region: "aws-eu-central-1",
+            bucket: "lintel",
+            accessKeyId: accessKey,
+            secretAccessKey: secret,
+          }),
+      ).toThrow(/must use HTTPS in production/);
+    } finally {
+      if (previous === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previous;
+    }
+  });
+
   test("presigns a download link without sending a request", async () => {
     const store = new S3ObjectStore({
       endpoint: base,

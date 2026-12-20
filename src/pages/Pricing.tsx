@@ -37,7 +37,7 @@ export function PricingPage() {
               {plan.id === "free" ? (
                 <Button className="w-full" variant="secondary" onClick={() => window.location.assign("/auth")}>Start free</Button>
               ) : (
-                <Button className="w-full" onClick={() => window.location.assign(`/auth?returnTo=${encodeURIComponent("/billing?plan=" + plan.id)}`)}>Choose {plan.name}</Button>
+                <Button className="w-full" onClick={() => window.location.assign("/auth?returnTo=%2Fbilling")}>Choose {plan.name}</Button>
               )}
             </div>
           </div>

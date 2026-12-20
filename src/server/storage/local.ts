@@ -67,7 +67,7 @@ export class LocalObjectStore implements ObjectStore {
   }
 
   async list(prefix: string): Promise<ObjectStat[]> {
-    const normalized = prefix.replace(/\\/+$/g, "");
+    const normalized = prefix.replace(/\/+$/g, "");
     const root = this.resolve(normalized);
     if (!existsSync(root)) return [];
     const out: ObjectStat[] = [];

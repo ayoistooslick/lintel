@@ -73,10 +73,14 @@ export function mediaObjectPrefix(instanceId: string): string {
 }
 
 export function mediaObjectKey(instanceId: string, relativePath: string): string {
+  if (relativePath.includes("\0")) throw new Error("Unsafe media path for an object key");
   const safePath = relativePath.replace(/\\/g, "/");
   const parts = safePath.split("/");
-  if (parts.length === 0 || parts.some((part) => part === "" || part === "." || part === ".." || /[\\\\\0-\x1f\x7f]/.test(part))) {
+  if (
+    parts.length === 0 ||
+    parts.some((part) => part === "" || part === "." || part === ".." || /[\\\u0000-\u001f\u007f]/u.test(part))
+  ) {
     throw new Error("Unsafe media path for an object key");
   }
-  return `${mediaObjectPrefix(instanceId)}/${parts.map((part) => part.normalize("NFC")).join("/")}`;
+  return \`\${mediaObjectPrefix(instanceId)}/\${parts.map((part) => part.normalize("NFC")).join("/")}\`;
 }

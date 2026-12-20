@@ -25,7 +25,10 @@ describe("public legal pages", () => {
     expect(screen.getByRole("heading", { level: 1, name: /terms of service/i })).toBeInTheDocument();
     expect(screen.getByText(/Federal Republic of Nigeria/i)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /disputes and applicable law/i })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: /disputes and applicable law/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /open-source software and licences/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /tabbycat licence/i })).toHaveAttribute("href", "https://github.com/TabbycatDebate/tabbycat/blob/v2.12.1/LICENSE.md");
+    expect(screen.getByRole("link", { name: /exact source release/i })).toHaveAttribute("href", "https://github.com/TabbycatDebate/tabbycat/tree/v2.12.1");
+    expect(screen.getByRole("link", { name: /lintel third-party notices/i })).toHaveAttribute("href", "https://github.com/ayoistooslick/lintel/blob/main/THIRD_PARTY_NOTICES.md");
     terms.unmount();
 
     renderAt(<BillingPolicyPage />);

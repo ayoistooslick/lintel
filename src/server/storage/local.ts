@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { config } from "../config";
 import { assertSafeKey, safeFilename } from "./keys";
@@ -64,6 +64,30 @@ export class LocalObjectStore implements ObjectStore {
 
   async exists(key: string): Promise<boolean> {
     return existsSync(this.resolve(key));
+  }
+
+  async list(prefix: string): Promise<ObjectStat[]> {
+    const normalized = prefix.replace(/\\/+$/g, "");
+    const root = this.resolve(normalized);
+    if (!existsSync(root)) return [];
+    const out: ObjectStat[] = [];
+    const stack = [root];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      for (const entry of readdirSync(current, { withFileTypes: true })) {
+        const full = path.join(current, entry.name);
+        if (entry.isDirectory()) stack.push(full);
+        else if (entry.isFile()) {
+          const stat = statSync(full);
+          out.push({
+            key: path.relative(this.root, full).split(path.sep).join("/"),
+            size: stat.size,
+            contentType: "application/octet-stream",
+          });
+        }
+      }
+    }
+    return out.sort((a, b) => a.key.localeCompare(b.key));
   }
 
   async delete(key: string): Promise<void> {

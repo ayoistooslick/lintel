@@ -61,6 +61,31 @@ MEDIA_URL = os.environ["LINTEL_MEDIA_URL"]
 MEDIA_ROOT = os.environ["LINTEL_MEDIA_ROOT"]
 STATIC_ROOT = os.environ["LINTEL_STATIC_ROOT"]
 
+# Django tournament uploads use the same private S3-compatible object store as
+# Lintel's backups. The location is isolated per tournament; the browser gets
+# short-lived signed media URLs and credentials never enter a rendered page.
+if os.environ.get("LINTEL_MEDIA_STORAGE") == "s3":
+    INSTALLED_APPS = list(INSTALLED_APPS)
+    if "storages" not in INSTALLED_APPS:
+        INSTALLED_APPS.append("storages")
+    AWS_ACCESS_KEY_ID = os.environ["LINTEL_S3_ACCESS_KEY_ID"]
+    AWS_SECRET_ACCESS_KEY = os.environ["LINTEL_S3_SECRET_ACCESS_KEY"]
+    AWS_STORAGE_BUCKET_NAME = os.environ["LINTEL_S3_BUCKET"]
+    AWS_S3_ENDPOINT_URL = os.environ["LINTEL_S3_ENDPOINT"].rstrip("/")
+    AWS_S3_REGION_NAME = os.environ["LINTEL_S3_REGION"]
+    AWS_S3_ADDRESSING_STYLE = "path"
+    AWS_S3_SIGNATURE_VERSION = "s3v4"
+    AWS_DEFAULT_ACL = None
+    AWS_QUERYSTRING_AUTH = True
+    AWS_QUERYSTRING_EXPIRE = 300
+    AWS_S3_FILE_OVERWRITE = False
+    AWS_LOCATION = os.environ["LINTEL_MEDIA_PREFIX"].strip("/")
+    STORAGES = {
+        "default": {"BACKEND": "storages.backends.s3.S3Storage"},
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    }
+    DEFAULT_FILE_STORAGE = "storages.backends.s3.S3Storage"
+
 # Tabbycat's core settings hard-code "/static/..." for these two scripts. Under
 # /t/<slug>/ those addresses 404, which breaks the motion editor's toolbar.
 SUMMERNOTE_CONFIG = dict(globals().get("SUMMERNOTE_CONFIG", {}))

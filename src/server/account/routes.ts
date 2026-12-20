@@ -94,6 +94,166 @@ export function registerAccountRoutes(app: Hono<AppEnv>) {
     return c.json({ checklist, tourState, dismissedAt, updatedAt: ts });
   });
 
+  app.get("/api/account/export", async (c) => {
+    const user = currentUser(c);
+    const db = getDb();
+    const [
+      instances,
+      backups,
+      uploads,
+      subscription,
+      payments,
+      onboarding,
+      notificationPreferences,
+      notifications,
+      sessions,
+      aiUsage,
+      aiOperations,
+      aiReplies,
+      auditEvents,
+    ] = await Promise.all([
+      db.all(
+        `SELECT id, name, slug, tabbycat_version, rounds, status, is_public,
+                health_status, health_message, created_at, updated_at, deleted_at, expires_at
+         FROM instances WHERE user_id = ? ORDER BY created_at ASC`,
+        user.id,
+      ),
+      db.all(
+        `SELECT id, instance_id, label, kind, status, size_bytes, sha256, verified,
+                verification_report, tabbycat_version, created_at, deleted_at
+         FROM backups WHERE user_id = ? ORDER BY created_at ASC`,
+        user.id,
+      ),
+      db.all(
+        `SELECT id, instance_id, filename, kind, size_bytes, created_at, sha256, content_type
+         FROM uploads WHERE user_id = ? ORDER BY created_at ASC`,
+        user.id,
+      ),
+      db.get(
+        `SELECT currency, amount_minor, status, current_period_start, current_period_end,
+                next_payment_date, cancel_at_period_end, canceled_at, grace_until,
+                payment_method, mandate_status, created_at, updated_at
+         FROM billing_subscriptions WHERE user_id = ?`,
+        user.id,
+      ),
+      db.all(
+        `SELECT amount_minor, currency, status, failure_reason, paid_at, created_at
+         FROM billing_payments WHERE user_id = ? ORDER BY created_at ASC`,
+        user.id,
+      ),
+      db.get(
+        "SELECT checklist, tour_state, dismissed_at, updated_at FROM onboarding_progress WHERE user_id = ?",
+        user.id,
+      ),
+      db.get(
+        `SELECT enabled, tournament_updates, deployment_failures, ai_replies,
+                expiry_reminders, billing_events, account_errors, updated_at
+         FROM notification_preferences WHERE user_id = ?`,
+        user.id,
+      ),
+      db.all(
+        `SELECT category, title, body, url, status, seen_at, created_at
+         FROM notification_deliveries WHERE user_id = ? ORDER BY created_at ASC`,
+        user.id,
+      ),
+      db.all(
+        `SELECT id, created_at, expires_at, last_seen_at, user_agent
+         FROM sessions WHERE user_id = ? ORDER BY created_at ASC`,
+        user.id,
+      ),
+      db.all(
+        "SELECT local_day, used, updated_at FROM ai_usage WHERE user_id = ? ORDER BY local_day ASC",
+        user.id,
+      ),
+      db.all(
+        `SELECT id, request_key, conversation_id, instance_id, status, request, result,
+                error, error_kind, progress, steps, created_at, started_at, finished_at, updated_at
+         FROM ai_operations WHERE user_id = ? ORDER BY created_at ASC`,
+        user.id,
+      ),
+      db.all(
+        "SELECT request_id, model, rating, note, tags, created_at, updated_at FROM ai_replies WHERE user_id = ? ORDER BY created_at ASC",
+        user.id,
+      ),
+      db.all(
+        `SELECT ts, action, target_type, target_id, ip, meta
+         FROM audit_events WHERE actor_id = ? ORDER BY ts ASC`,
+        user.id,
+      ),
+    ]);
+
+    const operationCalls = await db.all(
+      `SELECT calls.operation_id, calls.call_key, calls.tool, calls.ok, calls.output, calls.created_at
+       FROM ai_operation_calls AS calls
+       INNER JOIN ai_operations AS operations ON operations.id = calls.operation_id
+       WHERE operations.user_id = ? ORDER BY calls.created_at ASC`,
+      user.id,
+    );
+
+    const generatedAt = new Date(now()).toISOString();
+    const exportData = {
+      schemaVersion: 1,
+      generatedAt,
+      account: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        plan: user.plan ?? "free",
+        timezone: user.timezone,
+        emailVerifiedAt: user.email_verified_at ?? null,
+        accountStatus: user.account_status ?? "active",
+        createdAt: user.created_at,
+        updatedAt: user.updated_at,
+      },
+      instances,
+      backups,
+      uploads,
+      subscription,
+      payments,
+      onboarding: onboarding
+        ? {
+            checklist: parseStoredObject<Record<string, boolean>>(onboarding.checklist, {}),
+            tourState: parseStoredObject<Record<string, unknown>>(onboarding.tour_state, {}),
+            dismissedAt: onboarding.dismissed_at,
+            updatedAt: onboarding.updated_at,
+          }
+        : null,
+      notificationPreferences,
+      notifications,
+      sessions,
+      aiUsage,
+      aiOperations,
+      aiOperationCalls: operationCalls,
+      aiReplies,
+      auditEvents,
+      exclusions: [
+        "Passwords, session tokens, password-reset tokens and provider credentials are never included.",
+        "Tournament database contents and media files are not included. Download a verified backup from each tournament's Maintenance page.",
+        "Uploaded file contents are not included; this export contains their metadata only.",
+      ],
+    };
+
+    const date = generatedAt.slice(0, 10);
+    recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: "account.export",
+      targetType: "user",
+      targetId: user.id,
+      ip: clientIp(c),
+    });
+    return new Response(JSON.stringify(exportData, null, 2), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Disposition": `attachment; filename="lintel-account-${date}.json"`,
+        "Cache-Control": "no-store, private",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  });
+
   app.patch("/api/account", async (c) => {
     const user = currentUser(c);
     const body = parseBody(profileSchema, await c.req.json().catch(() => ({})));

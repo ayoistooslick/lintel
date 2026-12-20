@@ -33,6 +33,8 @@ export interface ObjectStore {
   stream(key: string): Promise<ReadableStream<Uint8Array> | null>;
   head(key: string): Promise<ObjectStat | null>;
   exists(key: string): Promise<boolean>;
+  /** List every object below a trusted, server-built prefix. */
+  list(prefix: string): Promise<ObjectStat[]>;
   delete(key: string): Promise<void>;
   /**
    * A short-lived download URL, or null when the driver serves bytes itself.

@@ -13,16 +13,18 @@ afterEach(() => {
 });
 
 describe("public legal pages", () => {
-  it("explains privacy, terms and billing with the existing support link and explicit owner placeholders", () => {
+  it("explains privacy, terms and billing with the published operator details", () => {
     const privacy = renderAt(<PrivacyPage />);
     expect(screen.getByRole("heading", { level: 1, name: /privacy policy/i })).toBeInTheDocument();
-    expect(screen.getByText(/Owner to complete before launch/i)).toBeInTheDocument();
+    expect(screen.getByText(/independently operated by/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "davidayodele847@gmail.com" })).toHaveAttribute("href", "mailto:davidayodele847@gmail.com");
     expect(screen.getByRole("heading", { name: /account information/i })).toBeInTheDocument();
     privacy.unmount();
 
     const terms = renderAt(<TermsPage />);
     expect(screen.getByRole("heading", { level: 1, name: /terms of service/i })).toBeInTheDocument();
-    expect(screen.getByText(/Owner to complete before launch/i)).toBeInTheDocument();
+    expect(screen.getByText(/Federal Republic of Nigeria/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /disputes and applicable law/i })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /disputes and applicable law/i })).toBeInTheDocument();
     terms.unmount();
 
@@ -31,7 +33,8 @@ describe("public legal pages", () => {
     expect(screen.getByText("https://paystack.shop/pay/supp-lintel")).toBeInTheDocument();
     expect(screen.getByText(/Refund requests are reviewed case by case/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /support page/i })).toHaveAttribute("href", "/support");
-    expect(screen.getByText(/Owner to complete before launch/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /operator and billing contact/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "davidayodele847@gmail.com" })).toHaveAttribute("href", "mailto:davidayodele847@gmail.com");
   });
 });
 

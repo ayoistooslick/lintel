@@ -60,3 +60,16 @@ export function backupObjectKey(input: { instanceId: string; backupId: string })
   const backupId = assertSafeSegment(input.backupId, "backup id");
   return `${prefix()}backups/${instanceId}/${backupId}.tar.gz`;
 }
+
+export function mediaObjectPrefix(instanceId: string): string {
+  return `${prefix()}media/${assertSafeSegment(instanceId, "instance id")}`;
+}
+
+export function mediaObjectKey(instanceId: string, relativePath: string): string {
+  const safePath = relativePath.replace(/\\/g, "/");
+  const parts = safePath.split("/");
+  if (parts.length === 0 || parts.some((part) => part === "" || part === "." || part === ".." || /[\\\\\0-\x1f\x7f]/.test(part))) {
+    throw new Error("Unsafe media path for an object key");
+  }
+  return `${mediaObjectPrefix(instanceId)}/${parts.map((part) => part.normalize("NFC")).join("/")}`;
+}

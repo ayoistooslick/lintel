@@ -50,6 +50,8 @@ authenticated reverse proxy at `/t/<slug>/`.
 
 ## Architecture
 
+Third-party software and licence attribution are recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 - **Frontend:** React + Vite + Tailwind (`src/pages`, `src/components`).
 - **Backend:** Bun + Hono (`src/server`). Lintel's own metadata lives in
   PostgreSQL (Neon), queried asynchronously through `postgres`. Tournaments
@@ -63,9 +65,9 @@ authenticated reverse proxy at `/t/<slug>/`.
   under the data directory.
 - **File storage:** `src/server/storage`. Uploads and backup archives go to an
   object store — the local data directory by default, or any S3-compatible
-  bucket (including Neon Object Storage) when `LINTEL_STORAGE_DRIVER=s3`. The
-  database keeps ownership, size, checksum and the object key, never the file
-  itself. See [docs/storage.md](docs/storage.md).
+  bucket (including Neon Object Storage) when `LINTEL_STORAGE_DRIVER=s3`.
+  Tabbycat uploads use an isolated per-tournament prefix in that same private
+  bucket and are served through Lintel access checks. See [docs/storage.md](docs/storage.md).
 - **Support page:** `/support` is public and needs no account. It shows the
   existing Paystack support-payment link (`https://paystack.shop/pay/supp-lintel`)
   for voluntary contributions. These contributions do not purchase or extend a
@@ -140,7 +142,7 @@ The intended stack, with a step-by-step handoff, is in
   `LINTEL_PG_CREATE_ROLE=false` with `LINTEL_PG_PASSWORD` on a managed cluster.
   Each tournament database stores that tournament's Tabbycat data; none of it
   lives in Neon.
-- **Object storage** for uploads and backups (`LINTEL_STORAGE_DRIVER=s3`).
+- **Object storage** for uploads, backups and private tournament media (`LINTEL_STORAGE_DRIVER=s3`).
 - **Payments** through Paystack NGN card checkout for Weekly and Monthly plans,
   with signed webhook verification. Browser return alone never activates a
   plan.
@@ -162,7 +164,7 @@ HTTP server on the port it is given.
 - A Linux runtime you can install the usual system tools into: git, tar,
   python3 / uv for Tabbycat, and the PostgreSQL client tools.
 - A PostgreSQL database for Lintel's own metadata (`LINTEL_APP_DATABASE_URL`),
-  plus S3-compatible object storage for uploads and backups. The data directory
+  plus S3-compatible object storage for uploads, backups and Tabbycat media. The data directory
   only holds rebuildable tournament files.
 - The port the service is told to listen on (Render sets `PORT` for you).
 

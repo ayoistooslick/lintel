@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { LocalObjectStore } from "../../src/server/storage/local";
 import { getObjectStore, resetObjectStore } from "../../src/server/storage";
-import { migrateLocalMediaToObjectStore, replaceInstanceMediaFromDirectory, snapshotInstanceMedia } from "../../src/server/storage/media";
+import { deleteInstanceMedia, migrateLocalMediaToObjectStore, replaceInstanceMediaFromDirectory, snapshotInstanceMedia } from "../../src/server/storage/media";
 import { S3ObjectStore } from "../../src/server/storage/s3";
 import { assertSafeKey, backupObjectKey, safeFilename, uploadObjectKey } from "../../src/server/storage/keys";
 import { createUpload, getUpload, readUploadBytes, readUploadText } from "../../src/server/storage/uploads";
@@ -54,6 +54,12 @@ describe("local object store", () => {
     expect(saved.size).toBe(bytes.byteLength);
     expect(await store.exists("uploads/ins_1/upl_1-teams.csv")).toBe(true);
     expect((await store.head("uploads/ins_1/upl_1-teams.csv"))?.size).toBe(bytes.byteLength);
+    await store.put("uploads/ins_1/second.csv", new TextEncoder().encode("x"), "text/csv");
+    await store.put("uploads/ins_2/other.csv", new TextEncoder().encode("y"), "text/csv");
+    expect((await store.list("uploads/ins_1")).map((item) => item.key)).toEqual([
+      "uploads/ins_1/second.csv",
+      "uploads/ins_1/upl_1-teams.csv",
+    ]);
 
     const read = await store.get("uploads/ins_1/upl_1-teams.csv");
     expect(new TextDecoder().decode(read)).toContain("A,B");
@@ -285,6 +291,11 @@ describe("S3-compatible store (Neon Object Storage shape)", () => {
       expect(await snapshotInstanceMedia("ins_media", source, restored)).toBe(1);
       expect(readFileSync(path.join(restored, "replacement.png"), "utf8")).toBe("new image");
       expect(existsSync(path.join(restored, "round 1", "logo café.png"))).toBe(false);
+
+      await getObjectStore().put("media/ins_other/keep.png", new TextEncoder().encode("keep"), "image/png");
+      expect(await deleteInstanceMedia("ins_media")).toBe(1);
+      expect(await getObjectStore().list("media/ins_media")).toEqual([]);
+      expect(await getObjectStore().exists("media/ins_other/keep.png")).toBe(true);
     } finally {
       resetObjectStore();
       for (const [name, value] of previous) {

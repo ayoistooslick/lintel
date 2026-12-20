@@ -68,6 +68,9 @@ export class S3ObjectStore implements ObjectStore {
     if (this.endpoint.protocol !== "https:" && this.endpoint.protocol !== "http:") {
       throw new Error("LINTEL_S3_ENDPOINT must be an http(s) URL");
     }
+    if (process.env.NODE_ENV === "production" && this.endpoint.protocol !== "https:") {
+      throw new Error("LINTEL_S3_ENDPOINT must use HTTPS in production to protect object data and credentials in transit");
+    }
   }
 
   describe(): string {

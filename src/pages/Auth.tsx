@@ -7,7 +7,6 @@ import { storeVerificationStatus } from "./VerificationPending";
 import { LogoHorizontal } from "../components/Logo";
 import { safeReturnPath } from "../shared/preferences";
 import type { UserDto } from "../shared/types";
-import { LINTEL_PLANS } from "../shared/plans";
 
 export function AuthPage() {
   const { user, loading, setUser } = useAuth();
@@ -20,13 +19,11 @@ export function AuthPage() {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
-  const [plan, setPlan] = useState<"free" | "weekly" | "monthly">("free");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [registered] = useState(false);
 
   if (inviteToken) return <InvitationAccept token={inviteToken} returnTo={returnTo} />;
-  if (!loading && user && !registered) {
+  if (!loading && user) {
     return <Navigate to={user.emailVerified === false ? "/verify-email-pending" : returnTo} replace />;
   }
 
@@ -45,17 +42,12 @@ export function AuthPage() {
           : await api.post<{
               user: UserDto;
               emailVerification?: { sent: boolean; emailConfigured: boolean; reason?: string };
-            }>("/api/auth/register", { email, name, password, plan });
+            }>("/api/auth/register", { email, name, password });
       setUser(res.user);
       if (mode === "register" || res.user.emailVerified === false) {
-        const destination =
-          mode === "register" && plan !== "free"
-            ? `/billing?plan=${plan}`
-            : returnTo && returnTo !== "/"
-              ? returnTo
-              : mode === "register"
-                ? "/?welcome=1"
-                : returnTo;
+        const destination = mode === "register"
+          ? "/billing?onboarding=1"
+          : returnTo;
         const verification = mode === "register" ? res.emailVerification : undefined;
         storeVerificationStatus({
           email: res.user.email,
@@ -79,37 +71,6 @@ export function AuthPage() {
       setBusy(false);
     }
   };
-
-  if (registered) {
-    return (
-      <div className="mx-auto max-w-4xl px-4 py-10">
-        <h1 className="text-2xl font-semibold">Choose your plan</h1>
-        <p className="mt-2 text-sm text-haze">You can change this later in billing.</p>
-        <div className="mt-6 grid gap-4 md:grid-cols-3">
-          {LINTEL_PLANS.map((plan) => (
-            <div key={plan.id} className={`panel p-6 ${plan.recommended ? "ring-2 ring-signal" : ""}`}>
-              <h2 className="text-lg font-semibold">{plan.name}</h2>
-              <div className="mt-2 text-xl font-bold">{plan.priceLabel}</div>
-              <ul className="mt-3 space-y-1 text-sm text-haze">
-                {plan.features.map((f) => (
-                  <li key={f}>{f}</li>
-                ))}
-              </ul>
-              <button
-                className="mt-4 w-full rounded bg-signal px-3 py-2 text-sm font-semibold text-ink"
-                onClick={() => {
-                  if (plan.id === "free") window.location.assign(returnTo);
-                  else window.location.assign(`/billing?plan=${plan.id}`);
-                }}
-              >
-                {plan.id === "free" ? "Continue with Free" : "Choose and pay"}
-              </button>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
 
   return (
     <>
@@ -146,7 +107,7 @@ export function AuthPage() {
             <p className="mt-1 text-sm text-haze">
               {mode === "login"
                 ? "Welcome back."
-                : "New accounts verify their email address before entering the workspace."}
+                : "Create your account first. You will choose a plan after verifying your email."}
             </p>
           </div>
           <ErrorBanner message={error} />
@@ -168,34 +129,6 @@ export function AuthPage() {
               maxLength={200}
             />
           </Field>
-          {mode === "register" && (
-            <div className="space-y-2">
-              <div className="text-xs font-medium text-haze">Choose your account plan</div>
-              <div className="grid gap-2">
-                {LINTEL_PLANS.map((p) => (
-                  <label
-                    key={p.id}
-                    className={`flex cursor-pointer items-center justify-between rounded border px-3 py-2 text-sm ${
-                      plan === p.id ? "border-signal bg-signal/10" : "border-line"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <input
-                        type="radio"
-                        name="plan"
-                        value={p.id}
-                        checked={plan === p.id}
-                        onChange={() => setPlan(p.id as "free" | "weekly" | "monthly")}
-                      />
-                      <span className="font-medium text-mist">{p.name}</span>
-                      <span className="text-haze">{p.priceLabel}</span>
-                    </span>
-                    {p.recommended && <span className="text-xs text-signal">Recommended</span>}
-                  </label>
-                ))}
-              </div>
-            </div>
-          )}
           <Button type="submit" disabled={busy} className="w-full">
             {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}
           </Button>

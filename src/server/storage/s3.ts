@@ -214,7 +214,7 @@ export class S3ObjectStore implements ObjectStore {
 
   /** List all objects beneath a trusted prefix, following every S3 page. */
   async list(prefix: string): Promise<ObjectStat[]> {
-    const cleanPrefix = prefix.replace(/\\/+$/g, "");
+    const cleanPrefix = prefix.replace(/\/+$/g, "");
     const safePrefix = assertSafeKey(cleanPrefix) + "/";
     const out: ObjectStat[] = [];
     let continuationToken: string | undefined;
@@ -235,10 +235,10 @@ export class S3ObjectStore implements ObjectStore {
           .replace(/&gt;/g, ">")
           .replace(/&quot;/g, '"')
           .replace(/&apos;/g, "'");
-      const contents = xml.match(/<Contents>[\\s\\S]*?<\\/Contents>/g) ?? [];
+      const contents = xml.match(/<Contents>[\s\S]*?<\/Contents>/g) ?? [];
       for (const item of contents) {
-        const encodedKey = /<Key>([\\s\\S]*?)<\\/Key>/.exec(item)?.[1];
-        const sizeText = /<Size>(\\d+)<\\/Size>/.exec(item)?.[1];
+        const encodedKey = /<Key>([\s\S]*?)<\/Key>/.exec(item)?.[1];
+        const sizeText = /<Size>(\d+)<\/Size>/.exec(item)?.[1];
         if (!encodedKey || sizeText === undefined) continue;
         const decodedKey = decodeXml(encodedKey);
         let key: string;
@@ -251,8 +251,8 @@ export class S3ObjectStore implements ObjectStore {
         if (!key.startsWith(safePrefix)) continue;
         out.push({ key, size: Number(sizeText), contentType: "application/octet-stream" });
       }
-      const truncated = /<IsTruncated>true<\\/IsTruncated>/.test(xml);
-      const next = /<NextContinuationToken>([\\s\\S]*?)<\\/NextContinuationToken>/.exec(xml)?.[1];
+      const truncated = /<IsTruncated>true<\/IsTruncated>/.test(xml);
+      const next = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml)?.[1];
       continuationToken = truncated && next ? decodeXml(next) : undefined;
       if (truncated && !continuationToken) {
         throw new StorageError("Object storage reported a truncated listing without a continuation token.");

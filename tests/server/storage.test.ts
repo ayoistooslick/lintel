@@ -132,6 +132,20 @@ describe("S3-compatible store (Neon Object Storage shape)", () => {
           objects.set(key, body);
           return new Response(null, { status: 200 });
         }
+        if (req.method === "GET" && url.searchParams.get("list-type") === "2") {
+          const prefix = url.searchParams.get("prefix") ?? "";
+          const items = [...objects.entries()]
+            .filter(([objectKey]) => objectKey.startsWith(`/lintel/${prefix}`))
+            .map(([objectKey, body]) => {
+              const encoded = encodeURIComponent(objectKey.slice("/lintel/".length));
+              return `<Contents><Key>${encoded}</Key><Size>${body.byteLength}</Size></Contents>`;
+            })
+            .join("");
+          return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${items}</ListBucketResult>`, {
+            status: 200,
+            headers: { "content-type": "application/xml" },
+          });
+        }
         if (req.method === "GET" || req.method === "HEAD") {
           const body = objects.get(key);
           if (!body) return new Response("NoSuchKey", { status: 404 });
@@ -163,6 +177,14 @@ describe("S3-compatible store (Neon Object Storage shape)", () => {
     const bytes = new TextEncoder().encode("backup-bytes");
     const info = await store.put("backups/ins_1/bkp_1.tar.gz", bytes, "application/gzip");
     expect(info.size).toBe(bytes.byteLength);
+    await store.put("backups/ins_1/second.tar.gz", new TextEncoder().encode("second"), "application/gzip");
+    await store.put("backups/ins_2/other.tar.gz", new TextEncoder().encode("other"), "application/gzip");
+
+    const listed = await store.list("backups/ins_1");
+    expect(listed.map((item) => item.key)).toEqual([
+      "backups/ins_1/bkp_1.tar.gz",
+      "backups/ins_1/second.tar.gz",
+    ]);
 
     expect(await store.exists("backups/ins_1/bkp_1.tar.gz")).toBe(true);
     expect((await store.head("backups/ins_1/bkp_1.tar.gz"))?.size).toBe(bytes.byteLength);

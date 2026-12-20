@@ -218,6 +218,24 @@ export async function ensureVersionReady(version: string, emit: Emit): Promise<v
     throw new Error("gunicorn is missing from the prepared environment; the dependency install is incomplete");
   }
 
+  // The S3 backend is an explicit, pinned runtime dependency outside
+  // Tabbycat's own Pipfile.lock. Its own marker means existing venvs acquire
+  // it once without reinstalling the entire upstream dependency set.
+  const storageMarker = path.join(venv, ".lintel-s3-storage-installed");
+  if (!existsSync(storageMarker)) {
+    emit("Installing the pinned S3 media storage backend", { step: "dependencies" });
+    await runCommandOrThrow(
+      config.uvPath,
+      ["pip", "install", "--python", path.join(venv, "bin", "python"), "django-storages[s3]==1.14.6"],
+      {
+        timeoutMs: 300_000,
+        env: GIT_ENV,
+        onLine: (l) => emit(l, { level: "debug", step: "dependencies" }),
+      },
+    );
+    writeFileSync(storageMarker, new Date().toISOString());
+  }
+
   // 4. Front-end assets (sass, vue bundle, vendor copies). Requires npm and a
   // Node heap that Render Free does not provide; this branch is for local
   // development only. Hosted deployments use the prebuilt bundle above.

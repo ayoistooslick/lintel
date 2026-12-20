@@ -165,9 +165,9 @@ sign in and read the diagnosis.
 - **Support and legal:** `/support` shows the existing Paystack support link
   (`https://paystack.shop/pay/supp-lintel`) for voluntary contributions, which
   are separate from subscriptions. `/privacy`, `/terms` and `/billing-policy`
-  are public. Their text flags the owner-supplied legal entity, address,
-  privacy contact and governing jurisdiction that must be completed before
-  public launch.
+  are public. They identify Ayodele Ayokunle David as the individual operator,
+  provide `davidayodele847@gmail.com` as the contact, and state Nigeria as the
+  operating jurisdiction. No company registration or registered office is claimed.
 
 ### CORS and proxies
 

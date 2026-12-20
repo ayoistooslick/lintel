@@ -47,7 +47,7 @@ describe("account data export", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/json");
     expect(response.headers.get("content-disposition")).toMatch(
-      /^attachment; filename="lintel-account-\\d{4}-\\d{2}-\\d{2}\\.json"$/,
+      /^attachment; filename="lintel-account-\d{4}-\d{2}-\d{2}\.json"$/,
     );
     expect(response.headers.get("cache-control")).toContain("no-store");
 

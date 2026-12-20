@@ -78,14 +78,8 @@ if os.environ.get("LINTEL_MEDIA_STORAGE") == "s3":
     AWS_DEFAULT_ACL = None
     AWS_QUERYSTRING_AUTH = False
     AWS_S3_FILE_OVERWRITE = False
-    AWS_LOCATION = "/".join(
-        part.strip("/")
-        for part in (
-            os.environ.get("LINTEL_STORAGE_PREFIX", ""),
-            os.environ["LINTEL_MEDIA_PREFIX"],
-        )
-        if part.strip("/")
-    )
+    # LINTEL_MEDIA_PREFIX is already built with the shared storage prefix.
+    AWS_LOCATION = os.environ["LINTEL_MEDIA_PREFIX"].strip("/")
 
     # Do not give organisers a raw bucket URL. Django writes normal Lintel
     # media paths into HTML; the Lintel proxy verifies tournament access and

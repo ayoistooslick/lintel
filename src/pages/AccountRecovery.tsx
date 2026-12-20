@@ -205,7 +205,7 @@ export function VerifyEmailPage() {
       {state === "error" ? <ErrorBanner message={message} /> : null}
       {state === "checking" ? <p className="text-sm text-haze">{message}</p> : null}
       <div className="mt-4 flex flex-wrap gap-3 text-sm">
-        <Link to="/auth" className="text-accent hover:underline">Sign in</Link>
+        <Link to="/auth?returnTo=%2Fbilling%3Fonboarding%3D1" className="text-accent hover:underline">Continue to plan selection</Link>
         {state === "error" && (
           <Link to="/forgot-password" className="text-haze hover:text-mist">Need help?</Link>
         )}

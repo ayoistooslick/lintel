@@ -5,10 +5,9 @@
 #
 # This free-tier deployment has no persistent disk. Lintel metadata and
 # ordinary uploads/backups use Neon PostgreSQL and S3-compatible storage.
-# Tabbycat's Django media directory is still local to each tournament runtime;
-# it is NOT durable between Render restarts. Do not treat this blueprint as
-# production-safe for tournaments with user-uploaded media until that path is
-# migrated to object storage or a durable volume.
+# Tabbycat uploads also use the same private object store, isolated by
+# tournament. Production still requires working S3 credentials and a verified
+# backup/restore exercise before real tournaments are hosted.
 services:
   - type: web
     name: lintel-api

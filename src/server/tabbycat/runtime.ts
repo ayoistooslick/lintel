@@ -13,6 +13,9 @@ import {
 import type { InstanceRow } from "../instances/service";
 import { instanceDbName, pgEnv } from "./postgres";
 import { venvDir } from "./prepare";
+import { getObjectStore } from "../storage";
+import { mediaObjectPrefix } from "../storage/keys";
+import { s3OptionsFromEnv } from "../storage/s3";
 
 const log = createLogger("runtime");
 
@@ -58,10 +61,26 @@ export function instanceEnv(instance: InstanceRow): Record<string, string> {
   // serves those itself under /t/<slug>/.
   const mount = "/t";
   const prefix = `${mount}/${instance.slug}`;
+  const store = getObjectStore();
+  const s3 = store.driver === "s3" ? s3OptionsFromEnv() : null;
+  const mediaStorageEnv: Record<string, string> =
+    store.driver === "s3" && s3
+      ? {
+          LINTEL_MEDIA_STORAGE: "s3",
+          LINTEL_MEDIA_PREFIX: mediaObjectPrefix(instance.id),
+          LINTEL_S3_ENDPOINT: s3.endpoint,
+          LINTEL_S3_REGION: s3.region,
+          LINTEL_S3_BUCKET: s3.bucket,
+          LINTEL_S3_ACCESS_KEY_ID: s3.accessKeyId,
+          LINTEL_S3_SECRET_ACCESS_KEY: s3.secretAccessKey,
+          ...(s3.sessionToken ? { LINTEL_S3_SESSION_TOKEN: s3.sessionToken } : {}),
+        }
+      : { LINTEL_MEDIA_STORAGE: "local" };
   return {
     DJANGO_SETTINGS_MODULE: "lintel_settings",
     LINTEL_DJANGO_SECRET_KEY: djangoSecretFor(instance),
     ...pgEnv(instanceDbName(instance)),
+    ...mediaStorageEnv,
     LINTEL_MEDIA_ROOT: paths.media,
     LINTEL_MEDIA_URL: `${prefix}/media/`,
     LINTEL_STATIC_ROOT: paths.staticRoot,

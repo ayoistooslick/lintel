@@ -89,13 +89,15 @@ export class S3ObjectStore implements ObjectStore {
       .join("/");
   }
 
-  private objectPath(key: string): string {
-    return `/${uriEncode(this.options.bucket)}/${this.encodeKey(key)}`;
+  private objectPath(key: string | null): string {
+    return key === null
+      ? `/${uriEncode(this.options.bucket)}`
+      : `/${uriEncode(this.options.bucket)}/${this.encodeKey(key)}`;
   }
 
   private sign(
     method: string,
-    key: string,
+    key: string | null,
     query: Record<string, string>,
     extraHeaders: Record<string, string>,
     payloadHash: string,
@@ -147,7 +149,7 @@ export class S3ObjectStore implements ObjectStore {
 
   private async request(
     method: string,
-    key: string,
+    key: string | null,
     opts: { body?: Uint8Array; contentType?: string; query?: Record<string, string> } = {},
   ): Promise<Response> {
     if (!this.configured()) throw new StorageError("Object storage is not configured on this server.");
@@ -208,6 +210,55 @@ export class S3ObjectStore implements ObjectStore {
 
   async delete(key: string): Promise<void> {
     await this.request("DELETE", key);
+  }
+
+  /** List all objects beneath a trusted prefix, following every S3 page. */
+  async list(prefix: string): Promise<ObjectStat[]> {
+    const cleanPrefix = prefix.replace(/\\/+$/g, "");
+    const safePrefix = assertSafeKey(cleanPrefix) + "/";
+    const out: ObjectStat[] = [];
+    let continuationToken: string | undefined;
+    do {
+      const query: Record<string, string> = {
+        "list-type": "2",
+        "encoding-type": "url",
+        prefix: safePrefix,
+      };
+      if (continuationToken) query["continuation-token"] = continuationToken;
+      const response = await this.request("GET", null, { query });
+      if (response.status === 404) return out;
+      const xml = await response.text();
+      const decodeXml = (value: string) =>
+        value
+          .replace(/&amp;/g, "&")
+          .replace(/&lt;/g, "<")
+          .replace(/&gt;/g, ">")
+          .replace(/&quot;/g, '"')
+          .replace(/&apos;/g, "'");
+      const contents = xml.match(/<Contents>[\\s\\S]*?<\\/Contents>/g) ?? [];
+      for (const item of contents) {
+        const encodedKey = /<Key>([\\s\\S]*?)<\\/Key>/.exec(item)?.[1];
+        const sizeText = /<Size>(\\d+)<\\/Size>/.exec(item)?.[1];
+        if (!encodedKey || sizeText === undefined) continue;
+        const decodedKey = decodeXml(encodedKey);
+        let key: string;
+        try {
+          key = decodeURIComponent(decodedKey);
+        } catch {
+          throw new StorageError("Object storage returned an invalid encoded object key.");
+        }
+        assertSafeKey(key);
+        if (!key.startsWith(safePrefix)) continue;
+        out.push({ key, size: Number(sizeText), contentType: "application/octet-stream" });
+      }
+      const truncated = /<IsTruncated>true<\\/IsTruncated>/.test(xml);
+      const next = /<NextContinuationToken>([\\s\\S]*?)<\\/NextContinuationToken>/.exec(xml)?.[1];
+      continuationToken = truncated && next ? decodeXml(next) : undefined;
+      if (truncated && !continuationToken) {
+        throw new StorageError("Object storage reported a truncated listing without a continuation token.");
+      }
+    } while (continuationToken);
+    return out.sort((a, b) => a.key.localeCompare(b.key));
   }
 
   /**

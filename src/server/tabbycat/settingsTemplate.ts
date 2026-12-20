@@ -76,15 +76,26 @@ if os.environ.get("LINTEL_MEDIA_STORAGE") == "s3":
     AWS_S3_ADDRESSING_STYLE = "path"
     AWS_S3_SIGNATURE_VERSION = "s3v4"
     AWS_DEFAULT_ACL = None
-    AWS_QUERYSTRING_AUTH = True
-    AWS_QUERYSTRING_EXPIRE = 300
+    AWS_QUERYSTRING_AUTH = False
     AWS_S3_FILE_OVERWRITE = False
     AWS_LOCATION = os.environ["LINTEL_MEDIA_PREFIX"].strip("/")
+
+    # Do not give organisers a raw bucket URL. Django writes normal Lintel
+    # media paths into HTML; the Lintel proxy verifies tournament access and
+    # streams the private object from S3. This keeps private media private and
+    # keeps the public URL on the tournament's own hostname.
+    from storages.backends.s3 import S3Storage
+
+    class LintelTournamentMediaStorage(S3Storage):
+        def url(self, name, parameters=None, expire=None, http_method=None):
+            from urllib.parse import quote
+            return MEDIA_URL + quote(str(name).lstrip("/"), safe="/")
+
     STORAGES = {
-        "default": {"BACKEND": "storages.backends.s3.S3Storage"},
+        "default": {"BACKEND": "lintel_settings.LintelTournamentMediaStorage"},
         "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
     }
-    DEFAULT_FILE_STORAGE = "storages.backends.s3.S3Storage"
+    DEFAULT_FILE_STORAGE = "lintel_settings.LintelTournamentMediaStorage"
 
 # Tabbycat's core settings hard-code "/static/..." for these two scripts. Under
 # /t/<slug>/ those addresses 404, which breaks the motion editor's toolbar.

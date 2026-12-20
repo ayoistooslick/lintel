@@ -4,7 +4,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -29,6 +28,8 @@ import { runCommandOrThrow } from "../tabbycat/exec";
 import type { Emit } from "../tabbycat/prepare";
 import type { BackupVerification } from "../../shared/types";
 import { deleteBackupObject, materializeBackup, publishBackupArchive } from "../storage/backups";
+import { getObjectStore } from "../storage";
+import { replaceInstanceMediaFromDirectory, snapshotInstanceMedia } from "../storage/media";
 
 export interface BackupRow {
   id: string;
@@ -104,21 +105,6 @@ export async function verifyDumpFile(
 }
 
 
-function listFilesRecursive(dir: string): string[] {
-  const out: string[] = [];
-  if (!existsSync(dir)) return out;
-  const stack = [dir];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    for (const entry of readdirSync(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) stack.push(full);
-      else if (entry.isFile()) out.push(full);
-    }
-  }
-  return out;
-}
-
 /**
  * Create a verified backup: a `pg_dump -Fc` snapshot of the instance database
  * (consistent while the app is running), a media archive, and a metadata
@@ -153,14 +139,14 @@ export async function createBackup(
     const snapshotPath = path.join(staging, "tabbycat.dump");
     await dumpDatabase(dbName, snapshotPath);
 
-    emit("Archiving media uploads", { step: "backup" });
-    if (existsSync(paths.media)) {
-      await runCommandOrThrow("tar", ["-czf", path.join(staging, "media.tar.gz"), "-C", paths.data, "media"], {
-        timeoutMs: 300_000,
-      });
-    } else {
-      writeFileSync(path.join(staging, "media.tar.gz"), Buffer.alloc(0));
-    }
+    emit("Collecting tournament media from durable storage", { step: "backup" });
+    const mediaSnapshotDir = path.join(staging, "media");
+    const mediaFiles = await snapshotInstanceMedia(instanceId, paths.media, mediaSnapshotDir);
+    await runCommandOrThrow(
+      "tar",
+      ["-czf", path.join(staging, "media.tar.gz"), "-C", staging, "media"],
+      { timeoutMs: 300_000 },
+    );
 
     emit("Verifying the snapshot", { step: "verify" });
     const sourceCounts = await tableCounts(dbName);
@@ -168,7 +154,6 @@ export async function createBackup(
     if (snapshot.integrity !== "ok") {
       throw new Error(`Snapshot failed verification: ${snapshot.integrity}`);
     }
-    const mediaFiles = listFilesRecursive(paths.media).length;
     const verification: BackupVerification = {
       integrityCheck: snapshot.integrity,
       tables: snapshot.tables,
@@ -274,16 +259,27 @@ export async function restoreBackup(
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(staging, { recursive: true });
 
-  // Safety copy of the current state (kept next to the live data).
+  // Preserve the database and media independently. Remote media is first
+  // copied into the restore staging area so a failed restore can repopulate
+  // the exact previous objects before the tournament is restarted.
   const safetyDb = path.join(paths.data, `pre-restore-${Date.now()}.dump`);
+  const remoteMedia = getObjectStore().driver === "s3";
+  const safetyMedia = remoteMedia
+    ? path.join(staging, "safety-media")
+    : `${paths.media}.pre-restore-${Date.now()}`;
   let safetyTaken = false;
-  let safetyMedia: string | null = null;
+  let safetyMediaTaken = false;
   try {
     await ensurePostgresReady();
     if (await databaseExists(dbName)) {
       emit("Preserving the current database as a pre-restore copy", { step: "restore" });
       await dumpDatabase(dbName, safetyDb);
       safetyTaken = true;
+    }
+    if (remoteMedia) {
+      emit("Preserving current tournament media in object storage", { step: "restore" });
+      await snapshotInstanceMedia(instance.id, paths.media, safetyMedia);
+      safetyMediaTaken = true;
     }
 
     emit("Extracting the backup archive", { step: "restore" });
@@ -294,17 +290,28 @@ export async function restoreBackup(
     const check = await verifyDumpFile(snapshotPath);
     if (check.integrity !== "ok") throw new Error(`Restored database failed integrity check: ${check.integrity}`);
 
+    const mediaArchive = path.join(staging, "media.tar.gz");
+    const extractedMediaRoot = path.join(staging, "media-restore");
+    mkdirSync(extractedMediaRoot, { recursive: true });
+    if (existsSync(mediaArchive) && statSync(mediaArchive).size > 0) {
+      await runCommandOrThrow("tar", ["-xzf", mediaArchive, "-C", extractedMediaRoot], { timeoutMs: 300_000 });
+    }
+    const restoredMediaDir = path.join(extractedMediaRoot, "media");
+    mkdirSync(restoredMediaDir, { recursive: true });
+
     emit("Replacing the live database and media", { step: "restore" });
     await restoreDatabaseDump(dbName, snapshotPath);
-
-    safetyMedia = `${paths.media}.pre-restore-${Date.now()}`;
-    if (existsSync(paths.media)) {
-      renameSync(paths.media, safetyMedia);
-    }
-    mkdirSync(paths.media, { recursive: true });
-    const mediaArchive = path.join(staging, "media.tar.gz");
-    if (existsSync(mediaArchive) && statSync(mediaArchive).size > 0) {
-      await runCommandOrThrow("tar", ["-xzf", mediaArchive, "-C", paths.data], { timeoutMs: 300_000 });
+    if (remoteMedia) {
+      await replaceInstanceMediaFromDirectory(instance.id, restoredMediaDir);
+      // Do not let the pre-existing local cache be re-migrated over a newly
+      // restored remote snapshot when the process starts.
+      rmSync(paths.media, { recursive: true, force: true });
+      mkdirSync(paths.media, { recursive: true });
+    } else {
+      if (existsSync(paths.media)) renameSync(paths.media, safetyMedia);
+      safetyMediaTaken = existsSync(safetyMedia);
+      rmSync(paths.media, { recursive: true, force: true });
+      renameSync(restoredMediaDir, paths.media);
     }
 
     emit("Restarting the instance", { step: "restore" });
@@ -324,6 +331,7 @@ export async function restoreBackup(
 
     rmSync(staging, { recursive: true, force: true });
     rmSync(safetyDb, { force: true });
+    if (!remoteMedia && safetyMediaTaken) rmSync(safetyMedia, { recursive: true, force: true });
     if (archive.temporary) rmSync(archive.path, { force: true });
     emit("Restore complete and instance is healthy", { step: "restore" });
     const restoredTables = await tableCounts(dbName).catch(() => check.tables);
@@ -337,7 +345,11 @@ export async function restoreBackup(
         await restoreDatabaseDump(dbName, safetyDb);
         rmSync(safetyDb, { force: true });
       }
-      if (safetyMedia && existsSync(safetyMedia)) {
+      if (remoteMedia && safetyMediaTaken) {
+        await replaceInstanceMediaFromDirectory(instance.id, safetyMedia);
+        rmSync(paths.media, { recursive: true, force: true });
+        mkdirSync(paths.media, { recursive: true });
+      } else if (!remoteMedia && safetyMediaTaken && existsSync(safetyMedia)) {
         rmSync(paths.media, { recursive: true, force: true });
         renameSync(safetyMedia, paths.media);
       }
@@ -360,6 +372,7 @@ export async function restoreBackup(
       emit(`Rollback failed: ${rollbackMessage}`, { level: "error", step: "rollback" });
     }
     rmSync(staging, { recursive: true, force: true });
+    if (!remoteMedia && safetyMediaTaken) rmSync(safetyMedia, { recursive: true, force: true });
     if (archive.temporary) rmSync(archive.path, { force: true });
     throw err;
   }

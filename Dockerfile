@@ -48,7 +48,13 @@ RUN bun run build
 # copies these prepared files and never runs npm.
 RUN bun scripts/prebuild-tabbycat.ts
 
-RUN mkdir -p /var/lib/lintel
+RUN groupadd --system lintel \
+ && useradd --system --gid lintel --home-dir /var/lib/lintel --shell /usr/sbin/nologin lintel \
+ && mkdir -p /var/lib/lintel \
+ && chown -R lintel:lintel /var/lib/lintel
+
+ENV HOME=/var/lib/lintel
+USER lintel
 
 EXPOSE 3000
 

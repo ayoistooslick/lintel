@@ -39,7 +39,8 @@ LINTEL_SECRET_KEY=change-me-to-a-long-random-string
 # Where Lintel keeps rebuildable runtime files: Tabbycat code/data trees, logs,
 # staging, and local uploads/backups only when LINTEL_STORAGE_DRIVER=local.
 # Production on Render uses /tmp/lintel and needs no persistent disk: durable
-# metadata is in Neon, and uploads/backups are in S3-compatible storage.
+# metadata is in Neon, and uploads, backups and Tabbycat media are in the
+# private S3-compatible object store.
 LINTEL_DATA_DIR=./.lintel-data
 # Lintel's *own* metadata lives in PostgreSQL. The pooled endpoint serves
 # queries; the direct endpoint runs migrations and provisioning. On Neon, copy

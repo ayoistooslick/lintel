@@ -161,6 +161,42 @@ export function TermsPage() {
         <p>Lintel provides hosting, setup, backup and management tools for Tabbycat debate tournaments. Tabbycat is separate open-source software released under its own licence. Lintel does not change Tabbycat's licence or grant rights to Tabbycat itself.</p>
       </Section>
 
+      <Section title="Open-source software and licences">
+        <p>
+          Lintel provisions Tabbycat v2.12.1 as a separate tournament application. The upstream release is
+          licensed under the GNU Affero General Public License, version 3 (AGPL-3.0). Read the{" "}
+          <a
+            href="https://github.com/TabbycatDebate/tabbycat/blob/v2.12.1/LICENSE.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent hover:underline"
+          >
+            Tabbycat licence
+          </a>{" "}
+          and the{" "}
+          <a
+            href="https://github.com/TabbycatDebate/tabbycat/tree/v2.12.1"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent hover:underline"
+          >
+            exact source release
+          </a>.
+        </p>
+        <p>
+          Notices for bundled third-party software are listed in the{" "}
+          <a
+            href="https://github.com/ayoistooslick/lintel/blob/main/THIRD_PARTY_NOTICES.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent hover:underline"
+          >
+            Lintel third-party notices
+          </a>.
+          Lintel's own code is separate; no licence for Lintel-specific code is stated by this notice.
+        </p>
+      </Section>
+
       <Section title="Accounts and account security">
         <p>You must provide a valid email address and keep your password confidential. You are responsible for activity under your account and for keeping your contact details current. Do not share account access or create accounts to evade limits, suspensions or payment obligations.</p>
         <p>We may require email verification and may suspend accounts that show signs of abuse, fraud, unauthorized access or a risk to the service or other users.</p>

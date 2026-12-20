@@ -73,7 +73,8 @@ authenticated reverse proxy at `/t/<slug>/`.
   operator has another verified support page.
 - **Public legal pages:** `/privacy`, `/terms` and `/billing-policy` are public
   and linked from sign-in, registration, account settings and the application
-  footer. The legal pages mark owner-supplied details that are still needed.
+  footer. They identify Ayodele Ayokunle David as the individual operator and
+  Nigeria as the operating jurisdiction; Lintel is not represented as a company.
 - **Tournament hostnames:** every tournament is also served at
   `<slug>.lintel.goldens.dev` (configurable with `LINTEL_TOURNAMENT_DOMAIN`).
   The `/t/<slug>/` address keeps working, and the dashboard stays on the

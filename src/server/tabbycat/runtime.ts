@@ -16,6 +16,7 @@ import { venvDir } from "./prepare";
 import { getObjectStore } from "../storage";
 import { mediaObjectPrefix } from "../storage/keys";
 import { s3OptionsFromEnv } from "../storage/s3";
+import { migrateLocalMediaToObjectStore } from "../storage/media";
 
 const log = createLogger("runtime");
 
@@ -154,6 +155,10 @@ export async function startInstanceProcess(instance: InstanceRow): Promise<numbe
   // Resolved through prepare.ts: a hosted image keeps the environment in the
   // shared, read-only bundle instead of the writable cache.
   const venvBin = path.join(venvDir(instance.tabbycat_version), "bin");
+  // Existing local uploads are copied once into durable media storage before
+  // Django starts using the remote backend. The migration never overwrites a
+  // newer object and is safe to repeat after a restart.
+  await migrateLocalMediaToObjectStore(instance.id, paths.media);
   const existing = running.get(instance.id);
   if (existing && (await isProcessAlive(existing.pid))) return existing.pid;
   writeInstanceSettings(instance);

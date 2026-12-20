@@ -113,6 +113,15 @@ async function buildVersion(version: string): Promise<void> {
 
   log("Installing Python dependencies");
   await run(["uv", "pip", "install", "--python", path.join(venv, "bin", "python"), "-r", requirementsFile], base);
+  log("Installing the pinned S3 media storage backend");
+  await run([
+    "uv",
+    "pip",
+    "install",
+    "--python",
+    path.join(venv, "bin", "python"),
+    "django-storages[s3]==1.14.6",
+  ], base);
   if (!existsSync(path.join(venv, "bin", "gunicorn"))) {
     throw new Error("gunicorn is missing from the prepared environment");
   }

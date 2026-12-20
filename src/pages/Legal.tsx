@@ -3,7 +3,7 @@ import { ArrowLeft, FileText, ShieldCheck, Wallet } from "lucide-react";
 import { LogoHorizontal } from "../components/Logo";
 import { SUPPORT_PAYMENT_URL } from "../shared/support";
 
-const EFFECTIVE_DATE = "17 December 2026";
+const EFFECTIVE_DATE = "20 December 2026";
 
 function LegalShell({
   title,
@@ -66,14 +66,6 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-function OwnerNote({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="rounded-md border border-amber-400/35 bg-amber-400/10 p-3 text-sm leading-relaxed text-amber-200">
-      <strong className="font-semibold">Owner to complete before launch:</strong> {children}
-    </div>
-  );
-}
-
 export function PrivacyPage() {
   return (
     <LegalShell
@@ -83,20 +75,18 @@ export function PrivacyPage() {
     >
       <Section title="Who runs Lintel">
         <p>
-          Lintel is operated by the owner of this deployment. This policy describes the software and the third-party
-          services the current deployment is configured to use. The deployment owner must supply the legal entity
-          details and a private contact address before public launch.
+          Lintel is independently operated by <strong className="text-mist">Ayodele Ayokunle David</strong>.
+          Lintel is the name of the software service, not a separate incorporated company or legal entity.
+          The operator is responsible for deciding how personal data is processed through this deployment.
         </p>
-        <OwnerNote>
-          legal entity name, registered business address, privacy contact email address, and the jurisdiction whose
-          privacy law applies.
-        </OwnerNote>
         <p>
-          Until a dedicated privacy address is published, you can reach the operator through the{" "}
-          <Link to="/support" className="text-accent hover:underline">support page</Link> or the{" "}
-          <a href="https://discord.gg/wCGzg6dBP" target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
-            Lintel Discord
-          </a>.
+          **Privacy contact:** <a href="mailto:davidayodele847@gmail.com" className="text-accent hover:underline">davidayodele847@gmail.com</a>.
+          The operator is based in Nigeria. No registered office is represented by this policy.
+        </p>
+        <p>
+          This policy is intended to describe the deployment's handling of personal data in the context of
+          applicable Nigerian data-protection law, including the Nigeria Data Protection Act 2023, where applicable.
+          You can contact the operator directly by email for privacy requests or complaints.
         </p>
       </Section>
 
@@ -216,10 +206,16 @@ export function TermsPage() {
       </Section>
 
       <Section title="Disputes and applicable law">
-        <p>Please contact the operator first through the support page or Discord so the issue can be resolved informally. If a dispute cannot be resolved informally, it will be handled under the law and courts specified by the deployment owner.</p>
-        <OwnerNote>
-          the governing jurisdiction, governing law, legal entity name and registered address for this deployment.
-        </OwnerNote>
+        <p>
+          These terms are governed by the laws of the Federal Republic of Nigeria, without excluding any mandatory
+          consumer or data-protection rights that apply to you. The courts of competent jurisdiction in Nigeria may
+          hear disputes arising from these terms, subject to any mandatory rules that apply.
+        </p>
+        <p>
+          The service is independently operated by Ayodele Ayokunle David. Lintel is a product name and is not
+          represented as a registered company or separate legal entity. For notices and disputes, contact
+          <a href="mailto:davidayodele847@gmail.com" className="ml-1 text-accent hover:underline">davidayodele847@gmail.com</a>.
+        </p>
       </Section>
 
       <Section title="Changes to these terms">
@@ -294,11 +290,13 @@ export function BillingPolicyPage() {
         <p>Support payments are voluntary contributions. Refund requests for a mistaken support payment can be raised through the same support channels.</p>
       </Section>
 
-      <Section title="Missing owner details">
-        <OwnerNote>
-          the legal entity name, registered business address, billing contact email and governing jurisdiction for this
-          deployment. Do not publish this page as final legal advice until the owner has reviewed these details.
-        </OwnerNote>
+      <Section title="Operator and billing contact">
+        <p>
+          Lintel is independently operated by Ayodele Ayokunle David. Lintel is a software product name, not a
+          registered company or separate legal entity. For billing questions, cancellation issues, duplicate charges
+          or refund requests, email <a href="mailto:davidayodele847@gmail.com" className="text-accent hover:underline">davidayodele847@gmail.com</a>.
+        </p>
+        <p>The operator is based in Nigeria. No registered business address is claimed or published here.</p>
       </Section>
     </LegalShell>
   );

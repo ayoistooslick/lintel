@@ -111,10 +111,12 @@ LINTEL_AI_MAX_ATTACHMENTS=4
 LINTEL_AI_FEEDBACK_URL=https://coarena.ai/api/v1/feedback
 
 # --- Storage -----------------------------------------------------------------------------------
-# Where uploads (CSV files, chat attachments) and backup archives are kept.
+# Where uploads (CSV files, chat attachments), backup archives and Tabbycat
+# tournament media are kept.
 #   local — inside LINTEL_DATA_DIR. Simple, and what existing installations use.
 #   s3    — any S3-compatible bucket, including Neon Object Storage. Files
-#           survive a host restart that empties the disk.
+#           survive a host restart that empties the disk. Django media is
+#           isolated under a per-tournament prefix in the same bucket.
 LINTEL_STORAGE_DRIVER=local
 # S3-compatible settings (AWS_* names are accepted as fallbacks).
 # LINTEL_S3_ENDPOINT=https://<storage-endpoint>

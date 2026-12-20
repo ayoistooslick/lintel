@@ -54,7 +54,7 @@ describe("account data export", () => {
     const data = (await response.json()) as {
       account: { id: string; email: string; name: string; timezone: string };
       aiUsage: { local_day: string; used: number }[];
-      notificationPreferences: { enabled: boolean } | null;
+      notificationPreferences: { enabled: number } | null;
       sessions: { id: string; user_agent: string }[];
       exclusions: string[];
     };
@@ -65,7 +65,7 @@ describe("account data export", () => {
       timezone: "Africa/Lagos",
     });
     expect(data.aiUsage).toEqual([expect.objectContaining({ local_day: "2026-12-20", used: 3 })]);
-    expect(data.notificationPreferences?.enabled).toBe(true);
+    expect(data.notificationPreferences?.enabled).toBe(1);
     expect(data.sessions.length).toBeGreaterThan(0);
     expect(data.sessions[0]).not.toHaveProperty("token_hash");
     expect(data.exclusions.join(" ")).toContain("Tournament database contents");

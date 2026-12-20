@@ -46,17 +46,22 @@ the Vercel, Render or Neon dashboards.
    restarted Render instance has no disk.
 
 > [!WARNING]
-> **Tabbycat media is not yet stored in S3.** Django still writes tournament
-> uploads to `<LINTEL_DATA_DIR>/instances/<slug>/data/media`. The backup job
-> includes that directory when it runs, but media created after the latest
-> backup can be lost on a Render restart or redeploy. The current Render Free
-> blueprint has no persistent disk. Do not treat this deployment as
-> production-ready for tournaments that rely on uploaded media until the
-> Django storage backend, media backup/restore path, and migration of existing
-> files are all moved to durable storage and tested together.
+> Tabbycat media now uses the configured S3-compatible object store when
+> `LINTEL_STORAGE_DRIVER=s3`. Existing local media is migrated before the next
+> tournament process starts; new uploads go directly to the private bucket.
+> Lintel serves media through the tournament access gate, and backups snapshot
+> the remote media objects with the database. Restore keeps a separate
+> pre-restore media snapshot and rolls it back if the tournament fails to start.
+>
+> This code path does not provision a bucket or prove that production
+> credentials work. Do not put real tournaments on Render until
+> `/api/health/ready` reports `checks.objectStorage=true` and
+> `checks.storageDriver="s3"`, then complete a real backup, download and
+> restore test against the configured bucket.
 
-Without those, Lintel still boots, sign-in and the dashboard work, and every
-hosting action reports clearly that PostgreSQL is unavailable.
+Without the required PostgreSQL and object-storage services, Lintel still
+boots for account and dashboard use, but tournament hosting reports the
+missing prerequisite instead of pretending it is available.
 
 ## 2. Frontend on Vercel
 

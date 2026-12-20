@@ -205,6 +205,16 @@ export function AccountPage() {
           <Button variant="secondary" onClick={() => window.location.assign("/api/account/export")}>
             Download account data
           </Button>
+          <p className="text-xs leading-relaxed text-haze">
+            To request deletion, email{" "}
+            <a
+              className="text-signal hover:underline"
+              href={`mailto:davidayodele847@gmail.com?subject=${encodeURIComponent("Lintel account deletion request")}&body=${encodeURIComponent(`Please delete the Lintel account associated with ${user?.email ?? "my email address"}. I understand payment, security and legally required records may need to be retained.`)}`}
+            >
+              davidayodele847@gmail.com
+            </a>
+            . Requests are reviewed manually so active payments, tournament backups and required records are handled safely.
+          </p>
         </div>
       </Card>
 

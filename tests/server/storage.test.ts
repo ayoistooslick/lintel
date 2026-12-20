@@ -275,7 +275,7 @@ describe("S3-compatible store (Neon Object Storage shape)", () => {
       expect(await migrateLocalMediaToObjectStore("ins_media", source)).toBe(0);
 
       expect(await snapshotInstanceMedia("ins_media", source, snapshot)).toBe(1);
-      expect(readFileSync(path.join(snapshot, "round 1", "logo café.png"))).toEqual(bytes);
+      expect(Buffer.from(readFileSync(path.join(snapshot, "round 1", "logo café.png")))).toEqual(Buffer.from(bytes));
 
       mkdirSync(replacement, { recursive: true });
       writeFileSync(path.join(replacement, "replacement.png"), "new image");

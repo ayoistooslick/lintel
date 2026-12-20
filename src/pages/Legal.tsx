@@ -80,7 +80,7 @@ export function PrivacyPage() {
           The operator is responsible for deciding how personal data is processed through this deployment.
         </p>
         <p>
-          **Privacy contact:** <a href="mailto:davidayodele847@gmail.com" className="text-accent hover:underline">davidayodele847@gmail.com</a>.
+          <strong className="text-mist">Privacy contact:</strong> <a href="mailto:davidayodele847@gmail.com" className="text-accent hover:underline">davidayodele847@gmail.com</a>.
           The operator is based in Nigeria. No registered office is represented by this policy.
         </p>
         <p>

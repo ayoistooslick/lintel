@@ -6,6 +6,8 @@ import { config } from "../config";
 import { getInstanceBySlug, listAllInstances, updateInstance, type InstanceRow } from "../instances/service";
 import { parseCookies, SESSION_COOKIE, getUserByToken } from "../auth/sessions";
 import { createLogger } from "../lib/logger";
+import { getObjectStore } from "../storage";
+import { mediaObjectKey } from "../storage/keys";
 import {
   lintelCookieSecure,
   scopeCookieToTournament,
@@ -258,7 +260,11 @@ export async function handleTournamentRequest(
   }
 
   if (rest === "/media" || rest.startsWith("/media/")) {
-    return serveInstanceFile(path.join(instance.dir, "data", "media"), rest.replace(/^\/media\/?/, ""), {
+    const relative = rest.replace(/^\/media\/?/, "");
+    if (getObjectStore().driver === "s3") {
+      return serveStoredMedia(instance.id, relative, { cacheControl: "private, max-age=300" });
+    }
+    return serveInstanceFile(path.join(instance.dir, "data", "media"), relative, {
       cacheControl: "private, max-age=300",
     });
   }
@@ -953,6 +959,58 @@ function serveInstanceFile(
 
 function contentTypeFor(file: string): string {
   return STATIC_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+}
+
+/** Serve a private tournament media object only after the tournament access
+ * gate above has accepted the current visitor. Objects remain private in S3;
+ * every read passes through Lintel rather than exposing permanent public URLs.
+ */
+async function serveStoredMedia(
+  instanceId: string,
+  relative: string,
+  opts: { cacheControl: string },
+): Promise<Response> {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(relative);
+  } catch {
+    return new Response("Bad request", { status: 400 });
+  }
+  let key: string;
+  try {
+    key = mediaObjectKey(instanceId, decoded);
+  } catch {
+    return new Response("Not found", { status: 404 });
+  }
+
+  const store = getObjectStore();
+  try {
+    const stat = await store.head(key);
+    if (!stat) return new Response("Not found", { status: 404 });
+    const stream = await store.stream(key);
+    if (!stream) return new Response("Not found", { status: 404 });
+    return new Response(stream, {
+      headers: {
+        "Content-Type": STATIC_TYPES[path.extname(decoded).toLowerCase()] ?? stat.contentType,
+        "Content-Length": String(stat.size),
+        "Cache-Control": opts.cacheControl,
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  } catch (err) {
+    const status = typeof err === "object" && err !== null && "status" in err
+      ? Number((err as { status: unknown }).status)
+      : 503;
+    if (status === 404) return new Response("Not found", { status: 404 });
+    log.error("tournament media storage failed", {
+      instanceId,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return new Response("Tournament media is temporarily unavailable", {
+      status: 503,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
 }
 
 /* ------------------------------------------------------------------------- */

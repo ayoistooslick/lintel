@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { LocalObjectStore } from "../../src/server/storage/local";
+import { getObjectStore, resetObjectStore } from "../../src/server/storage";
+import { migrateLocalMediaToObjectStore, replaceInstanceMediaFromDirectory, snapshotInstanceMedia } from "../../src/server/storage/media";
 import { S3ObjectStore } from "../../src/server/storage/s3";
 import { assertSafeKey, backupObjectKey, safeFilename, uploadObjectKey } from "../../src/server/storage/keys";
 import { createUpload, getUpload, readUploadBytes, readUploadText } from "../../src/server/storage/uploads";
@@ -239,6 +241,61 @@ describe("S3-compatible store (Neon Object Storage shape)", () => {
       secretAccessKey: "wrong-secret",
     });
     await expect(store.put("uploads/x/y.csv", new TextEncoder().encode("a"), "text/csv")).rejects.toThrow(/403/);
+  });
+
+  test("migrates legacy tournament media and snapshots/replaces it in durable storage", async () => {
+    const envNames = [
+      "LINTEL_STORAGE_DRIVER",
+      "LINTEL_S3_ENDPOINT",
+      "LINTEL_S3_REGION",
+      "LINTEL_S3_BUCKET",
+      "LINTEL_S3_ACCESS_KEY_ID",
+      "LINTEL_S3_SECRET_ACCESS_KEY",
+      "LINTEL_STORAGE_PREFIX",
+    ];
+    const previous = new Map(envNames.map((name) => [name, process.env[name]]));
+    const source = path.join(root, "legacy-media");
+    const replacement = path.join(root, "replacement-media");
+    const snapshot = path.join(root, "media-snapshot");
+    const bytes = new TextEncoder().encode("legacy image bytes");
+    try {
+      process.env.LINTEL_STORAGE_DRIVER = "s3";
+      process.env.LINTEL_S3_ENDPOINT = base;
+      process.env.LINTEL_S3_REGION = "aws-eu-central-1";
+      process.env.LINTEL_S3_BUCKET = "lintel";
+      process.env.LINTEL_S3_ACCESS_KEY_ID = accessKey;
+      process.env.LINTEL_S3_SECRET_ACCESS_KEY = secret;
+      delete process.env.LINTEL_STORAGE_PREFIX;
+      resetObjectStore();
+
+      mkdirSync(path.join(source, "round 1"), { recursive: true });
+      writeFileSync(path.join(source, "round 1", "logo café.png"), bytes);
+      expect(getObjectStore().driver).toBe("s3");
+      expect(await migrateLocalMediaToObjectStore("ins_media", source)).toBe(1);
+      expect(await migrateLocalMediaToObjectStore("ins_media", source)).toBe(0);
+
+      expect(await snapshotInstanceMedia("ins_media", source, snapshot)).toBe(1);
+      expect(readFileSync(path.join(snapshot, "round 1", "logo café.png"))).toEqual(bytes);
+
+      mkdirSync(replacement, { recursive: true });
+      writeFileSync(path.join(replacement, "replacement.png"), "new image");
+      expect(await replaceInstanceMediaFromDirectory("ins_media", replacement)).toBe(1);
+
+      const restored = path.join(root, "restored-media");
+      expect(await snapshotInstanceMedia("ins_media", source, restored)).toBe(1);
+      expect(readFileSync(path.join(restored, "replacement.png"), "utf8")).toBe("new image");
+      expect(existsSync(path.join(restored, "round 1", "logo café.png"))).toBe(false);
+    } finally {
+      resetObjectStore();
+      for (const [name, value] of previous) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      resetObjectStore();
+      rmSync(source, { recursive: true, force: true });
+      rmSync(replacement, { recursive: true, force: true });
+      rmSync(snapshot, { recursive: true, force: true });
+    }
   });
 });
 

@@ -41,9 +41,19 @@ the Vercel, Render or Neon dashboards.
    can create databases over a **direct** connection; see
    [Managed PostgreSQL](#managed-postgresql-neon-supabase) for the exact
    requirements and the unverified parts.
-3. **S3-compatible object storage** for uploads and backup archives
+3. **S3-compatible object storage** for Lintel uploads and backup archives
    (`LINTEL_STORAGE_DRIVER=s3`). Production refuses the local driver, because a
    restarted Render instance has no disk.
+
+> [!WARNING]
+> **Tabbycat media is not yet stored in S3.** Django still writes tournament
+> uploads to `<LINTEL_DATA_DIR>/instances/<slug>/data/media`. The backup job
+> includes that directory when it runs, but media created after the latest
+> backup can be lost on a Render restart or redeploy. The current Render Free
+> blueprint has no persistent disk. Do not treat this deployment as
+> production-ready for tournaments that rely on uploaded media until the
+> Django storage backend, media backup/restore path, and migration of existing
+> files are all moved to durable storage and tested together.
 
 Without those, Lintel still boots, sign-in and the dashboard work, and every
 hosting action reports clearly that PostgreSQL is unavailable.

@@ -111,6 +111,7 @@ export function BillingPage() {
       ? PAID_FEATURES[featureParam as PaidFeatureId]
       : null;
   const returnTo = searchParams.get("returnTo");
+  const onboarding = searchParams.get("onboarding") === "1";
 
   const price = planPrice(subscriptionState.access);
   const reason = subscriptionGateReason(data?.status ?? subscriptionState.status, {
@@ -269,8 +270,8 @@ export function BillingPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight text-mist">Billing</h1>
-        <p className="mt-1 text-sm text-haze">Manage your Lintel subscription.</p>
+        <h1 className="text-xl font-semibold tracking-tight text-mist">{onboarding ? "Choose your Lintel plan" : "Billing"}</h1>
+        <p className="mt-1 text-sm text-haze">{onboarding ? "Your account is ready. Choose Free to continue, or select a paid plan to check out securely with Paystack." : "Manage your Lintel subscription."}</p>
       </div>
 
       <PageHelp topic="billing" />
@@ -489,7 +490,16 @@ export function BillingPage() {
                   <div className="mt-1 text-xl font-semibold text-mist">₦0</div>
                   <div className="text-xs text-haze">one living tournament · 48 hours · no payment</div>
                   {status !== "active" && (
-                    <div className="mt-2 text-xs text-haze">Current option if you do not subscribe.</div>
+                    <>
+                      <div className="mt-2 text-xs text-haze">One living tournament · 48 hours · no payment.</div>
+                      <button
+                        type="button"
+                        onClick={() => window.location.assign("/")}
+                        className="mt-3 w-full rounded-md border border-line-strong px-3 py-2 text-sm font-medium text-mist hover:bg-ink-800"
+                      >
+                        Continue with Free
+                      </button>
+                    </>
                   )}
                 </div>
                 <button

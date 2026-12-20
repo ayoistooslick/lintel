@@ -18,15 +18,22 @@ export function assertSafeSegment(value: string, label: string): string {
 
 /** Reject anything that is not a plain, relative, normalised key. */
 export function assertSafeKey(key: string): string {
-  if (typeof key !== "string" || key.length === 0 || key.length > 1024) {
+  if (typeof key !== "string" || key.length === 0 || key.length > 2048) {
     throw new Error("Invalid object key");
   }
   if (key.includes("\\") || key.includes("\0") || key.startsWith("/")) {
     throw new Error("Invalid object key");
   }
   for (const part of key.split("/")) {
-    if (part === "" || part === "." || part === "..") throw new Error("Invalid object key");
-    if (!SEGMENT.test(part)) throw new Error("Invalid object key");
+    if (
+      part === "" ||
+      part === "." ||
+      part === ".." ||
+      /[\\\\\u0000-\u001f\u007f]/u.test(part) ||
+      new TextEncoder().encode(part).byteLength > 255
+    ) {
+      throw new Error("Invalid object key");
+    }
   }
   return key;
 }

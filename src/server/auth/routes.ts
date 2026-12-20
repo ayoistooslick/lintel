@@ -60,7 +60,6 @@ const registerSchema = z.object({
   email: emailSchema,
   name: z.string().trim().min(1, "Name is required").max(120),
   password: passwordSchema,
-  plan: z.enum(["free", "weekly", "monthly"]).optional().default("free"),
 });
 
 const loginSchema = z.object({

@@ -65,6 +65,8 @@ describe("password visibility controls", () => {
     await waitFor(() => expect(screen.getByRole("heading", { name: "Sign in" })).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: /new here\? create an account/i }));
     await waitFor(() => expect(screen.getByRole("heading", { name: /create your account|create an account/i })).toBeInTheDocument());
+    expect(screen.queryByText(/choose your account plan/i)).toBeNull();
+    expect(screen.getByText(/choose a plan after verifying your email/i)).toBeInTheDocument();
     const password = screen.getByLabelText(/^Password/ ) as HTMLInputElement;
     expect(password).toHaveAttribute("type", "password");
     expect(password).toHaveAttribute("autocomplete", "new-password");

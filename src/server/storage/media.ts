@@ -133,3 +133,17 @@ export async function replaceInstanceMediaFromDirectory(
   return verified.length;
 }
 
+
+/** Remove only this tournament's private media objects. */
+export async function deleteInstanceMedia(instanceId: string): Promise<number> {
+  const store = getObjectStore();
+  if (store.driver !== "s3") return 0;
+  const prefix = mediaObjectPrefix(instanceId);
+  const objects = await store.list(prefix);
+  for (const object of objects) await store.delete(object.key);
+  const remaining = await store.list(prefix);
+  if (remaining.length > 0) {
+    throw new Error(`Could not fully remove tournament media: ${remaining.length} object(s) remain.`);
+  }
+  return objects.length;
+}

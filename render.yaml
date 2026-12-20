@@ -28,6 +28,16 @@ services:
       # Two gunicorn workers plus Bun do not fit in the free plan's memory.
       - key: LINTEL_TABBYCAT_WORKERS
         value: "1"
+      # The free Render instance is memory-constrained. Keep concurrency and
+      # live tournaments conservative until production metrics justify scaling.
+      - key: LINTEL_MAX_INSTANCES
+        value: "1"
+      - key: LINTEL_JOB_CONCURRENCY
+        value: "1"
+      # Set this only to Render's verified private proxy range. Never use 0.0.0.0/0
+      # or a public range: forwarded client addresses would become forgeable.
+      - key: LINTEL_TRUSTED_PROXIES
+        sync: false
       - key: NODE_ENV
         value: production
       # The public URL of the site people use (the Vercel domain when the

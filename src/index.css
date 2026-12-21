@@ -506,3 +506,76 @@ h6 {
     }
   }
 }
+
+
+/* Seasonal decoration stays separate from Lintel's permanent brand palette. */
+@keyframes lintel-snow-fall {
+  0% { transform: translate3d(0, -8vh, 0) rotate(0deg); }
+  100% { transform: translate3d(16px, 108vh, 0) rotate(180deg); }
+}
+.lintel-seasonal-snow {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  pointer-events: none;
+}
+.lintel-snowflake {
+  position: absolute;
+  top: -12px;
+  display: block;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .92);
+  box-shadow: 0 0 7px rgba(255, 255, 255, .32);
+  animation-name: lintel-snow-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+.lintel-seasonal-control {
+  position: fixed;
+  right: max(1rem, env(safe-area-inset-right));
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  z-index: 70;
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  border: 1px solid rgba(255,255,255,.16);
+  border-radius: 999px;
+  padding: .55rem .8rem;
+  background: rgba(24, 27, 24, .88);
+  color: rgba(255,255,255,.86);
+  font: 500 11px/1 var(--ui-sans);
+  box-shadow: 0 8px 24px rgba(0,0,0,.24);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+.lintel-seasonal-control:focus-visible {
+  outline: 2px solid #B8F36B;
+  outline-offset: 3px;
+}
+.lintel-seasonal-control svg { color: #B8F36B; }
+.lintel-christmas-tree {
+  position: absolute;
+  z-index: 2;
+  top: -3.6rem;
+  right: 1.25rem;
+  width: 4.25rem;
+  height: auto;
+  filter: drop-shadow(0 8px 16px rgba(0,0,0,.28));
+  transform-origin: 50% 100%;
+  animation: lintel-tree-sway 5s ease-in-out infinite;
+}
+@keyframes lintel-tree-sway {
+  0%, 100% { transform: rotate(-2deg); }
+  50% { transform: rotate(2deg); }
+}
+@media (max-width: 639px) {
+  .lintel-snowflake:nth-child(n + 11) { display: none; }
+  .lintel-christmas-tree { right: .5rem; width: 3.5rem; top: -3rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lintel-seasonal-snow,
+  .lintel-seasonal-control { display: none !important; }
+  .lintel-christmas-tree { animation: none; }
+}

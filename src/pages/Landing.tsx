@@ -32,7 +32,7 @@ function ProductPreview() {
             <span className="text-xs text-white/35">/</span>
             <span className="text-xs text-white/55">Tournament overview</span>
           </div>
-          <span className="rounded-full border border-[#B8F36B]/25 bg-[#B8F36B]/10 px-2.5 py-1 text-[10px] font-medium text-[#B8F36B]">LIVE</span>
+          <span className="rounded-full border border-[#B8F36B]/25 bg-[#B8F36B]/10 px-2.5 py-1 text-[10px] font-medium text-[#B8F36B]">SAMPLE</span>
         </div>
         <div className="grid sm:grid-cols-[145px_1fr]">
           <aside className="hidden border-r border-white/10 p-3 sm:block">

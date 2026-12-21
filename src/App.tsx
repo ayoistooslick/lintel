@@ -20,11 +20,15 @@ import { TourProvider } from "./lib/tour";
 import { ForgotPasswordPage, ResetPasswordPage, VerifyEmailPage } from "./pages/AccountRecovery";
 import { VerificationPendingPage } from "./pages/VerificationPending";
 import { BillingPolicyPage, PrivacyPage, TermsPage } from "./pages/Legal";
+import { SeasonalThemeProvider } from "./lib/seasonal";
+import { SeasonalDecor } from "./components/SeasonalDecor";
 
 
 export function App() {
   return (
-    <Routes>
+    <SeasonalThemeProvider>
+      <SeasonalDecor />
+      <Routes>
       <Route path="/" element={<LandingPage />} />
       <Route path="/auth" element={<AuthPage />} />
       {/* The support page is public: a supporter should not need an account. */}
@@ -60,6 +64,7 @@ export function App() {
         <Route path="/admin" element={<AdminPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+      </Routes>
+    </SeasonalThemeProvider>
   );
 }

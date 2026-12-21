@@ -15,7 +15,7 @@ export function AuthPage() {
   // a freshly signed-in person to another website.
   const returnTo = safeReturnPath(params.get("returnTo"));
   const inviteToken = params.get("invite") ?? "";
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register">(() => params.get("mode") === "register" ? "register" : "login");
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");

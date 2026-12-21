@@ -19,19 +19,53 @@ function ChristmasTree() {
   const active = useSeasonalTheme();
   if (!active) return null;
   return (
-    <svg className="lintel-christmas-tree" viewBox="0 0 92 116" fill="none" aria-hidden="true">
-      <path d="M46 4 51 15 62 16 54 24 57 35 46 29 35 35 38 24 30 16 41 15Z" fill="#F5D36C" />
-      <path d="m46 18-19 27h11L21 65h17L16 88h60L54 65h17L54 45h11L46 18Z" fill="#3F8B59" />
-      <path d="M40 88h12v18H40z" fill="#A96D43" />
-      <circle cx="39" cy="47" r="3.2" fill="#E36B65" />
-      <circle cx="55" cy="57" r="3.2" fill="#F5D36C" />
-      <circle cx="35" cy="72" r="3.2" fill="#E36B65" />
-      <circle cx="58" cy="78" r="3.2" fill="#F4F0E8" />
-      <path d="M8 105h76" stroke="#B8F36B" strokeOpacity=".45" strokeWidth="2" strokeLinecap="round" />
+    <svg className="lintel-christmas-tree" viewBox="0 0 150 190" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="tree-needles" x1="28" y1="18" x2="122" y2="170" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#4E9B68" />
+          <stop offset=".48" stopColor="#17613D" />
+          <stop offset="1" stopColor="#0B3828" />
+        </linearGradient>
+        <linearGradient id="tree-shadow" x1="50" y1="30" x2="110" y2="165" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#2E7950" />
+          <stop offset="1" stopColor="#082E22" />
+        </linearGradient>
+        <radialGradient id="gold-ornament" cx="0" cy="0" r="1" gradientTransform="matrix(4 5 -5 4 0 0)" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#FFF2B8" />
+          <stop offset=".42" stopColor="#E8B84F" />
+          <stop offset="1" stopColor="#A96B25" />
+        </radialGradient>
+        <radialGradient id="red-ornament" cx="0" cy="0" r="1" gradientTransform="matrix(3 4 -4 3 0 0)" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#FFB0A1" />
+          <stop offset=".45" stopColor="#D64D4D" />
+          <stop offset="1" stopColor="#76252D" />
+        </radialGradient>
+        <filter id="tree-glow" x="-50%" y="-50%" width="200%" height="200%">
+          <feGaussianBlur stdDeviation="3" />
+        </filter>
+      </defs>
+      <ellipse cx="76" cy="178" rx="47" ry="6" fill="#000" opacity=".22" />
+      <path d="M67 143h17v31H67z" fill="#795038" />
+      <path d="M75 13 65 38 73 35 51 65 62 61 36 94 51 88 22 126 55 119 43 148 76 137 109 148 97 119 130 126 101 88 116 94 90 61 101 65 79 35 87 38 75 13Z" fill="url(#tree-needles)" />
+      <path d="M75 20 69 44 79 40 61 68 75 63 48 98 66 91 37 128 61 119 55 145 77 134V23Z" fill="url(#tree-shadow)" opacity=".72" />
+      <path d="M75 22 62 49 73 44 49 78 64 72 38 108 59 101 29 129 59 123" stroke="#72AE78" strokeOpacity=".72" strokeWidth="2.2" strokeLinecap="round" />
+      <path d="M77 43 90 64 79 60 105 91 90 86 121 119 99 113 127 137" stroke="#5D9A69" strokeOpacity=".7" strokeWidth="2" strokeLinecap="round" />
+      <path d="M39 128c19 8 53 10 75 0M51 95c15 7 35 8 50 0M62 67c8 4 18 4 27 0" stroke="#A8C99B" strokeOpacity=".65" strokeWidth="3" strokeLinecap="round" />
+      <path d="M48 105c16 10 39 13 57 7M58 76c12 8 26 9 39 5" stroke="#DCE8D0" strokeOpacity=".48" strokeWidth="2.5" strokeLinecap="round" />
+      <path d="M52 91c17 15 35 21 53 23M44 123c20 13 43 16 64 11" stroke="#E9C76B" strokeWidth="1.8" strokeLinecap="round" strokeDasharray="2 4" />
+      <path d="M75 9 79 20 91 20 82 28 85 40 75 33 65 40 68 28 59 20 71 20 75 9Z" fill="#F5D36C" stroke="#FFF0B4" strokeWidth="1.5" />
+      <circle cx="54" cy="87" r="5" fill="url(#red-ornament)" />
+      <circle cx="93" cy="92" r="5.5" fill="url(#gold-ornament)" />
+      <circle cx="72" cy="117" r="5.5" fill="url(#red-ornament)" />
+      <circle cx="106" cy="127" r="4.5" fill="url(#gold-ornament)" />
+      <circle cx="78" cy="65" r="4" fill="url(#gold-ornament)" />
+      <circle cx="45" cy="119" r="3.5" fill="#E7E0D2" />
+      <circle cx="110" cy="104" r="3.5" fill="#E7E0D2" />
+      <circle cx="75" cy="9" r="11" fill="#F5D36C" opacity=".2" filter="url(#tree-glow)" />
+      <path d="M24 156c17 6 75 8 103 0" stroke="#B8F36B" strokeOpacity=".55" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }
-
 function ProductPreview() {
   return (
     <div className="relative mx-auto w-full max-w-[650px]">

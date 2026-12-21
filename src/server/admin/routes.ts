@@ -505,6 +505,104 @@ export function registerAdminRoutes(app: Hono<AppEnv>) {
     return c.json({ jobs: rows.map(toJobDto) });
   });
 
+  // Billing visibility for support and reconciliation. Provider secrets,
+  // authorization codes, email tokens and raw webhook bodies are never returned.
+  app.get("/api/admin/billing", async (c) => {
+    requireAdmin(c);
+    const db = getDb();
+    const [subscriptions, payments, webhookEvents, plans, subCounts, payCounts, webhookCount] =
+      await Promise.all([
+        db.all<any>(
+          `SELECT s.id, s.user_id, u.email, u.name, s.plan_id, s.currency, s.amount_minor, s.status,
+                  s.payment_method, s.mandate_status, s.source, s.current_period_start,
+                  s.current_period_end, s.next_payment_date, s.cancel_at_period_end, s.canceled_at,
+                  s.grace_until, s.updated_at
+           FROM billing_subscriptions s
+           LEFT JOIN users u ON u.id = s.user_id
+           ORDER BY s.updated_at DESC LIMIT 200`,
+        ),
+        db.all<any>(
+          `SELECT p.id, p.user_id, u.email, p.paystack_reference, p.amount_minor, p.currency,
+                  p.status, p.failure_reason, p.paid_at, p.created_at
+           FROM billing_payments p
+           LEFT JOIN users u ON u.id = p.user_id
+           ORDER BY p.created_at DESC LIMIT 100`,
+        ),
+        db.all<any>(
+          `SELECT id, event_type, paystack_reference, processed_at, processed_at AS created_at
+           FROM billing_webhook_events ORDER BY processed_at DESC LIMIT 100`,
+        ),
+        db.all<any>(
+          `SELECT id, currency, amount_minor, interval, name, paystack_plan_code,
+                  last_error, last_error_at, created_at, updated_at
+           FROM billing_plans ORDER BY currency, amount_minor`,
+        ),
+        db.all<{ status: string; c: number }>(
+          "SELECT status, COUNT(*) AS c FROM billing_subscriptions GROUP BY status",
+        ),
+        db.all<{ status: string; c: number }>(
+          "SELECT status, COUNT(*) AS c FROM billing_payments GROUP BY status",
+        ),
+        db.get<{ c: number }>("SELECT COUNT(*) AS c FROM billing_webhook_events"),
+      ]);
+    return c.json({
+      counts: {
+        subscriptionsByStatus: Object.fromEntries(subCounts.map((r) => [r.status, Number(r.c)])),
+        paymentsByStatus: Object.fromEntries(payCounts.map((r) => [r.status, Number(r.c)])),
+        webhookEvents: Number(webhookCount?.c ?? 0),
+      },
+      plans: plans.map((plan) => ({
+        id: plan.id,
+        currency: plan.currency,
+        amountMinor: Number(plan.amount_minor),
+        interval: plan.interval,
+        name: plan.name,
+        available: Boolean(plan.paystack_plan_code) && !plan.last_error,
+        error: plan.last_error || null,
+        errorAt: plan.last_error_at ?? null,
+        updatedAt: plan.updated_at,
+      })),
+      subscriptions: subscriptions.map((s) => ({
+        id: s.id,
+        userId: s.user_id,
+        email: s.email ?? null,
+        name: s.name ?? null,
+        planId: s.plan_id,
+        currency: s.currency,
+        amountMinor: Number(s.amount_minor),
+        status: s.status,
+        paymentMethod: s.payment_method,
+        mandateStatus: s.mandate_status,
+        source: s.source ?? "paid",
+        currentPeriodStart: s.current_period_start,
+        currentPeriodEnd: s.current_period_end,
+        nextPaymentDate: s.next_payment_date,
+        cancelAtPeriodEnd: Boolean(s.cancel_at_period_end),
+        canceledAt: s.canceled_at,
+        graceUntil: s.grace_until,
+        updatedAt: s.updated_at,
+      })),
+      payments: payments.map((p) => ({
+        id: p.id,
+        userId: p.user_id,
+        email: p.email ?? null,
+        reference: p.paystack_reference,
+        amountMinor: Number(p.amount_minor),
+        currency: p.currency,
+        status: p.status,
+        failureReason: p.failure_reason || null,
+        paidAt: p.paid_at,
+        createdAt: p.created_at,
+      })),
+      webhookEvents: webhookEvents.map((e) => ({
+        id: e.id,
+        eventType: e.event_type,
+        reference: e.paystack_reference,
+        processedAt: e.processed_at,
+      })),
+    });
+  });
+
   app.get("/api/admin/system", async (c) => {
     requireAdmin(c);
     const db = getDb();

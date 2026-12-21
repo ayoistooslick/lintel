@@ -207,7 +207,7 @@ export async function chatAndWait(
 
 export async function activateSubscription(
   user: TestUser,
-  currency: "USD" | "NGN" = "USD",
+  currency: "USD" | "NGN" = "NGN",
 ): Promise<void> {
   await ensurePlans();
   const plan = await getPlan(currency);

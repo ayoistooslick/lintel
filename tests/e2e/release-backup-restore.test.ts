@@ -67,7 +67,7 @@ const emit = () => undefined;
 async function seedTournament(title: string, extraTeams = 0) {
   const app = helpers.makeApp();
   const user = await helpers.createUser(app, { email: `backup-${Date.now()}-${Math.random()}@release.test` });
-  await helpers.activateSubscription(user, "USD");
+  await helpers.activateSubscription(user, "NGN");
   const slug = `bk-${Date.now().toString(36)}-${Math.floor(Math.random() * 10000)}`;
   const instance = await service.createInstanceRow({
     userId: user.id,

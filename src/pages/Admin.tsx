@@ -73,7 +73,7 @@ interface UserDetail {
   tournamentCount: number;
 }
 
-const TABS = ["Overview", "Users", "Invitations", "Audit", "System"] as const;
+const TABS = ["Overview", "Users", "Invitations", "Billing", "Audit", "System"] as const;
 
 const statusTone: Record<string, "success" | "warning" | "danger" | "neutral" | "info"> = {
   active: "success",
@@ -159,6 +159,7 @@ export function AdminPage() {
 
       {tab === "Users" && <UsersPanel />}
       {tab === "Invitations" && <InvitationsPanel />}
+      {tab === "Billing" && <BillingPanel />}
 
       {tab === "Audit" && (
         <Card
@@ -215,6 +216,161 @@ export function AdminPage() {
             </div>
           </Card>
         </div>
+      )}
+    </div>
+  );
+}
+
+interface AdminBilling {
+  counts: {
+    subscriptionsByStatus: Record<string, number>;
+    paymentsByStatus: Record<string, number>;
+    webhookEvents: number;
+  };
+  plans: {
+    id: string;
+    currency: string;
+    amountMinor: number;
+    interval: string;
+    name: string;
+    available: boolean;
+    error: string | null;
+    errorAt: number | null;
+    updatedAt: number;
+  }[];
+  subscriptions: {
+    id: string;
+    userId: string;
+    email: string | null;
+    name: string | null;
+    currency: string;
+    amountMinor: number;
+    status: string;
+    paymentMethod: string;
+    mandateStatus: string | null;
+    source: string;
+    currentPeriodEnd: number | null;
+    cancelAtPeriodEnd: boolean;
+    updatedAt: number;
+  }[];
+  payments: {
+    id: string;
+    userId: string | null;
+    email: string | null;
+    reference: string;
+    amountMinor: number;
+    currency: string;
+    status: string;
+    failureReason: string | null;
+    paidAt: number | null;
+    createdAt: number;
+  }[];
+  webhookEvents: { id: string; eventType: string; reference: string | null; processedAt: number }[];
+}
+
+function formatAdminAmount(amountMinor: number, currency: string): string {
+  const major = amountMinor / 100;
+  if (currency === "NGN") return `₦${major.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${currency} ${major.toFixed(2)}`;
+}
+
+function BillingPanel() {
+  const billing = useApi<AdminBilling>("/api/admin/billing", { pollMs: 15000 });
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm text-haze">
+          Subscription state, payments and processed Paystack webhooks. Raw provider payloads and credentials are not shown.
+        </p>
+        <Button variant="secondary" size="sm" onClick={() => billing.refresh()}>
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Refresh
+        </Button>
+      </div>
+      {billing.error && <ErrorBanner message={billing.error} />}
+      {billing.loading && <Spinner label="Loading billing…" />}
+      {billing.data && (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Stat label="Active subscriptions" value={billing.data.counts.subscriptionsByStatus.active ?? 0} tone="success" />
+            <Stat label="Past due" value={billing.data.counts.subscriptionsByStatus.past_due ?? 0} tone={(billing.data.counts.subscriptionsByStatus.past_due ?? 0) > 0 ? "danger" : "neutral"} />
+            <Stat label="Successful payments" value={billing.data.counts.paymentsByStatus.success ?? 0} />
+            <Stat label="Webhook events" value={billing.data.counts.webhookEvents} />
+          </div>
+          <Card title="Subscriptions">
+            {billing.data.subscriptions.length === 0 ? (
+              <p className="text-sm text-haze">No subscriptions yet.</p>
+            ) : (
+              <div className="space-y-1.5">
+                {billing.data.subscriptions.map((sub) => (
+                  <div key={sub.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm odd:bg-ink-900/40">
+                    <div className="min-w-0">
+                      <div className="truncate text-mist">{sub.email ?? "Unknown account"}</div>
+                      <div className="text-xs text-haze">
+                        {formatAdminAmount(sub.amountMinor, sub.currency)} · {sub.source} · {sub.paymentMethod}
+                        {sub.mandateStatus ? ` (${sub.mandateStatus})` : ""}
+                        {sub.currentPeriodEnd ? ` · ends ${new Date(sub.currentPeriodEnd).toLocaleDateString()}` : ""}
+                      </div>
+                    </div>
+                    <Badge tone={sub.status === "active" ? "success" : sub.status === "past_due" ? "warning" : sub.status === "pending" ? "info" : "neutral"}>
+                      {sub.status}{sub.cancelAtPeriodEnd ? " · cancels" : ""}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+          <Card title="Recent payments">
+            {billing.data.payments.length === 0 ? (
+              <p className="text-sm text-haze">No payments yet.</p>
+            ) : (
+              <div className="space-y-1.5">
+                {billing.data.payments.map((payment) => (
+                  <div key={payment.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm odd:bg-ink-900/40">
+                    <div className="min-w-0">
+                      <div className="truncate text-mist">{payment.email ?? "Deleted account"}</div>
+                      <div className="mono truncate text-xs text-haze">{payment.reference}</div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <div className="text-mist">{formatAdminAmount(payment.amountMinor, payment.currency)}</div>
+                      <div className="text-xs text-haze">
+                        {payment.status} · {timeAgo(payment.paidAt ?? payment.createdAt)}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+          <Card title="Recent webhook events">
+            {billing.data.webhookEvents.length === 0 ? (
+              <p className="text-sm text-haze">No webhook events yet.</p>
+            ) : (
+              <div className="space-y-1">
+                {billing.data.webhookEvents.map((event) => (
+                  <div key={event.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm odd:bg-ink-900/40">
+                    <span className="mono text-xs">{event.eventType}</span>
+                    <span className="truncate text-xs text-haze">{event.reference ?? event.id}</span>
+                    <span className="text-xs text-faint">{timeAgo(event.processedAt)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+          <Card title="Payment plans">
+            <div className="space-y-1.5">
+              {billing.data.plans.map((plan) => (
+                <div key={plan.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm odd:bg-ink-900/40">
+                  <span className="text-mist">
+                    {plan.name} · {formatAdminAmount(plan.amountMinor, plan.currency)} / {plan.interval}
+                  </span>
+                  <Badge tone={plan.available ? "success" : "danger"}>
+                    {plan.available ? "ready" : plan.error ? "error" : "not ready"}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          </Card>
+        </>
       )}
     </div>
   );

@@ -11,8 +11,9 @@ import { notify } from "../notifications/service";
 
 const log = createLogger("billing");
 
+// Only the approved NGN plans are offered. The dollar plan is not part of the
+// offering and must never be created, shown as purchasable, or used at checkout.
 export const BILLING_PLANS = [
-  { currency: "USD", amountMinor: 1000, interval: "monthly", name: "Lintel Pro (USD)" },
   { currency: "NGN", amountMinor: 500000, interval: "weekly", name: "Lintel Weekly (NGN)" },
   { currency: "NGN", amountMinor: 1500000, interval: "monthly", name: "Lintel Monthly (NGN)" },
 ] as const;
@@ -227,49 +228,6 @@ export interface PlanSyncError {
   accountRequirement?: string | null;
 }
 
-/**
- * Paystack enables each settlement currency per business. A plan in a currency
- * the business cannot settle is refused before it is created, and no request
- * shape can change that. Name the requirement instead of guessing.
- */
-export function currencyRequirementNote(
-  currency: string,
-  providerMessage: string,
-  accountCurrencies: string[] = [],
-): string | null {
-  if (currency !== "USD") return null;
-  const enabled = accountCurrencies.includes("USD");
-  if (/currency not supported|unsupported currency|currency.*not (enabled|supported)/i.test(providerMessage)) {
-    return (
-      "USD is not enabled for this Paystack business." +
-      (accountCurrencies.length > 0 ? ` The account currently settles in ${accountCurrencies.join(", ")}.` : "") +
-      " Paystack must approve USD for the merchant account before a USD plan can exist. Add a USD domiciliary account (for a Nigeria-based business, a Zenith Bank USD account) under Settings → Accounts → Add USD account in the Paystack dashboard; Paystack reviews it within 24 hours and then enables USD. Accepting international card payments alone does not enable USD."
-    );
-  }
-  if (!enabled && accountCurrencies.length > 0) {
-    return `Paystack reports no USD settlement for this business (current: ${accountCurrencies.join(", ")}). Add a USD domiciliary account under Settings → Accounts in the Paystack dashboard; international card acceptance alone does not enable USD.`;
-  }
-  return null;
-}
-
-/** Currencies this Paystack business can settle. An empty list means unknown. */
-async function paystackAccountCurrencies(): Promise<string[]> {
-  try {
-    const data = await paystackRequest<any>("/balance", "GET", undefined, { stage: "balance_lookup" });
-    const rows = Array.isArray(data) ? data : [];
-    return [
-      ...new Set(
-        rows
-          .map((row: any) => String(row?.currency ?? "").toUpperCase())
-          .filter((code: string) => code !== ""),
-      ),
-    ];
-  } catch (err) {
-    log.warn("could not read the paystack account currencies", { message: errorMessage(err) });
-    return [];
-  }
-}
-
 export interface PlanSyncResult {
   plans: PlanRow[];
   errors: PlanSyncError[];
@@ -384,11 +342,7 @@ async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
           ? ` Existing-plan lookup also failed: ${errorMessage(lookupError)}`
           : " No existing plan matched this currency, amount and interval.";
         const providerMessage = errorMessage(createErr);
-        const currencies = await paystackAccountCurrencies();
-        const requirement = currencyRequirementNote(def.currency, providerMessage, currencies);
-        const message = `Paystack plan creation failed for ${def.currency}: ${providerMessage}.${lookupNote}${
-          requirement ? ` ${requirement}` : ""
-        }`;
+        const message = `Paystack plan creation failed for ${def.currency}: ${providerMessage}.${lookupNote}`;
         // Keep the failure with the plan so a later status request does not
         // report the plan as available when Paystack rejected it.
         await getDb()
@@ -403,8 +357,6 @@ async function syncPlan(def: (typeof BILLING_PLANS)[number]): Promise<PlanRow> {
         log.error("paystack plan unavailable", {
           currency: def.currency,
           amountMinor: def.amountMinor,
-          accountCurrencies: currencies,
-          accountRequirement: requirement,
         });
         throw new Error(message);
       }
@@ -542,7 +494,6 @@ export async function syncPlans(): Promise<PlanSyncResult> {
         stage: details?.stage,
         httpStatus: details?.httpStatus ?? null,
         providerMessage: details?.providerMessage,
-        accountRequirement: currencyRequirementNote(def.currency, details?.providerMessage ?? message),
       });
       // Show the local price even when the provider rejected the plan.
       const fallback = await getDb()
@@ -1009,11 +960,14 @@ export async function initializeCheckout(
   method: "card" | "direct_debit" = "card",
   interval: string = "monthly",
 ): Promise<CheckoutStart> {
-  if (!["USD", "NGN"].includes(currency)) throw validationFailed("Unsupported currency");
-  if (currency === "NGN" && !["weekly", "monthly"].includes(interval)) {
+  if (currency !== "NGN") {
+    throw validationFailed(
+      "Payments in that currency are not offered. Lintel offers Nigerian naira (NGN) Weekly and Monthly plans only.",
+    );
+  }
+  if (!["weekly", "monthly"].includes(interval)) {
     throw validationFailed("Choose the Weekly or Monthly plan");
   }
-  if (currency === "USD" && interval !== "monthly") throw validationFailed("USD is available monthly only");
   if (method === "direct_debit") return initializeDirectDebit(user, currency, interval);
 
   // Recoverable checkout: an existing valid Paystack link is returned as-is,
@@ -1658,6 +1612,47 @@ export async function cancelSubscription(user: UserRow): Promise<SubscriptionRow
     user.id,
   );
   return (await getSubscription(user.id))!;
+}
+
+/**
+ * Stop every provider-side charge for an account that is being deleted.
+ *
+ * Unlike the normal cancel action, a provider refusal is fatal here: deleting
+ * the local account while a Paystack subscription or mandate stays live could
+ * keep charging a closed account. Callers must abort deletion when this throws.
+ */
+export async function cancelSubscriptionForAccountDeletion(sub: SubscriptionRow): Promise<void> {
+  const complimentary = String(sub.source ?? "paid") === "complimentary";
+  const billable = isPaidSubscription(sub) && !complimentary && Number(sub.amount_minor) > 0;
+  const needsSubscriptionDisable =
+    Boolean(sub.paystack_subscription_code) &&
+    billable &&
+    (sub.status === "active" || sub.status === "past_due" || sub.status === "pending");
+  if (needsSubscriptionDisable) {
+    if (!sub.paystack_email_token) {
+      throw serviceUnavailable(
+        "The active subscription cannot be stopped because its Paystack email token is missing. Cancel it from Billing or contact support.",
+      );
+    }
+    await paystackRequest<any>(
+      "/subscription/disable",
+      "POST",
+      { code: sub.paystack_subscription_code, token: sub.paystack_email_token },
+      { stage: "subscription_disable", currency: sub.currency },
+    );
+  }
+  if (
+    sub.payment_method === "direct_debit" &&
+    sub.mandate_status === "active" &&
+    sub.paystack_authorization_code
+  ) {
+    await paystackRequest<any>(
+      "/customer/authorization/deactivate",
+      "POST",
+      { authorization_code: sub.paystack_authorization_code },
+      { stage: "authorization_deactivate", currency: sub.currency },
+    );
+  }
 }
 
 /**

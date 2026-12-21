@@ -6,7 +6,7 @@ import { isSubscriptionActive, resetPlanCheckCache } from "../../src/server/bill
 import { api, createUser, freshDb, makeApp, type TestUser } from "./helpers";
 
 interface BillingBody {
-  plans: { currency: string; paystackPlanCode: string | null; available: boolean; error: string | null }[];
+  plans: { currency: string; interval?: string; paystackPlanCode: string | null; available: boolean; error: string | null }[];
   planErrors: { currency: string; message: string; accountRequirement?: string | null }[];
   status: string;
 }
@@ -18,8 +18,10 @@ interface ProviderCall {
 }
 
 interface ProviderScript {
-  /** When set, creating the USD plan fails with this provider message. */
-  usdPlanError?: string;
+  /** When set, creating a plan fails with this provider message. */
+  planCreateError?: string;
+  /** Limit planCreateError to one interval, for example "weekly". */
+  failPlanInterval?: string;
   /** When set, asking Paystack for a plan code fails with this status. */
   planLookupStatus?: number;
   planLookupMessage?: string;
@@ -31,8 +33,6 @@ interface ProviderScript {
   mandateVerify?: (reference: string) => Response | Promise<Response>;
   /** Overrides the subscription create answer. */
   subscribe?: (body: any) => Response | Promise<Response>;
-  /** Currencies the business can settle, used by the USD diagnosis. */
-  balances?: { currency: string }[];
 }
 
 const realFetch = globalThis.fetch;
@@ -50,6 +50,7 @@ function installProvider(script: ProviderScript = {}): ProviderCall[] {
   const calls: ProviderCall[] = [];
   // Paystack picks a fresh mandate reference for each request.
   let mandateSeq = 0;
+  const createdPlans = new Map<string, { currency: string; amount: number; interval: string }>();
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
@@ -58,30 +59,40 @@ function installProvider(script: ProviderScript = {}): ProviderCall[] {
 
     if (url.includes("/plan?") && method === "GET") return json({ status: true, data: [] });
     if (url.endsWith("/plan") && method === "POST") {
-      if (body?.currency === "USD" && script.usdPlanError) {
-        return json({ status: false, message: script.usdPlanError }, 400);
+      if (
+        script.planCreateError &&
+        (!script.failPlanInterval || body?.interval === script.failPlanInterval)
+      ) {
+        return json({ status: false, message: script.planCreateError }, 400);
       }
-      const isNgn = body?.currency === "NGN";
+      if (body?.currency !== "NGN") {
+        return json({ status: false, message: "Currency not supported" }, 400);
+      }
+      const code = body?.interval === "weekly" ? "PLN_ngn_weekly" : "PLN_ngn";
+      createdPlans.set(code, {
+        currency: String(body?.currency),
+        amount: Number(body?.amount),
+        interval: String(body?.interval ?? "monthly"),
+      });
       return json({
         status: true,
-        data: { id: isNgn ? 77 : 78, plan_code: isNgn ? "PLN_ngn" : "PLN_usd" },
+        data: { id: body?.interval === "weekly" ? 76 : 77, plan_code: code },
       });
     }
     if (url.includes("/plan/") && method === "GET") {
       if (script.planLookupStatus) {
         return json({ status: false, message: script.planLookupMessage ?? "Plan not found" }, script.planLookupStatus);
       }
-      const code = url.split("/plan/")[1]!;
-      const isNgn = code === "PLN_ngn";
-      return json({
-        status: true,
-        data: {
-          plan_code: code,
-          currency: isNgn ? "NGN" : "USD",
-          amount: isNgn ? 1500000 : 1000,
-          interval: "monthly",
-        },
-      });
+      const code = decodeURIComponent(url.split("/plan/")[1]!);
+      const known =
+        createdPlans.get(code) ??
+        (code === "PLN_ngn"
+          ? { currency: "NGN", amount: 1500000, interval: "monthly" }
+          : code === "PLN_ngn_weekly"
+            ? { currency: "NGN", amount: 500000, interval: "weekly" }
+            : null);
+      if (!known) return json({ status: false, message: "Plan not found" }, 404);
+      return json({ status: true, data: { plan_code: code, ...known } });
     }
     if (url.includes("/transaction/initialize") && method === "POST") {
       if (script.initialize) return script.initialize(body);
@@ -121,9 +132,6 @@ function installProvider(script: ProviderScript = {}): ProviderCall[] {
     }
     if (url.endsWith("/customer/authorization/deactivate") && method === "POST") {
       return json({ status: true, message: "Authorization has been deactivated" });
-    }
-    if (url.endsWith("/balance") && method === "GET") {
-      return json({ status: true, data: script.balances ?? [{ currency: "NGN" }] });
     }
     if (url.endsWith("/subscription") && method === "POST") {
       if (script.subscribe) return script.subscribe(body);
@@ -173,20 +181,24 @@ afterEach(() => {
 });
 
 describe("billing status", () => {
-  test("works without Paystack configured and returns both local plans", async () => {
+  test("works without Paystack configured and returns both NGN local plans", async () => {
     const app = makeApp();
     const user = await createUser(app);
     const res = await api(app, "GET", "/api/billing/status", { user });
     expect(res.status).toBe(200);
     const body = (await res.json()) as BillingBody;
-    expect(body.plans.map((p) => p.currency).sort()).toEqual(["NGN", "NGN", "USD"]);
+    expect(body.plans.map((p) => p.currency)).toEqual(["NGN", "NGN"]);
+    expect(body.plans.map((p) => p.interval).sort()).toEqual(["monthly", "weekly"]);
     expect(body.planErrors).toEqual([]);
     expect(body.status).toBe("unpaid");
   });
 
-  test("a failing USD plan still lets NGN initialize and keeps status usable", async () => {
+  test("a failed weekly plan is reported and still lets monthly initialize", async () => {
     config.paystackSecretKey = "sk_test_plan_isolation";
-    installProvider({ usdPlanError: "USD plans are not enabled on this account" });
+    installProvider({
+      failPlanInterval: "weekly",
+      planCreateError: "Weekly plans are not enabled on this account",
+    });
 
     const app = makeApp();
     const user = await createUser(app);
@@ -194,15 +206,13 @@ describe("billing status", () => {
     const status = await api(app, "GET", "/api/billing", { user });
     expect(status.status).toBe(200);
     const body = (await status.json()) as BillingBody;
-    const usd = body.plans.find((p) => p.currency === "USD")!;
-    const ngn = body.plans.find((p) => p.currency === "NGN")!;
-    expect(usd.available).toBe(false);
-    expect(ngn.available).toBe(true);
-    expect(ngn.paystackPlanCode).toBe("PLN_ngn");
+    const weekly = body.plans.find((p) => p.interval === "weekly")!;
+    const monthly = body.plans.find((p) => p.interval === "monthly")!;
+    expect(weekly.available).toBe(false);
+    expect(monthly.available).toBe(true);
+    expect(monthly.paystackPlanCode).toBe("PLN_ngn");
     expect(body.planErrors).toHaveLength(1);
-    expect(body.planErrors[0]!.currency).toBe("USD");
-    expect(body.planErrors[0]!.message).toContain("USD");
-    expect(body.planErrors[0]!.message).toContain("not enabled");
+    expect(body.planErrors[0]!.message).toContain("Weekly plans are not enabled");
 
     const checkout = await api(app, "POST", "/api/billing/checkout", {
       user,
@@ -214,9 +224,9 @@ describe("billing status", () => {
     });
   });
 
-  test("USD checkout reports the provider failure instead of a generic outage", async () => {
-    config.paystackSecretKey = "sk_test_plan_isolation";
-    installProvider({ usdPlanError: "USD plans are not enabled on this account" });
+  test("a non-NGN checkout is refused without contacting Paystack", async () => {
+    config.paystackSecretKey = "sk_test_currency_refused";
+    const calls = installProvider();
 
     const app = makeApp();
     const user = await createUser(app);
@@ -224,13 +234,28 @@ describe("billing status", () => {
       user,
       body: { currency: "USD" },
     });
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(422);
     const body = (await res.json()) as { error: { message: string } };
-    expect(body.error.message).toContain("USD");
-    expect(body.error.message).toContain("not enabled");
+    expect(body.error.message).toContain("not offered");
+    expect(body.error.message).toContain("NGN");
+    expect(calls).toHaveLength(0);
     const rows = await billingRows(user);
     expect(rows.subscription).toBeNull();
     expect(rows.payments).toHaveLength(0);
+  });
+
+  test("checkout defaults to the NGN monthly plan when no currency is named", async () => {
+    config.paystackSecretKey = "sk_test_default_currency";
+    const calls = installProvider();
+    const app = makeApp();
+    const user = await createUser(app);
+
+    const res = await api(app, "POST", "/api/billing/checkout", { user, body: {} });
+    expect(res.status).toBe(200);
+    const init = calls.find((c) => c.url.includes("/transaction/initialize"))!;
+    expect(init.body.currency).toBe("NGN");
+    expect(init.body.amount).toBe(1500000);
+    expect(init.body.plan).toBe("PLN_ngn");
   });
 
   test("total provider failure still returns 200 with both plans and two errors", async () => {
@@ -246,9 +271,9 @@ describe("billing status", () => {
     const res = await api(app, "GET", "/api/billing/status", { user });
     expect(res.status).toBe(200);
     const body = (await res.json()) as BillingBody;
-    expect(body.plans).toHaveLength(3);
+    expect(body.plans).toHaveLength(2);
     expect(body.plans.every((p) => p.available === false)).toBe(true);
-    expect(body.planErrors.map((e) => e.currency).sort()).toEqual(["NGN", "NGN", "USD"]);
+    expect(body.planErrors.map((e) => e.currency).sort()).toEqual(["NGN", "NGN"]);
   });
 });
 
@@ -422,60 +447,23 @@ describe("checkout initialization", () => {
     expect((await billingRows(user)).subscription).toBeNull();
   });
 
-  test("USD is independent: a bad USD plan does not stop NGN", async () => {
-    config.paystackSecretKey = "sk_test_currency_isolation";
-    installProvider({ usdPlanError: "Currency not supported" });
-    const app = makeApp();
-    const user = await createUser(app);
-
-    const usd = await api(app, "POST", "/api/billing/checkout", { user, body: { currency: "USD" } });
-    expect(usd.status).toBe(503);
-    expect(((await usd.json()) as { error: { message: string } }).error.message).toContain(
-      "Currency not supported",
-    );
-
-    const ngn = await api(app, "POST", "/api/billing/checkout", { user, body: { currency: "NGN" } });
-    expect(ngn.status).toBe(200);
-  });
-
-  test("a successful USD plan is reported available", async () => {
-    config.paystackSecretKey = "sk_test_usd_ok";
-    installProvider();
+  test("only NGN plans are created at Paystack and listed publicly", async () => {
+    config.paystackSecretKey = "sk_test_ngn_only";
+    const calls = installProvider();
     const app = makeApp();
     const user = await createUser(app);
 
     const res = await api(app, "GET", "/api/billing", { user });
     expect(res.status).toBe(200);
     const body = (await res.json()) as BillingBody;
-    const usd = body.plans.find((p) => p.currency === "USD")!;
-    expect(usd.paystackPlanCode).toBe("PLN_usd");
-    expect(usd.available).toBe(true);
-    expect(usd.error).toBeNull();
+    expect(body.plans.map((p) => p.currency)).toEqual(["NGN", "NGN"]);
+    expect(body.plans.every((p) => p.available)).toBe(true);
     expect(body.planErrors).toEqual([]);
-  });
-
-  test("a rejected USD plan keeps the provider reason and the account requirement", async () => {
-    config.paystackSecretKey = "sk_test_usd_reject";
-    installProvider({ usdPlanError: "Currency not supported", balances: [{ currency: "NGN" }] });
-    const app = makeApp();
-    const user = await createUser(app);
-
-    const res = await api(app, "GET", "/api/billing", { user });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as BillingBody;
-    const usd = body.plans.find((p) => p.currency === "USD")!;
-    expect(usd.available).toBe(false);
-    expect(usd.error).toContain("Currency not supported");
-    expect(usd.error).toContain("not enabled for this Paystack business");
-    expect(usd.error).toContain("NGN");
-    // The failure is also stored with the plan, so a later request does not
-    // pretend the plan became available.
-    const row = await getDb().get<{ last_error: string }>(
-      "SELECT last_error FROM billing_plans WHERE currency = 'USD'",
-    );
-    expect(row?.last_error).toContain("Currency not supported");
-    expect(body.planErrors[0]!.currency).toBe("USD");
-    expect(body.planErrors[0]!.accountRequirement).toContain("Paystack must approve USD");
+    const planCreates = calls.filter((c) => c.method === "POST" && c.url.endsWith("/plan"));
+    expect(planCreates.map((c) => c.body.currency)).toEqual(["NGN", "NGN"]);
+    expect(planCreates.map((c) => c.body.interval).sort()).toEqual(["monthly", "weekly"]);
+    const usdRows = await getDb().all("SELECT id FROM billing_plans WHERE currency = 'USD'");
+    expect(usdRows).toHaveLength(0);
   });
 });
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { CreditCard, ExternalLink, Loader2, Lock, RefreshCw } from "lucide-react";
+import { CreditCard, ExternalLink, Loader2, RefreshCw } from "lucide-react";
 import { useApi } from "../lib/api";
 import { api } from "../lib/api";
 import { Card, SubscriptionWarning } from "../components/ui";
@@ -100,10 +100,6 @@ export function BillingPage() {
   const ngnPlans = plans.filter((plan) => plan.currency === "NGN");
   const weeklyPlan = ngnPlans.find((plan) => plan.interval === "weekly");
   const monthlyPlan = ngnPlans.find((plan) => plan.interval === "monthly") ?? ngnPlans[0];
-
-  const usdPlan = plans.find((plan) => plan.currency === "USD");
-  const usdError =
-    data?.planErrors?.find((item) => item.currency === "USD")?.message ?? usdPlan?.error ?? null;
 
   const featureParam = searchParams.get("feature");
   const feature =
@@ -533,21 +529,6 @@ export function BillingPage() {
                   )}
                 </button>
 
-                <div className="rounded-lg border border-line bg-ink-900/60 p-4">
-                  <div className="flex items-center gap-2 text-sm font-medium text-mist">
-                    International — USD
-                    <Lock className="h-3.5 w-3.5 text-haze" aria-hidden="true" />
-                  </div>
-                  <div className="mt-1 text-xl font-semibold text-mist">
-                    {formatMoney(usdPlan?.amountMinor ?? 1000, "USD")}
-                  </div>
-                  <div className="text-xs text-haze">per month · USD · unavailable</div>
-                  <div className="mt-2 text-xs text-haze">
-                    {usdError
-                      ? usdError
-                      : "USD is not available for this Paystack account yet. Add a USD settlement account in Paystack and wait for its review."}
-                  </div>
-                </div>
               </div>
               <p className="text-xs text-faint">
                 Card payment only. A failed or cancelled checkout leaves your account unchanged, so you can try again.

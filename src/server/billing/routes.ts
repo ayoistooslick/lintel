@@ -39,7 +39,7 @@ const currencySchema = z.object({
 });
 
 function requestedCurrency(body: any): string {
-  return (body?.currency ?? body?.plan ?? "USD").toUpperCase();
+  return (body?.currency ?? body?.plan ?? "NGN").toUpperCase();
 }
 
 /** card is the default so existing clients keep working. */

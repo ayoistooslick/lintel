@@ -65,7 +65,7 @@ export function LogoHorizontal({ className = "h-6 w-auto" }: LogoProps) {
       </g>
       <defs>
         <clipPath id={clipId} clipPathUnits="userSpaceOnUse">
-          <rect x={SYMBOL_W * SYMBOL_SCALE + H_GAP} y="0" width={INTEL_W} height={WORDMARK_H} />
+          <rect x={WORDMARK_START_X} y="0" width={INTEL_W} height={WORDMARK_H} />
         </clipPath>
       </defs>
       <g

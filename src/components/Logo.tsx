@@ -19,11 +19,13 @@ function SignatureMark() {
       <path d={SYMBOL_PATH} />
       {christmas && (
         <g aria-hidden="true">
-          <path d="M 13 49 C 28 12 62 -5 98 8 C 87 22 80 37 80 51 Z" fill="#C83D3D" />
-          <path d="M 8 48 C 31 35 60 34 86 44 L 83 60 C 58 51 32 53 12 65 Z" fill="#FFF8EB" />
-          <path d="M 12 48 C 34 39 60 39 84 47" stroke="#E9E1D4" strokeWidth="3" strokeLinecap="round" />
-          <circle cx="101" cy="9" r="9" fill="#FFF8EB" />
-          <circle cx="101" cy="9" r="4" fill="#FFFFFF" />
+          <path d="M 17 66 C 36 22 91 -1 151 13 C 133 31 128 49 137 68 C 101 53 56 55 17 76 Z" fill="#C9363D" />
+          <path d="M 34 52 C 57 26 96 13 132 18 C 115 31 107 44 108 58 C 83 48 56 49 34 59 Z" fill="#E65A5E" opacity=".72" />
+          <path d="M 12 65 C 53 44 104 45 151 63 L 144 89 C 102 70 57 72 19 90 Z" fill="#FFF8EB" />
+          <path d="M 20 66 C 59 49 106 51 144 66" stroke="#E8DED0" strokeWidth="4" strokeLinecap="round" />
+          <path d="M 27 76 C 62 62 105 63 137 76" stroke="#FFFFFF" strokeOpacity=".65" strokeWidth="3" strokeLinecap="round" />
+          <circle cx="158" cy="14" r="13" fill="#FFF8EB" />
+          <circle cx="158" cy="14" r="7" fill="#FFFFFF" />
         </g>
       )}
     </g>

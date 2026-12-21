@@ -23,8 +23,8 @@ const passwordChangeSchema = z.object({
 });
 
 const onboardingSchema = z.object({
-  checklist: z.record(z.boolean()).optional(),
-  tourState: z.record(z.unknown()).optional(),
+  checklist: z.record(z.string(), z.boolean()).optional(),
+  tourState: z.record(z.string(), z.unknown()).optional(),
   dismissedAt: z.number().int().nonnegative().nullable().optional(),
 });
 

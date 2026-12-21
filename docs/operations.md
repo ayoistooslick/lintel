@@ -126,12 +126,14 @@ alerting destination.
 
 **Backups tested in CI:** the release E2E suite covers `pg_dump`/`pg_restore`
 database backup, archive integrity, media snapshot/restore and rollback of an
-unhealthy restore (`tests/e2e/release-backup-restore.test.ts`). Those two cases
-run when a test PostgreSQL cluster is configured (`LINTEL_PG_HOST`,
-`LINTEL_PG_ADMIN_USER`) with the `psql`, `pg_dump` and `pg_restore` client tools
-on `PATH`; otherwise they report as skipped. The full real-Tabbycat deployment
-test (`tests/integration/deploy.test.ts`) requires the prebuilt Tabbycat cache
-and toolchain and is not run in the standard CI workflow.
+unhealthy restore (`tests/e2e/release-backup-restore.test.ts`). The standard CI
+workflow installs the PostgreSQL client tools and points these cases at its
+disposable PostgreSQL service, so they run on every push. Locally they run when
+a test cluster is configured (`LINTEL_PG_HOST`, `LINTEL_PG_ADMIN_USER`,
+`LINTEL_PG_PASSWORD`) with `psql`, `pg_dump` and `pg_restore` on `PATH`;
+otherwise they report as skipped. The full real-Tabbycat deployment test
+(`tests/integration/deploy.test.ts`) requires the prebuilt Tabbycat cache and
+toolchain and is not run in the standard CI workflow.
 
 ### Recovery runbook
 

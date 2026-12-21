@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   verify:
-    name: Typecheck, tests and production build
+    name: Typecheck, tests, audit and production build
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -50,11 +50,36 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Audit dependencies
+        run: bun audit
+
       - name: Typecheck
         run: bun run typecheck
 
-      - name: Run server and web tests
-        run: bun run test:all
+      - name: Run server tests
+        run: bun test --preload ./tests/setup.ts tests/server
+
+      - name: Run frontend tests
+        run: bun run test:web
+
+      - name: Install PostgreSQL client tools
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Run end-to-end tests
+        env:
+          # The backup/restore E2E cases run real pg_dump, pg_restore and psql
+          # against the disposable CI PostgreSQL service.
+          LINTEL_PG_HOST: 127.0.0.1
+          LINTEL_PG_PORT: "5432"
+          LINTEL_PG_USER: postgres
+          LINTEL_PG_PASSWORD: postgres
+          LINTEL_PG_ADMIN_USER: postgres
+          LINTEL_PG_ADMIN_HOST: 127.0.0.1
+          LINTEL_PG_ADMIN_PORT: "5432"
+          LINTEL_PG_ADMIN_PASSWORD: postgres
+          LINTEL_PG_ADMIN_DB: postgres
+          LINTEL_PG_CREATE_ROLE: "false"
+        run: bun run test:e2e
 
       - name: Build production frontend
         run: bun run build

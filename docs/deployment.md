@@ -268,11 +268,9 @@ storage with `LINTEL_ALLOW_LOCAL_STORAGE=1`.
 | `PAYSTACK_SECRET_KEY` / `PAYSTACK_PUBLIC_KEY` / `PAYSTACK_WEBHOOK_SECRET` | Paystack API and webhook signing. Use test keys in staging. | For paid plans | Render |
 | `LINTEL_EMAIL_PROVIDER` / `RESEND_API_KEY` / `LINTEL_EMAIL_FROM` / `LINTEL_EMAIL_REPLY_TO` | Transactional email for verification and password recovery. Provider and sender are required for delivery. | For email | Render |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Explicit Web Push keys; otherwise derived from `LINTEL_SECRET_KEY`. | No | Render |
-| `LINTEL_TOURNAMENT_DOMAIN` | Wildcard tournament hostname. | No | Render |
-| `LINTEL_DISCORD_INVITE_URL` | Discord invitation. | No | Render |
-| `LINTEL_SUPPORT_URL` | Optional override for the external support link. The built-in link is `https://paystack.shop/pay/supp-lintel`. | No | Render |
 | `LINTEL_TOURNAMENT_DOMAIN` | Wildcard domain for tournament hostnames (`<slug>.example.com`). Default `lintel.goldens.dev`. | No | Render |
 | `LINTEL_DISCORD_INVITE_URL` | Discord invitation. Only `https://discord.gg/...` or `https://discord.com/invite/...`. | No | Render |
+| `LINTEL_SUPPORT_URL` | Optional override for the external support link. The built-in link is `https://paystack.shop/pay/supp-lintel`. | No | Render |
 | `LINTEL_TRUSTED_PROXIES` | Proxies whose `X-Forwarded-For` may be believed (IPs or CIDR). | Recommended | Render |
 | `LINTEL_AI_API_KEY` | Coarena key, server-side only. | For the assistant | Render |
 | `LINTEL_AI_BASE_URL` / `_MODEL` / `_TOOL_ROUNDS` / `_DAILY_MESSAGES` | Assistant inference settings. | No | Render |

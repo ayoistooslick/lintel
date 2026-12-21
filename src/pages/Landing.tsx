@@ -1,7 +1,9 @@
+import { createElement } from "react";
 import { ArrowRight, Bot, Check, Globe2, Sparkles, Users, Workflow } from "lucide-react";
 import { Link } from "react-router-dom";
 import { LogoHorizontal } from "../components/Logo";
 import { useSeasonalTheme } from "../lib/seasonal";
+import { useAuth } from "../lib/auth";
 
 const steps = [
   { number: "01", title: "create a tournament", body: "Give it a name and choose your format. Lintel takes care of the hosting." },
@@ -18,53 +20,13 @@ const features = [
 function ChristmasTree() {
   const active = useSeasonalTheme();
   if (!active) return null;
-  return (
-    <svg className="lintel-christmas-tree" viewBox="0 0 150 190" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="tree-needles" x1="28" y1="18" x2="122" y2="170" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#4E9B68" />
-          <stop offset=".48" stopColor="#17613D" />
-          <stop offset="1" stopColor="#0B3828" />
-        </linearGradient>
-        <linearGradient id="tree-shadow" x1="50" y1="30" x2="110" y2="165" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#2E7950" />
-          <stop offset="1" stopColor="#082E22" />
-        </linearGradient>
-        <radialGradient id="gold-ornament" cx="0" cy="0" r="1" gradientTransform="matrix(4 5 -5 4 0 0)" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#FFF2B8" />
-          <stop offset=".42" stopColor="#E8B84F" />
-          <stop offset="1" stopColor="#A96B25" />
-        </radialGradient>
-        <radialGradient id="red-ornament" cx="0" cy="0" r="1" gradientTransform="matrix(3 4 -4 3 0 0)" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#FFB0A1" />
-          <stop offset=".45" stopColor="#D64D4D" />
-          <stop offset="1" stopColor="#76252D" />
-        </radialGradient>
-        <filter id="tree-glow" x="-50%" y="-50%" width="200%" height="200%">
-          <feGaussianBlur stdDeviation="3" />
-        </filter>
-      </defs>
-      <ellipse cx="76" cy="178" rx="47" ry="6" fill="#000" opacity=".22" />
-      <path d="M67 143h17v31H67z" fill="#795038" />
-      <path d="M75 13 65 38 73 35 51 65 62 61 36 94 51 88 22 126 55 119 43 148 76 137 109 148 97 119 130 126 101 88 116 94 90 61 101 65 79 35 87 38 75 13Z" fill="url(#tree-needles)" />
-      <path d="M75 20 69 44 79 40 61 68 75 63 48 98 66 91 37 128 61 119 55 145 77 134V23Z" fill="url(#tree-shadow)" opacity=".72" />
-      <path d="M75 22 62 49 73 44 49 78 64 72 38 108 59 101 29 129 59 123" stroke="#72AE78" strokeOpacity=".72" strokeWidth="2.2" strokeLinecap="round" />
-      <path d="M77 43 90 64 79 60 105 91 90 86 121 119 99 113 127 137" stroke="#5D9A69" strokeOpacity=".7" strokeWidth="2" strokeLinecap="round" />
-      <path d="M39 128c19 8 53 10 75 0M51 95c15 7 35 8 50 0M62 67c8 4 18 4 27 0" stroke="#A8C99B" strokeOpacity=".65" strokeWidth="3" strokeLinecap="round" />
-      <path d="M48 105c16 10 39 13 57 7M58 76c12 8 26 9 39 5" stroke="#DCE8D0" strokeOpacity=".48" strokeWidth="2.5" strokeLinecap="round" />
-      <path d="M52 91c17 15 35 21 53 23M44 123c20 13 43 16 64 11" stroke="#E9C76B" strokeWidth="1.8" strokeLinecap="round" strokeDasharray="2 4" />
-      <path d="M75 9 79 20 91 20 82 28 85 40 75 33 65 40 68 28 59 20 71 20 75 9Z" fill="#F5D36C" stroke="#FFF0B4" strokeWidth="1.5" />
-      <circle cx="54" cy="87" r="5" fill="url(#red-ornament)" />
-      <circle cx="93" cy="92" r="5.5" fill="url(#gold-ornament)" />
-      <circle cx="72" cy="117" r="5.5" fill="url(#red-ornament)" />
-      <circle cx="106" cy="127" r="4.5" fill="url(#gold-ornament)" />
-      <circle cx="78" cy="65" r="4" fill="url(#gold-ornament)" />
-      <circle cx="45" cy="119" r="3.5" fill="#E7E0D2" />
-      <circle cx="110" cy="104" r="3.5" fill="#E7E0D2" />
-      <circle cx="75" cy="9" r="11" fill="#F5D36C" opacity=".2" filter="url(#tree-glow)" />
-      <path d="M24 156c17 6 75 8 103 0" stroke="#B8F36B" strokeOpacity=".55" strokeWidth="2" strokeLinecap="round" />
-    </svg>
-  );
+  return createElement("with-icon", {
+    name: "christmas-tree",
+    variant: "christmas",
+    size: "92",
+    "aria-hidden": true,
+    className: "lintel-christmas-tree",
+  });
 }
 function ProductPreview() {
   return (
@@ -126,6 +88,9 @@ function ProductPreview() {
 }
 
 export function LandingPage() {
+  const { user } = useAuth();
+  const destination = user ? "/dashboard" : "/auth?mode=register";
+  const actionLabel = user ? "Go back in" : "Get started";
   return (
     <main className="min-h-screen overflow-hidden bg-[#111] text-white">
       <header className="relative z-20 border-b border-white/[.08]">
@@ -137,8 +102,8 @@ export function LandingPage() {
             <Link to="/pricing" className="transition hover:text-white">Pricing</Link>
           </div>
           <div className="flex items-center gap-3">
-            <Link to="/auth" className="hidden px-3 py-2 text-sm text-white/65 transition hover:text-white sm:inline-flex">Sign in</Link>
-            <Link to="/auth?mode=register" className="inline-flex items-center gap-2 rounded-lg bg-[#B8F36B] px-4 py-2.5 text-sm font-semibold text-[#111] transition hover:bg-[#c8f88a]">Get started <ArrowRight className="h-4 w-4" /></Link>
+            {!user && <Link to="/auth" className="hidden px-3 py-2 text-sm text-white/65 transition hover:text-white sm:inline-flex">Sign in</Link>}
+            <Link to={destination} className="inline-flex items-center gap-2 rounded-lg bg-[#B8F36B] px-4 py-2.5 text-sm font-semibold text-[#111] transition hover:bg-[#c8f88a]">{actionLabel} <ArrowRight className="h-4 w-4" /></Link>
           </div>
         </nav>
       </header>
@@ -151,7 +116,7 @@ export function LandingPage() {
             <h1 className="font-display text-[clamp(2.8rem,6vw,5.5rem)] font-semibold leading-[.98] tracking-[-.065em]">i built lintel to make running debate tournaments easier.</h1>
             <p className="mt-7 max-w-lg text-base leading-7 text-white/55 sm:text-lg sm:leading-8">create a tournament, add your teams and judges, run rounds and publish results. lintel handles the hosting, so you don't have to set up a server yourself.</p>
             <div className="mt-9 flex flex-wrap items-center gap-4">
-              <Link to="/auth?mode=register" className="inline-flex items-center gap-2 rounded-lg bg-[#B8F36B] px-5 py-3.5 text-sm font-semibold text-[#111] transition hover:-translate-y-0.5 hover:bg-[#c8f88a]">create a tournament <ArrowRight className="h-4 w-4" /></Link>
+              <Link to={destination} className="inline-flex items-center gap-2 rounded-lg bg-[#B8F36B] px-5 py-3.5 text-sm font-semibold text-[#111] transition hover:-translate-y-0.5 hover:bg-[#c8f88a]">{user ? "Go back in" : "create a tournament"} <ArrowRight className="h-4 w-4" /></Link>
               <Link to="/pricing" className="text-sm text-white/55 underline decoration-white/20 underline-offset-4 transition hover:text-white">See plans</Link>
             </div>
             <div className="mt-8 flex flex-wrap gap-x-5 gap-y-2 text-xs text-white/40">
@@ -193,7 +158,7 @@ export function LandingPage() {
       <section className="px-5 pb-24 sm:px-8 lg:px-12">
         <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-8 rounded-3xl border border-[#B8F36B]/20 bg-[#B8F36B]/[.07] p-8 sm:p-12 md:flex-row md:items-center">
           <div className="max-w-xl"><div className="text-xs font-semibold tracking-[.18em] text-[#B8F36B]">READY WHEN YOU ARE</div><h2 className="mt-4 text-3xl font-semibold tracking-tight sm:text-4xl">got a tournament coming up?</h2><p className="mt-4 text-sm leading-6 text-white/50">create an account and start setting it up.</p></div>
-          <Link to="/auth?mode=register" className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[#B8F36B] px-5 py-3.5 text-sm font-semibold text-[#111] transition hover:bg-[#c8f88a]">Get started <ArrowRight className="h-4 w-4" /></Link>
+          <Link to={destination} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[#B8F36B] px-5 py-3.5 text-sm font-semibold text-[#111] transition hover:bg-[#c8f88a]">{actionLabel} <ArrowRight className="h-4 w-4" /></Link>
         </div>
       </section>
 

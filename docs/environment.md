@@ -64,6 +64,8 @@ LINTEL_JOB_CONCURRENCY=2
 # How many verified backups to keep per instance. Older ones are pruned after
 # a successful backup; the count includes pre-update and pre-restore copies.
 LINTEL_BACKUP_RETENTION=30
+# Minimum structured log level: debug, info (default), warn or error.
+LINTEL_LOG_LEVEL=info
 
 # Addresses of proxies whose X-Forwarded-For header may be believed, used for
 # rate limiting and audit records (comma separated). Leave this empty unless

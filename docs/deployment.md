@@ -26,7 +26,7 @@ The current production pair is:
 Nothing in this repository contains a secret. Everything below is configured in
 the Vercel, Render or Neon dashboards.
 
-## 1. Before you deploy: the two hard requirements
+## 1. Before you deploy: the hard requirements
 
 1. **A Neon PostgreSQL database for Lintel's metadata.** Accounts, sessions,
    tournaments, jobs, AI history and file metadata are stored there, so a
@@ -152,13 +152,16 @@ has no tournament PostgreSQL: sign-in and downloads still work, hosting does
 not. The process deliberately stays "alive" in that state so the operator can
 sign in and read the diagnosis.
 
+See [docs/operations.md](operations.md) for structured log fields and request
+ids, alert integration, stuck-job recovery, backup retention, the disaster
+recovery runbook and account export/deletion behavior.
+
 ### Payments, email, notifications and legal pages
 
 - **Paystack:** set `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY` and
   `PAYSTACK_WEBHOOK_SECRET` on Render. The public checkout flow is NGN card
-  payment for Weekly (₦5,000 / 7 days) and Monthly (₦15,000 / month). The
-  optional USD plan is not offered unless the Paystack business is approved for
-  USD settlement. Add the Paystack webhook URL
+  payment for Weekly (₦5,000 / 7 days) and Monthly (₦15,000 / month). Only these
+  NGN plans are offered; checkout rejects every other currency. Add the Paystack webhook URL
   `https://<public-site>/api/webhooks/paystack` in the Paystack dashboard. The
   handlers are `/api/webhooks/paystack`, `/api/billing/webhook` and
   `/api/paystack/webhook`. Only a verified Paystack API response or a correctly
@@ -277,6 +280,8 @@ storage with `LINTEL_ALLOW_LOCAL_STORAGE=1`.
 | `LINTEL_MAX_INSTANCES` | Tournaments per account. | No | Render |
 | `LINTEL_JOB_CONCURRENCY` | Background jobs at once. Keep at 1–2 on a small instance. | No | Render |
 | `LINTEL_BACKUP_RETENTION` | Verified backups kept per tournament. | No | Render |
+| `LINTEL_LOG_LEVEL` | Minimum log level: `debug`, `info` (default), `warn`, `error`. | No | Render |
+| `LINTEL_ALLOW_LOCAL_STORAGE` | Allow the local storage driver in production (`1` only for a host with a persistent volume). | No | Self-hosted |
 | `LINTEL_AUTO_RESTART` | Restart tournaments whose process died. | No (default on) | Render |
 | `LINTEL_SCHEDULER_ENABLED` | Run scheduled health checks and backups. | No | Render |
 | `LINTEL_TABBYCAT_VERSIONS` / `LINTEL_DEFAULT_TABBYCAT_VERSION` | Releases offered for deployment. | No | Render |

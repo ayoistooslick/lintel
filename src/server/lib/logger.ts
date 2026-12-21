@@ -45,7 +45,18 @@ export function redact(value: unknown): unknown {
 
 type Level = "debug" | "info" | "warn" | "error";
 
+const LEVEL_RANK: Record<Level, number> = { debug: 10, info: 20, warn: 30, error: 40 };
+
+function minimumLevel(): number {
+  const configured = (process.env.LINTEL_LOG_LEVEL ?? "info").trim().toLowerCase();
+  if (configured === "debug" || configured === "info" || configured === "warn" || configured === "error") {
+    return LEVEL_RANK[configured];
+  }
+  return LEVEL_RANK.info;
+}
+
 function emit(level: Level, scope: string, message: string, meta?: Record<string, unknown>) {
+  if (LEVEL_RANK[level] < minimumLevel()) return;
   const line = {
     ts: new Date().toISOString(),
     level,

@@ -1,4 +1,5 @@
 import { Hono, type Context } from "hono";
+import crypto from "node:crypto";
 import { config } from "../config";
 import { AppError } from "../lib/errors";
 import { createLogger } from "../lib/logger";
@@ -31,6 +32,8 @@ const log = createLogger("http");
 export type AppEnv = {
   Variables: {
     user: UserRow | null;
+    /** Correlation id for logs and support requests; also returned as X-Request-Id. */
+    requestId: string;
   };
   /** `peerAddress` is the real socket address, injected by the HTTP server. */
   Bindings: {
@@ -140,6 +143,30 @@ export function requiredPermissionForRequest(method: string, path: string): Acco
 export function createApp(): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
+  // One structured log line per API request, with a correlation id. A caller
+  // may supply an id, but only a short safe token is accepted. Paths are logged
+  // without their query string so tokens in query parameters never reach logs.
+  app.use("/api/*", async (c, next) => {
+    const supplied = (c.req.header("x-request-id") ?? "").trim();
+    const requestId = /^[A-Za-z0-9._-]{1,64}$/.test(supplied) ? supplied : `req_${crypto.randomUUID()}`;
+    c.set("requestId", requestId);
+    c.header("X-Request-Id", requestId);
+    const startedAt = Date.now();
+    await next();
+    const status = c.res.status;
+    const meta = {
+      requestId,
+      method: c.req.method,
+      path: c.req.path,
+      status,
+      durationMs: Date.now() - startedAt,
+      userId: c.get("user")?.id ?? null,
+    };
+    if (status >= 500) log.error("api request failed", meta);
+    else if (status >= 400) log.warn("api request rejected", meta);
+    else log.info("api request completed", meta);
+  });
+
   app.use("/api/*", async (c, next) => {
     enforceSameOrigin(c.req.method, c.req.header());
     const token = parseCookies(c.req.header("cookie"))[SESSION_COOKIE];
@@ -180,7 +207,12 @@ export function createApp(): Hono<AppEnv> {
       }
       return c.json({ error: { code: err.code, message: err.message, details: err.details } }, err.status as 400);
     }
-    log.error("unhandled error", { message: err.message, stack: err.stack, path: c.req.path });
+    log.error("unhandled error", {
+      requestId: c.get("requestId") ?? null,
+      message: err.message,
+      stack: err.stack,
+      path: c.req.path,
+    });
     return c.json({ error: { code: "internal", message: "Internal server error" } }, 500);
   });
 

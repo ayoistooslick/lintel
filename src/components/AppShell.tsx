@@ -26,7 +26,7 @@ import { toast } from "./Toast";
 type NavItem = { to: string; label: string; icon: typeof Home; end?: boolean };
 
 const PRIMARY_NAV: NavItem[] = [
-  { to: "/", label: "Home", icon: Home, end: true },
+  { to: "/dashboard", label: "Dashboard", icon: Home },
   { to: "/hosting", label: "Tournaments", icon: Boxes },
   { to: "/assistant", label: "Assistant", icon: Sparkles },
 ];
@@ -208,7 +208,7 @@ export function AppShell() {
   const logout = async () => {
     await api.post("/api/auth/logout");
     setUser(null);
-    navigate("/auth");
+    navigate("/");
   };
 
   const resendVerification = async () => {

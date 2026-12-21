@@ -13,7 +13,7 @@ export function AuthPage() {
   const [params] = useSearchParams();
   // Only same-site paths are followed, so a crafted ?returnTo= link cannot send
   // a freshly signed-in person to another website.
-  const returnTo = safeReturnPath(params.get("returnTo"));
+  const returnTo = safeReturnPath(params.get("returnTo"), "/dashboard");
   const inviteToken = params.get("invite") ?? "";
   const [mode, setMode] = useState<"login" | "register">(() => params.get("mode") === "register" ? "register" : "login");
   const [email, setEmail] = useState("");

@@ -21,24 +21,11 @@ import { ForgotPasswordPage, ResetPasswordPage, VerifyEmailPage } from "./pages/
 import { VerificationPendingPage } from "./pages/VerificationPending";
 import { BillingPolicyPage, PrivacyPage, TermsPage } from "./pages/Legal";
 
-function RootRoute() {
-  const { user, loading } = useAuth();
-  if (loading) return <div className="grid min-h-screen place-items-center text-sm text-haze">Loading…</div>;
-  if (!user) return <LandingPage />;
-  if (user.emailVerified === false) return <Navigate to="/verify-email-pending" replace />;
-  return (
-    <TourProvider>
-      <AppShell />
-    </TourProvider>
-  );
-}
 
 export function App() {
   return (
     <Routes>
-      <Route path="/" element={<RootRoute />}>
-        <Route index element={<HomePage />} />
-      </Route>
+      <Route path="/" element={<LandingPage />} />
       <Route path="/auth" element={<AuthPage />} />
       {/* The support page is public: a supporter should not need an account. */}
       <Route path="/support" element={<SupportPage />} />
@@ -59,6 +46,7 @@ export function App() {
           </RequireAuth>
         }
       >
+        <Route path="/dashboard" element={<HomePage />} />
         <Route path="/assistant" element={<AssistantPage />} />
         <Route path="/hosting" element={<HostingPage />} />
         <Route path="/hosting/:id" element={<InstanceDetailPage />} />

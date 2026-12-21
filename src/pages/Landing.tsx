@@ -1,4 +1,4 @@
-import { ArrowRight, Bot, Check, Globe2, Users, Workflow } from "lucide-react";
+import { ArrowRight, Bot, Check, Globe2, Sparkles, Users, Workflow } from "lucide-react";
 import { Link } from "react-router-dom";
 import { LogoHorizontal } from "../components/Logo";
 import { useSeasonalTheme } from "../lib/seasonal";

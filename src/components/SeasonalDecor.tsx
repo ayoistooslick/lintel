@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { useSeasonalTheme } from "../lib/seasonal";
 
 const flakes = Array.from({ length: 42 }, (_, index) => ({
@@ -37,9 +38,9 @@ export function SeasonalDecor() {
               animationDuration: flake.duration,
               fontSize: flake.size,
               opacity: flake.opacity,
-              ["--snow-drift" as string]: flake.drift,
-              ["--snow-rotation" as string]: flake.rotation,
-            }}
+              "--snow-drift": flake.drift,
+              "--snow-rotation": flake.rotation,
+            } as CSSProperties}
           >
             {flake.glyph}
           </span>

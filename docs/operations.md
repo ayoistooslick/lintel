@@ -131,7 +131,10 @@ workflow installs the PostgreSQL client tools and points these cases at its
 disposable PostgreSQL service, so they run on every push. Locally they run when
 a test cluster is configured (`LINTEL_PG_HOST`, `LINTEL_PG_ADMIN_USER`,
 `LINTEL_PG_PASSWORD`) with `psql`, `pg_dump` and `pg_restore` on `PATH`;
-otherwise they report as skipped. The full real-Tabbycat deployment test
+otherwise they report as skipped. Keep `psql`, `pg_dump` and `pg_restore` at the
+same major version as the tournament PostgreSQL server: a newer client can
+emit settings (for example `transaction_timeout`) that an older server rejects.
+The full real-Tabbycat deployment test
 (`tests/integration/deploy.test.ts`) requires the prebuilt Tabbycat cache and
 toolchain and is not run in the standard CI workflow.
 

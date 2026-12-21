@@ -1,6 +1,7 @@
 import { ArrowRight, Bot, Check, Globe2, Users, Workflow } from "lucide-react";
 import { Link } from "react-router-dom";
 import { LogoHorizontal } from "../components/Logo";
+import { useSeasonalTheme } from "../lib/seasonal";
 
 const steps = [
   { number: "01", title: "create a tournament", body: "Give it a name and choose your format. Lintel takes care of the hosting." },
@@ -15,6 +16,8 @@ const features = [
 ];
 
 function ChristmasTree() {
+  const active = useSeasonalTheme();
+  if (!active) return null;
   return (
     <svg className="lintel-christmas-tree" viewBox="0 0 92 116" fill="none" aria-hidden="true">
       <path d="M46 4 51 15 62 16 54 24 57 35 46 29 35 35 38 24 30 16 41 15Z" fill="#F5D36C" />

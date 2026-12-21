@@ -1,47 +1,65 @@
-import { useState } from "react";
-import { Snowflake } from "lucide-react";
 import { useSeasonalTheme } from "../lib/seasonal";
 
-const flakes = Array.from({ length: 20 }, (_, index) => ({
+const flakes = Array.from({ length: 42 }, (_, index) => ({
   id: index,
-  left: `${(index * 37 + 9) % 100}%`,
-  delay: `${-((index * 13) % 17)}s`,
-  duration: `${12 + ((index * 7) % 12)}s`,
-  size: `${3 + (index % 4)}px`,
-  opacity: 0.28 + ((index % 5) * 0.1),
+  left: `${(index * 43 + 7) % 100}%`,
+  delay: `-${(index * 17) % 31}s`,
+  duration: `${18 + ((index * 11) % 19)}s`,
+  size: `${5 + ((index * 7) % 9)}px`,
+  drift: `${((index * 29) % 150) - 75}px`,
+  rotation: `${180 + ((index * 37) % 360)}deg`,
+  opacity: 0.2 + ((index * 13) % 5) * 0.09,
+  glyph: index % 4 === 0 ? "✳" : index % 3 === 0 ? "❄" : "•",
+}));
+
+const bulbs = Array.from({ length: 13 }, (_, index) => ({
+  id: index,
+  x: 3 + index * 7.85,
+  y: 13 + Math.sin((index / 12) * Math.PI * 2) * 7,
+  color: ["#F4C76A", "#D85D55", "#9CCB87", "#E9E2D1"][index % 4],
+  delay: `${(index % 5) * 0.42}s`,
 }));
 
 export function SeasonalDecor() {
   const active = useSeasonalTheme();
-  const [snowEnabled, setSnowEnabled] = useState(true);
   if (!active) return null;
 
   return (
     <>
-      {snowEnabled && (
-        <div className="lintel-seasonal-snow" aria-hidden="true">
-          {flakes.map((flake) => (
-            <span key={flake.id} className="lintel-snowflake" style={{
+      <div className="lintel-seasonal-snow" aria-hidden="true">
+        {flakes.map((flake) => (
+          <span
+            key={flake.id}
+            className="lintel-snowflake"
+            style={{
               left: flake.left,
               animationDelay: flake.delay,
               animationDuration: flake.duration,
-              width: flake.size,
-              height: flake.size,
+              fontSize: flake.size,
               opacity: flake.opacity,
-            }} />
+              ["--snow-drift" as string]: flake.drift,
+              ["--snow-rotation" as string]: flake.rotation,
+            }}
+          >
+            {flake.glyph}
+          </span>
+        ))}
+      </div>
+      <div className="lintel-christmas-garland" aria-hidden="true">
+        <svg viewBox="0 0 1000 38" preserveAspectRatio="none">
+          <path d="M0 3 C120 36 190 36 270 8 S430 8 500 23 S690 38 760 9 S910 1 1000 17" />
+          {bulbs.map((bulb) => (
+            <circle
+              key={bulb.id}
+              cx={bulb.x * 10}
+              cy={bulb.y}
+              r="4.3"
+              fill={bulb.color}
+              style={{ animationDelay: bulb.delay }}
+            />
           ))}
-        </div>
-      )}
-      <button
-        type="button"
-        className="lintel-seasonal-control"
-        aria-label={snowEnabled ? "Turn snowfall off" : "Turn snowfall on"}
-        aria-pressed={snowEnabled}
-        onClick={() => setSnowEnabled((enabled) => !enabled)}
-      >
-        <Snowflake size={14} aria-hidden="true" />
-        <span>snow {snowEnabled ? "on" : "off"}</span>
-      </button>
+        </svg>
+      </div>
     </>
   );
 }

@@ -508,74 +508,88 @@ h6 {
 }
 
 
-/* Seasonal decoration stays separate from Lintel's permanent brand palette. */
+/* Christmas is a temporary visual layer, not a second brand theme. */
 @keyframes lintel-snow-fall {
-  0% { transform: translate3d(0, -8vh, 0) rotate(0deg); }
-  100% { transform: translate3d(16px, 108vh, 0) rotate(180deg); }
+  0% { transform: translate3d(0, -12vh, 0) rotate(0deg); }
+  100% { transform: translate3d(var(--snow-drift), 112vh, 0) rotate(var(--snow-rotation)); }
 }
 .lintel-seasonal-snow {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 55;
   overflow: hidden;
   pointer-events: none;
+  user-select: none;
 }
 .lintel-snowflake {
   position: absolute;
-  top: -12px;
+  top: -1.5rem;
   display: block;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, .92);
-  box-shadow: 0 0 7px rgba(255, 255, 255, .32);
-  animation-name: lintel-snow-fall;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
+  color: rgba(255, 255, 255, .9);
+  line-height: 1;
+  text-shadow: 0 0 8px rgba(220, 238, 255, .5);
+  animation: lintel-snow-fall linear infinite;
   will-change: transform;
 }
-.lintel-seasonal-control {
+.lintel-snowflake:nth-child(3n) {
+  filter: blur(.35px);
+  text-shadow: 0 0 12px rgba(220, 238, 255, .7);
+}
+.lintel-snowflake:nth-child(5n) {
+  color: rgba(226, 240, 255, .82);
+  text-shadow: 0 0 5px rgba(220, 238, 255, .35);
+}
+.lintel-christmas-garland {
   position: fixed;
-  right: max(1rem, env(safe-area-inset-right));
-  bottom: max(1rem, env(safe-area-inset-bottom));
-  z-index: 70;
-  display: inline-flex;
-  align-items: center;
-  gap: .45rem;
-  border: 1px solid rgba(255,255,255,.16);
-  border-radius: 999px;
-  padding: .55rem .8rem;
-  background: rgba(24, 27, 24, .88);
-  color: rgba(255,255,255,.86);
-  font: 500 11px/1 var(--ui-sans);
-  box-shadow: 0 8px 24px rgba(0,0,0,.24);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  inset: 0 0 auto;
+  z-index: 56;
+  height: 2.4rem;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: .92;
 }
-.lintel-seasonal-control:focus-visible {
-  outline: 2px solid #B8F36B;
-  outline-offset: 3px;
+.lintel-christmas-garland svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
 }
-.lintel-seasonal-control svg { color: #B8F36B; }
+.lintel-christmas-garland path {
+  fill: none;
+  stroke: #315b3d;
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.lintel-christmas-garland circle {
+  filter: drop-shadow(0 0 4px currentColor);
+  animation: lintel-light-glow 2.8s ease-in-out infinite alternate;
+}
+@keyframes lintel-light-glow {
+  from { opacity: .55; }
+  to { opacity: 1; }
+}
 .lintel-christmas-tree {
   position: absolute;
   z-index: 2;
-  top: -3.6rem;
-  right: 1.25rem;
-  width: 4.25rem;
+  top: -5.4rem;
+  right: 1.2rem;
+  width: 6rem;
   height: auto;
-  filter: drop-shadow(0 8px 16px rgba(0,0,0,.28));
+  filter: drop-shadow(0 10px 18px rgba(0,0,0,.35));
   transform-origin: 50% 100%;
-  animation: lintel-tree-sway 5s ease-in-out infinite;
+  animation: lintel-tree-sway 7s ease-in-out infinite;
 }
 @keyframes lintel-tree-sway {
-  0%, 100% { transform: rotate(-2deg); }
-  50% { transform: rotate(2deg); }
+  0%, 100% { transform: rotate(-1deg); }
+  50% { transform: rotate(1deg); }
 }
 @media (max-width: 639px) {
-  .lintel-snowflake:nth-child(n + 11) { display: none; }
-  .lintel-christmas-tree { right: .5rem; width: 3.5rem; top: -3rem; }
+  .lintel-snowflake:nth-child(n + 25) { display: none; }
+  .lintel-christmas-garland { height: 1.7rem; }
+  .lintel-christmas-tree { right: .4rem; width: 4.8rem; top: -4.4rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .lintel-seasonal-snow,
-  .lintel-seasonal-control { display: none !important; }
+  .lintel-seasonal-snow { display: none !important; }
+  .lintel-christmas-garland circle { animation: none; }
   .lintel-christmas-tree { animation: none; }
 }

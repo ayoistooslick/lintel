@@ -531,6 +531,10 @@ h6 {
   animation: lintel-snow-fall linear infinite;
   will-change: transform;
 }
+html:not(.dark) .lintel-snowflake {
+  color: rgba(63, 82, 105, .68);
+  text-shadow: 0 0 7px rgba(94, 116, 143, .28);
+}
 .lintel-snowflake:nth-child(3n) {
   filter: blur(.35px);
   text-shadow: 0 0 12px rgba(220, 238, 255, .7);
@@ -569,12 +573,14 @@ h6 {
   to { opacity: 1; }
 }
 .lintel-christmas-tree {
+  display: block;
   position: absolute;
   z-index: 2;
   top: -5.4rem;
   right: 1.2rem;
   width: 6rem;
   height: auto;
+  color: #b8f36b;
   filter: drop-shadow(0 10px 18px rgba(0,0,0,.35));
   transform-origin: 50% 100%;
   animation: lintel-tree-sway 7s ease-in-out infinite;

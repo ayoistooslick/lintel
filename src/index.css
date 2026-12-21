@@ -599,3 +599,39 @@ html:not(.dark) .lintel-snowflake {
   .lintel-christmas-garland circle { animation: none; }
   .lintel-christmas-tree { animation: none; }
 }
+
+/*
+  Bundled With Icons Christmas styles are recoloured to Lintel's palette:
+  ink/charcoal outlines, white snow, signal-green body and deep-green accents.
+  The icon keeps currentColor for its outline so semantic colours still work.
+*/
+.lintel-christmas-icon {
+  --with-christmas-ink: currentColor;
+  --with-christmas-shine: #ffffff;
+  --with-christmas-shadow: #111111;
+  --with-christmas-c1: #b8f36b;
+  --with-christmas-tint: #dcefc2;
+  --with-christmas-c2: #3f6212;
+  --with-christmas-accent: #ffffff;
+  --with-christmas-c3: #e4e4e4;
+  --with-christmas-c4: #ffffff;
+}
+html.dark .lintel-christmas-icon {
+  --with-christmas-c2: #8fce45;
+  --with-christmas-tint: #d7f5aa;
+}
+/* Snowfall uses one colour per flake so the light-theme contrast fix applies. */
+html .lintel-christmas-icon.lintel-snowflake-glyph {
+  --with-christmas-ink: currentColor;
+  --with-christmas-shine: currentColor;
+  --with-christmas-shadow: currentColor;
+  --with-christmas-c1: currentColor;
+  --with-christmas-tint: currentColor;
+  --with-christmas-c2: currentColor;
+  --with-christmas-accent: currentColor;
+  --with-christmas-c3: currentColor;
+  --with-christmas-c4: currentColor;
+  display: block;
+  width: 1em;
+  height: 1em;
+}

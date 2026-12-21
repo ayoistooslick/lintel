@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { Play, RotateCcw, Search, SkipForward } from "lucide-react";
+import { Play, RotateCcw, Search, SkipForward } from "../components/icons";
 import { Card } from "../components/ui";
 import { TOUR_LIST, useTour } from "../lib/tour";
 

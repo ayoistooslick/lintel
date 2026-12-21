@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useLocation } from "react-router-dom";
-import { Check, Lock, Loader2, ArrowRight, X } from "lucide-react";
+import { Check, Lock, Loader2, ArrowRight, X } from "./icons";
 import { SubscriptionWarning } from "../components/ui";
 import {
   PAID_FEATURES,

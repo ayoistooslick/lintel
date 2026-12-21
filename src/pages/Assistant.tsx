@@ -12,7 +12,7 @@ import {
   TriangleAlert,
   User,
   X,
-} from "lucide-react";
+} from "../components/icons";
 import { api, useApi, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Badge, ErrorBanner } from "../components/ui";

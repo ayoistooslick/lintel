@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { Construction, Lock } from "lucide-react";
+import { Construction, Lock } from "../components/icons";
 import { useApi } from "../lib/api";
 import { Card } from "../components/ui";
 

@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
-import { Eye, EyeOff, Loader2, TriangleAlert, X } from "lucide-react";
+import { Eye, EyeOff, Loader2, TriangleAlert, X } from "./icons";
 
 export function Button({
   variant = "primary",

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Copy, RefreshCw, Search, UserCog } from "lucide-react";
+import { Copy, RefreshCw, Search, UserCog } from "../components/icons";
 import { api, useApi, type AuditEventDto, type JobDto, type SystemStatusDto } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Badge, Button, Card, ErrorBanner, Field, Input, Modal, Select, Spinner, timeAgo } from "../components/ui";

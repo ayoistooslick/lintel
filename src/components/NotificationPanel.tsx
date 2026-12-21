@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bell, Check, Loader2 } from "lucide-react";
+import { Bell, Check, Loader2 } from "./icons";
 import { api } from "../lib/api";
 import { toast } from "./Toast";
 import { Button } from "./ui";

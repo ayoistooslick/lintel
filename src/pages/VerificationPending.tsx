@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { MailCheck, ShieldAlert } from "lucide-react";
+import { MailCheck, ShieldAlert } from "../components/icons";
 import { LogoHorizontal } from "../components/Logo";
 import { Button, ErrorBanner, SuccessBanner } from "../components/ui";
 import { api, ApiError } from "../lib/api";

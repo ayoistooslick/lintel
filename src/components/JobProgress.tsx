@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { CheckCircle2, CircleDashed, XCircle } from "lucide-react";
+import { CheckCircle2, CircleDashed, XCircle } from "./icons";
 import { useJob } from "../lib/api";
 import { StatusPill } from "./ui";
 import type { JobDto } from "../shared/types";

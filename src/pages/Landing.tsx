@@ -1,7 +1,7 @@
-import { createElement } from "react";
-import { ArrowRight, Bot, Check, Globe2, Sparkles, Users, Workflow } from "lucide-react";
+import { ArrowRight, Bot, Check, Globe2, Sparkles, Users } from "../components/icons";
 import { Link } from "react-router-dom";
 import { LogoHorizontal } from "../components/Logo";
+import { ChristmasIcon } from "../components/icons/christmas/ChristmasIcon";
 import { useSeasonalTheme } from "../lib/seasonal";
 import { useAuth } from "../lib/auth";
 
@@ -20,13 +20,9 @@ const features = [
 function ChristmasTree() {
   const active = useSeasonalTheme();
   if (!active) return null;
-  return createElement("with-icon", {
-    name: "christmas-tree",
-    variant: "christmas",
-    size: "92",
-    "aria-hidden": true,
-    className: "lintel-christmas-tree",
-  });
+  return (
+    <ChristmasIcon icon="ChristmasTree" size="92" aria-hidden="true" className="lintel-christmas-tree" />
+  );
 }
 function ProductPreview() {
   return (

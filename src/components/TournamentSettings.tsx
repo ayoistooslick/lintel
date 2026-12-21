@@ -7,7 +7,7 @@ import {
   Search,
   Settings2,
   XCircle,
-} from "lucide-react";
+} from "./icons";
 import { api, useApi, useJob } from "../lib/api";
 import {
   Badge,

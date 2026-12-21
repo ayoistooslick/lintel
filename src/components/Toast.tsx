@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Toaster as SonnerToaster, toast as sonner, type ExternalToast } from "sonner";
-import { CheckCircle2, Info, Loader2, TriangleAlert, XCircle } from "lucide-react";
+import { CheckCircle2, Info, Loader2, TriangleAlert, XCircle } from "./icons";
 import { ApiError } from "../lib/api";
 
 /**

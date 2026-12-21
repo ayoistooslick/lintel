@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Upload, XCircle } from "lucide-react";
+import { CheckCircle2, Upload, XCircle } from "./icons";
 import { api, ApiError, useApi, useJob } from "../lib/api";
 import { Button, Card } from "./ui";
 import { JobProgress } from "./JobProgress";

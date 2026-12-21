@@ -7,7 +7,7 @@ import {
   Server,
   ShieldCheck,
   Wrench,
-} from "lucide-react";
+} from "../components/icons";
 import { DiscordInvite } from "../components/DiscordInvite";
 import { SUPPORT_PAYMENT_URL } from "../shared/support";
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowUpRight, Clock } from "lucide-react";
+import { ArrowUpRight, Clock } from "./icons";
 
 /**
  * Free-plan tournament countdown.

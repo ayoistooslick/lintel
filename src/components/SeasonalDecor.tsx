@@ -1,5 +1,6 @@
-import { createElement, type CSSProperties } from "react";
+import type { CSSProperties } from "react";
 import { useSeasonalTheme } from "../lib/seasonal";
+import { ChristmasIcon } from "./icons/christmas/ChristmasIcon";
 
 const flakes = Array.from({ length: 42 }, (_, index) => ({
   id: index,
@@ -10,7 +11,6 @@ const flakes = Array.from({ length: 42 }, (_, index) => ({
   drift: `${((index * 29) % 150) - 75}px`,
   rotation: `${180 + ((index * 37) % 360)}deg`,
   opacity: 0.2 + ((index * 13) % 5) * 0.09,
-  glyph: index % 4 === 0 ? "✳" : index % 3 === 0 ? "❄" : "•",
 }));
 
 const bulbs = Array.from({ length: 13 }, (_, index) => ({
@@ -42,13 +42,12 @@ export function SeasonalDecor() {
               "--snow-rotation": flake.rotation,
             } as CSSProperties}
           >
-            {createElement("with-icon", {
-              name: "snowflake",
-              variant: "christmas",
-              size: flake.size,
-              color: "currentColor",
-              "aria-hidden": true,
-            })}
+            <ChristmasIcon
+              icon="Snowflake"
+              size="1em"
+              className="lintel-snowflake-glyph"
+              aria-hidden="true"
+            />
           </span>
         ))}
       </div>

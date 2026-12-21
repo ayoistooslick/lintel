@@ -11,7 +11,7 @@ import {
   ScrollText,
   Trophy,
   Users,
-} from "lucide-react";
+} from "../components/icons";
 import { api, useApi } from "../lib/api";
 import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorBanner, Field, Input, Spinner, StatusPill, TextArea } from "../components/ui";
 import type { InstanceDto } from "../shared/types";

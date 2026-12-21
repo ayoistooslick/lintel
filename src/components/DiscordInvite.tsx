@@ -1,4 +1,4 @@
-import { ArrowUpRight, MessagesSquare } from "lucide-react";
+import { ArrowUpRight, MessagesSquare } from "./icons";
 import { approvedDiscordLink, usePublicMeta } from "../lib/publicMeta";
 
 /**

@@ -85,8 +85,10 @@ describe("header branding and floating navigation", () => {
     expect(brand.textContent).toBe("intel");
     // The page title and description keep the product name Lintel.
     const html = readFileSync("index.html", "utf8");
-    expect(html).toContain("<title>Lintel | Tabbycat hosting, setup and maintenance</title>");
-    expect(html).toContain("content=\"Lintel hosts, sets up and maintains Tabbycat debate tournaments in one place.\"");
+    expect(html).toContain("<title>Lintel — Run your debate tournament, not the spreadsheet chaos</title>");
+    expect(html).toContain(
+      "content=\"Run your debate tournament with Lintel. Set up participants, publish matchups, track results and manage your tournament website in one place.\"",
+    );
   });
 
   it("keeps Lintel naming in other product-facing places", () => {
@@ -114,7 +116,7 @@ describe("header branding and floating navigation", () => {
   });
 
   it("replaces the hamburger with exactly three primary destinations and More", async () => {
-    renderShell();
+    renderShell("/dashboard");
     await waitFor(() => expect(screen.getByTestId("route")).toBeInTheDocument());
 
     expect(screen.queryByLabelText(/open navigation/i)).toBeNull();
@@ -127,8 +129,8 @@ describe("header branding and floating navigation", () => {
 
     const links = within(nav).getAllByRole("link");
     expect(links).toHaveLength(3);
-    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/", "/hosting", "/assistant"]);
-    expect(within(nav).getByRole("link", { name: /^Home$/ })).toHaveAttribute("aria-current", "page");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/dashboard", "/hosting", "/assistant"]);
+    expect(within(nav).getByRole("link", { name: /^Dashboard$/ })).toHaveAttribute("aria-current", "page");
     expect(within(nav).getByRole("link", { name: /^Tournaments$/ })).toHaveAttribute("href", "/hosting");
     expect(within(nav).getByRole("link", { name: /^Assistant$/ })).toHaveAttribute("href", "/assistant");
 
@@ -263,7 +265,7 @@ describe("header branding and floating navigation", () => {
     await waitFor(() => expect(screen.getByTestId("route")).toBeInTheDocument());
 
     const nav = screen.getByRole("navigation", { name: "Primary navigation" });
-    const home = within(nav).getByRole("link", { name: /^Home$/ });
+    const home = within(nav).getByRole("link", { name: /^Dashboard$/ });
     const more = within(nav).getByRole("button", { name: "More" });
     // Mobile stacks icon over label; desktop switches to a row.
     expect(home.className).toContain("flex-col");

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, FileUp, Plus, Settings2, Trash2, Users } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileUp, Plus, Settings2, Trash2, Users } from "./icons";
 import { api, ApiError, useApi } from "../lib/api";
 import { TournamentSettings } from "./TournamentSettings";
 import { ImportPanel } from "./ImportPanel";

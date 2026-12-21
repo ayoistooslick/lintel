@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { AlertTriangle, ArrowLeft, CheckCircle2, Copy, Eye, EyeOff, KeyRound, LayoutDashboard, LogIn, Power, RotateCw, Settings2, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, Copy, Eye, EyeOff, KeyRound, LayoutDashboard, LogIn, Power, RotateCw, Settings2, ShieldCheck, Trash2 } from "../components/icons";
 import { api, useApi } from "../lib/api";
 import { Button, Card, ConfirmDialog, ErrorBanner, KeyValue, Spinner, StatusPill, timeAgo } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";

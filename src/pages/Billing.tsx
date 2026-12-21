@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { CreditCard, ExternalLink, Loader2, RefreshCw } from "lucide-react";
+import { CreditCard, ExternalLink, Loader2, RefreshCw } from "../components/icons";
 import { useApi } from "../lib/api";
 import { api } from "../lib/api";
 import { Card, SubscriptionWarning } from "../components/ui";

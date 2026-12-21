@@ -1,6 +1,6 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
-import { RequireAuth, useAuth } from "./lib/auth";
+import { RequireAuth } from "./lib/auth";
 import { AuthPage } from "./pages/Auth";
 import { HomePage } from "./pages/Home";
 import { LandingPage } from "./pages/Landing";

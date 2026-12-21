@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Activity, CheckCircle2, Download, HardDriveDownload, HelpCircle, RefreshCw, ShieldCheck, TriangleAlert, XCircle } from "lucide-react";
+import { Activity, CheckCircle2, Download, HardDriveDownload, HelpCircle, RefreshCw, ShieldCheck, TriangleAlert, XCircle } from "../components/icons";
 import { api, ApiError, useApi } from "../lib/api";
 import {
   Badge,

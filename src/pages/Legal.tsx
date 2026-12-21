@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { ArrowLeft, FileText, ShieldCheck, Wallet } from "lucide-react";
+import { ArrowLeft, FileText, ShieldCheck, Wallet } from "../components/icons";
 import { LogoHorizontal } from "../components/Logo";
 import { SUPPORT_PAYMENT_URL } from "../shared/support";
 

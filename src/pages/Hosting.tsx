@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { ExternalLink, Plus } from "lucide-react";
+import { ExternalLink, Plus } from "../components/icons";
 import { api, useApi } from "../lib/api";
 import { Button, Card, EmptyState, ErrorBanner, Field, Input, Select, Spinner, StatusPill, timeAgo } from "../components/ui";
 import { JobProgress } from "../components/JobProgress";

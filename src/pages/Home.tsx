@@ -12,7 +12,7 @@ import {
   Play,
   RotateCcw,
   Sparkles,
-} from "lucide-react";
+} from "../components/icons";
 import { api, useApi, type InstanceDto, type JobDto } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useSubscription } from "../lib/subscription";

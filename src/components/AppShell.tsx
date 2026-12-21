@@ -14,7 +14,7 @@ import {
   Sparkles,
   Sun,
   Wrench,
-} from "lucide-react";
+} from "./icons";
 import { useAuth } from "../lib/auth";
 import { api } from "../lib/api";
 import { LogoHeader } from "./Logo";

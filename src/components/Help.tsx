@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { HelpCircle, Lightbulb, Play, X } from "lucide-react";
+import { HelpCircle, Lightbulb, Play, X } from "./icons";
 import { useTour, type TourContext, type TourId } from "../lib/tour";
 
 interface PageHelpContent {

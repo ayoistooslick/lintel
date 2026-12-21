@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { SYMBOL_H, SYMBOL_PATH, SYMBOL_W, WORDMARK_H, WORDMARK_PATH, WORDMARK_W } from "./logoPaths";
 
 const H_GAP = 26;
@@ -50,6 +51,7 @@ export function LogoHeader({ className = "text-xl" }: LogoProps) {
 
 /** Horizontal lockup for navigation: symbol beside the lintel wordmark. */
 export function LogoHorizontal({ className = "h-6 w-auto" }: LogoProps) {
+  const clipId = useId();
   return (
     <svg
       viewBox={`0 0 ${HORIZONTAL_W.toFixed(2)} ${WORDMARK_H}`}
@@ -62,12 +64,12 @@ export function LogoHorizontal({ className = "h-6 w-auto" }: LogoProps) {
         <path d={SYMBOL_PATH} />
       </g>
       <defs>
-        <clipPath id="lintel-horizontal-wordmark">
+        <clipPath id={clipId} clipPathUnits="userSpaceOnUse">
           <rect x={SYMBOL_W * SYMBOL_SCALE + H_GAP} y="0" width={INTEL_W} height={WORDMARK_H} />
         </clipPath>
       </defs>
       <g
-        clipPath="url(#lintel-horizontal-wordmark)"
+        clipPath={`url(#${clipId})`}
         transform={`translate(${(SYMBOL_W * SYMBOL_SCALE + H_GAP - WORDMARK_START_X).toFixed(2)} 0)`}
       >
         <path d={WORDMARK_PATH} />

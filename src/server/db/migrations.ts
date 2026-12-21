@@ -599,4 +599,25 @@ ALTER TABLE invitations
 CREATE INDEX IF NOT EXISTS idx_invitations_status ON invitations(used_at, revoked_at, expires_at);
 `,
   },
+  {
+    version: 11,
+    name: "retain_payment_records_after_account_deletion",
+    sql: `
+-- Financial payment records are kept for accounting and dispute handling after
+-- an account is deleted. The link to the account is removed (user_id becomes
+-- NULL) so the retained record carries no account identity.
+ALTER TABLE billing_payments ALTER COLUMN user_id DROP NOT NULL;
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'billing_payments_user_id_fkey'
+  ) THEN
+    ALTER TABLE billing_payments DROP CONSTRAINT billing_payments_user_id_fkey;
+  END IF;
+  ALTER TABLE billing_payments
+    ADD CONSTRAINT billing_payments_user_id_fkey
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL;
+END $$;
+`,
+  },
 ];

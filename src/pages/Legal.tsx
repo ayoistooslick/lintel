@@ -136,11 +136,12 @@ export function PrivacyPage() {
       <Section title="Retention and deletion">
         <p>Account and tournament metadata is kept while the account or tournament exists. Sessions end when you sign out, when you use “Sign out everywhere”, or when a password reset revokes them. Expired verification and reset tokens are unusable; old tokens are removed when new ones are issued and may be removed by routine cleanup.</p>
         <p>Free-plan tournaments are deleted automatically after their 48-hour lifetime, including their tournament database and files. Paid-plan tournaments do not expire while the plan is active. The deployment keeps verified backups according to its configured retention setting (30 by default). Deleted backups are removed from the configured object store.</p>
-        <p>To request access to, correction of, export of, or deletion of your account data, contact the operator using the channels above. Some records may be kept where required for security, fraud prevention, payment accounting or legal obligations.</p>
+        <p>You can download your account data and delete your account from the Account page. Deletion needs your current password and email confirmation, and stops any active paid subscription at Paystack first. It removes your profile, sessions, notifications, assistant history, tournament records, uploaded files, backups and stored tournament media. Live tournaments must be deleted before the account.</p>
+        <p>Some records cannot be removed immediately and are kept only where needed. Payment records are kept for accounting, refunds and dispute handling with the link to your account removed. Security audit rows are anonymized: the action and time remain, but your account id and email are cleared. Raw payment webhook bodies that contain your email or account id are deleted. For access, correction or other privacy requests, contact the operator using the channels above.</p>
       </Section>
 
       <Section title="Your choices and rights">
-        <p>You can update your name and timezone, change your password, manage notifications, sign out of all sessions, and request account deletion. Depending on where you live, you may also have rights to access, correct, delete, restrict or object to processing, and to complain to a privacy regulator. The operator will respond using the contact method you provide.</p>
+        <p>You can update your name and timezone, change your password, manage notifications, sign out of all sessions, download your account data, and delete your account. Depending on where you live, you may also have rights to access, correct, delete, restrict or object to processing, and to complain to a privacy regulator. The operator will respond using the contact method you provide.</p>
       </Section>
 
       <Section title="Security and changes">
@@ -229,7 +230,7 @@ export function TermsPage() {
       </Section>
 
       <Section title="Suspension and termination">
-        <p>We may suspend or terminate access when needed to protect the service, comply with law, investigate abuse, enforce these terms or resolve payment problems. Where practical, we will explain the reason and allow a chance to export data. You may stop using the service at any time and request deletion of your account.</p>
+        <p>We may suspend or terminate access when needed to protect the service, comply with law, investigate abuse, enforce these terms or resolve payment problems. Where practical, we will explain the reason and allow a chance to export data. You may stop using the service at any time and delete your account from the Account page.</p>
       </Section>
 
       <Section title="Intellectual property">
@@ -297,7 +298,7 @@ export function BillingPolicyPage() {
             </tbody>
           </table>
         </div>
-        <p>Paid plans are charged in Nigerian naira (NGN) by card through Paystack. USD billing code exists for a possible future international plan, but USD is not offered publicly and is shown as unavailable until a Paystack business is approved for USD settlement.</p>
+        <p>Paid plans are charged in Nigerian naira (NGN) by card through Paystack. Only the Free, Weekly and Monthly plans are offered. No other currency or plan is offered publicly.</p>
       </Section>
 
       <Section title="Renewal and cancellation">

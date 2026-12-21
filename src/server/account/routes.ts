@@ -2,7 +2,9 @@ import { z } from "zod";
 import type { Hono } from "hono";
 import { getDb, now } from "../db";
 import { hashPassword, verifyPassword } from "../lib/crypto";
-import { validationFailed } from "../lib/errors";
+import { unauthorized, validationFailed } from "../lib/errors";
+import { rateLimit } from "../lib/ratelimit";
+import { deleteAccount } from "./deletion";
 import { recordAudit } from "../lib/audit";
 import { clientIp, type AppEnv } from "../http/app";
 import { currentUser, parseBody, passwordSchema } from "../lib/guards";
@@ -24,6 +26,11 @@ const onboardingSchema = z.object({
   checklist: z.record(z.boolean()).optional(),
   tourState: z.record(z.unknown()).optional(),
   dismissedAt: z.number().int().nonnegative().nullable().optional(),
+});
+
+const deleteAccountSchema = z.object({
+  password: z.string().min(1, "Current password is required").max(200),
+  confirm: z.string().trim().min(1, "Type your account email address to confirm deletion").max(254),
 });
 
 function parseStoredObject<T>(value: unknown, fallback: T): T {
@@ -326,4 +333,36 @@ export function registerAccountRoutes(app: Hono<AppEnv>) {
     c.header("Set-Cookie", clearSessionCookie());
     return c.json({ ok: true });
   });
+
+  const deleteAccountHandler = async (c: any) => {
+    // Use the signed-in session directly: an unverified account must still be
+    // able to delete itself. Banned and disabled sessions never reach here.
+    const user = c.get("user") as UserRow | null;
+    if (!user) throw unauthorized();
+    const ip = clientIp(c);
+    const limited = rateLimit(`account-delete:${user.id}:${ip}`, 5, 15 * 60_000);
+    if (!limited.ok) {
+      c.header("Retry-After", String(limited.retryAfterSeconds));
+      return c.json({ error: { code: "rate_limited", message: "Too many deletion attempts. Try again later." } }, 429);
+    }
+    const body = parseBody(deleteAccountSchema, await c.req.json().catch(() => ({})));
+    const result = await deleteAccount(user, body);
+    c.header("Set-Cookie", clearSessionCookie());
+    return c.json({
+      ok: true,
+      deleted: true,
+      retained: {
+        payments: result.retainedPayments,
+        anonymizedAuditEvents: result.anonymizedAuditEvents,
+      },
+      removed: {
+        jobs: result.deletedJobs,
+        mediaObjects: result.mediaObjectsRemoved,
+        webhookEvents: result.webhookEventsDeleted,
+      },
+    });
+  };
+
+  app.delete("/api/account", deleteAccountHandler);
+  app.post("/api/account/delete", deleteAccountHandler);
 }

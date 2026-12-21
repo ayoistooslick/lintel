@@ -49,6 +49,9 @@ export function AccountPage() {
   const [newPassword, setNewPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [verifyBusy, setVerifyBusy] = useState(false);
+  const [confirmEmail, setConfirmEmail] = useState("");
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleting, setDeleting] = useState(false);
 
   const resendVerification = async () => {
     if (!user) return;
@@ -89,6 +92,27 @@ export function AccountPage() {
       setBusy(false);
     }
   };
+
+  const deleteAccount = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setDeleting(true);
+    try {
+      await api.del("/api/account", { password: deletePassword, confirm: confirmEmail });
+      setUser(null);
+      toast.success("Your account and personal data were deleted.");
+      navigate("/auth");
+    } catch (err) {
+      reportActionError(
+        err,
+        "Your account could not be deleted. Check your password and email confirmation, then try again.",
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const emailConfirmed = Boolean(user && confirmEmail.trim().toLowerCase() === user.email.toLowerCase());
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
@@ -206,15 +230,40 @@ export function AccountPage() {
             Download account data
           </Button>
           <p className="text-xs leading-relaxed text-haze">
-            To request deletion, email{" "}
-            <a
-              className="text-signal hover:underline"
-              href={`mailto:davidayodele847@gmail.com?subject=${encodeURIComponent("Lintel account deletion request")}&body=${encodeURIComponent(`Please delete the Lintel account associated with ${user?.email ?? "my email address"}. I understand payment, security and legally required records may need to be retained.`)}`}
-            >
-              davidayodele847@gmail.com
-            </a>
-            . Requests are reviewed manually so active payments, tournament backups and required records are handled safely.
+            You can delete your account yourself below. Delete any live tournaments first. An active paid plan is
+            cancelled at Paystack before deletion starts.
           </p>
+        </div>
+      </Card>
+
+      <Card title="Delete account">
+        <div className="space-y-3">
+          <p className="text-sm leading-relaxed text-haze">
+            Deleting your account removes your profile, sessions, notifications, assistant history, tournament records,
+            uploads and backups. Live tournaments must be deleted first. Payment records are kept for accounting with
+            the link to your account removed, and security audit rows are anonymized.
+          </p>
+          <form onSubmit={deleteAccount} className="space-y-4">
+            <Field label="Confirm your email" hint={`Type ${user?.email ?? "your email address"} to confirm.`}>
+              <Input
+                value={confirmEmail}
+                onChange={(e) => setConfirmEmail(e.target.value)}
+                autoComplete="off"
+                required
+              />
+            </Field>
+            <Field label="Current password (confirm deletion)">
+              <PasswordInput
+                value={deletePassword}
+                onChange={(e) => setDeletePassword(e.target.value)}
+                autoComplete="current-password"
+                required
+              />
+            </Field>
+            <Button type="submit" variant="danger" disabled={deleting || !emailConfirmed || deletePassword.length === 0}>
+              {deleting ? "Deleting account…" : "Delete my account"}
+            </Button>
+          </form>
         </div>
       </Card>
 

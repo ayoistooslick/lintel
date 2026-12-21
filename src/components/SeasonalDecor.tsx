@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { createElement, type CSSProperties } from "react";
 import { useSeasonalTheme } from "../lib/seasonal";
 
 const flakes = Array.from({ length: 42 }, (_, index) => ({
@@ -42,7 +42,13 @@ export function SeasonalDecor() {
               "--snow-rotation": flake.rotation,
             } as CSSProperties}
           >
-            {flake.glyph}
+            {createElement("with-icon", {
+              name: "snowflake",
+              variant: "christmas",
+              size: flake.size,
+              color: "currentColor",
+              "aria-hidden": true,
+            })}
           </span>
         ))}
       </div>

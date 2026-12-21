@@ -18,15 +18,15 @@ function SignatureMark() {
     <g>
       <path d={SYMBOL_PATH} />
       {christmas && (
-        <g aria-hidden="true">
-          <path d="M 17 66 C 36 22 91 -1 151 13 C 133 31 128 49 137 68 C 101 53 56 55 17 76 Z" fill="#C9363D" />
-          <path d="M 34 52 C 57 26 96 13 132 18 C 115 31 107 44 108 58 C 83 48 56 49 34 59 Z" fill="#E65A5E" opacity=".72" />
-          <path d="M 12 65 C 53 44 104 45 151 63 L 144 89 C 102 70 57 72 19 90 Z" fill="#FFF8EB" />
-          <path d="M 20 66 C 59 49 106 51 144 66" stroke="#E8DED0" strokeWidth="4" strokeLinecap="round" />
-          <path d="M 27 76 C 62 62 105 63 137 76" stroke="#FFFFFF" strokeOpacity=".65" strokeWidth="3" strokeLinecap="round" />
-          <circle cx="158" cy="14" r="13" fill="#FFF8EB" />
-          <circle cx="158" cy="14" r="7" fill="#FFFFFF" />
-        </g>
+        <image
+          href="/logo/lintel-christmas-hat.svg"
+          x="0"
+          y="-14"
+          width="170"
+          height="156"
+          preserveAspectRatio="xMidYMid meet"
+          aria-hidden="true"
+        />
       )}
     </g>
   );

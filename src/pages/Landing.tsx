@@ -91,7 +91,7 @@ export function LandingPage() {
           </div>
           <div className="flex items-center gap-3">
             <Link to="/auth" className="hidden px-3 py-2 text-sm text-white/65 transition hover:text-white sm:inline-flex">Sign in</Link>
-            <Link to="/auth?mode=register&returnTo=%2Fhosting" className="inline-flex items-center gap-2 rounded-lg bg-[#B8F36B] px-4 py-2.5 text-sm font-semibold text-[#111] transition hover:bg-[#c8f88a]">Get started <ArrowRight className="h-4 w-4" /></Link>
+            <Link to="/auth?mode=register" className="inline-flex items-center gap-2 rounded-lg bg-[#B8F36B] px-4 py-2.5 text-sm font-semibold text-[#111] transition hover:bg-[#c8f88a]">Get started <ArrowRight className="h-4 w-4" /></Link>
           </div>
         </nav>
       </header>
@@ -104,7 +104,7 @@ export function LandingPage() {
             <h1 className="font-display text-[clamp(2.8rem,6vw,5.5rem)] font-semibold leading-[.98] tracking-[-.065em]">Run your debate tournament. <span className="text-[#B8F36B]">Not the spreadsheet chaos.</span></h1>
             <p className="mt-7 max-w-lg text-base leading-7 text-white/55 sm:text-lg sm:leading-8">Lintel gives debate organisers one place to set up a tournament, manage participants, publish matchups and track results. Your tournament gets its own website, too.</p>
             <div className="mt-9 flex flex-wrap items-center gap-4">
-              <Link to="/auth?mode=register&returnTo=%2Fhosting" className="inline-flex items-center gap-2 rounded-lg bg-[#B8F36B] px-5 py-3.5 text-sm font-semibold text-[#111] transition hover:-translate-y-0.5 hover:bg-[#c8f88a]">Create your first tournament <ArrowRight className="h-4 w-4" /></Link>
+              <Link to="/auth?mode=register" className="inline-flex items-center gap-2 rounded-lg bg-[#B8F36B] px-5 py-3.5 text-sm font-semibold text-[#111] transition hover:-translate-y-0.5 hover:bg-[#c8f88a]">Create your first tournament <ArrowRight className="h-4 w-4" /></Link>
               <Link to="/pricing" className="text-sm text-white/55 underline decoration-white/20 underline-offset-4 transition hover:text-white">See plans</Link>
             </div>
             <div className="mt-8 flex flex-wrap gap-x-5 gap-y-2 text-xs text-white/40">
@@ -159,7 +159,7 @@ export function LandingPage() {
       <section className="px-5 pb-24 sm:px-8 lg:px-12">
         <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-8 rounded-3xl border border-[#B8F36B]/20 bg-[#B8F36B]/[.07] p-8 sm:p-12 md:flex-row md:items-center">
           <div className="max-w-xl"><div className="text-xs font-semibold tracking-[.18em] text-[#B8F36B]">READY WHEN YOU ARE</div><h2 className="mt-4 text-3xl font-semibold tracking-tight sm:text-4xl">Your next tournament deserves a better control room.</h2><p className="mt-4 text-sm leading-6 text-white/50">Create an account, set up your tournament and take it from there.</p></div>
-          <Link to="/auth?mode=register&returnTo=%2Fhosting" className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[#B8F36B] px-5 py-3.5 text-sm font-semibold text-[#111] transition hover:bg-[#c8f88a]">Get started <ArrowRight className="h-4 w-4" /></Link>
+          <Link to="/auth?mode=register" className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[#B8F36B] px-5 py-3.5 text-sm font-semibold text-[#111] transition hover:bg-[#c8f88a]">Get started <ArrowRight className="h-4 w-4" /></Link>
         </div>
       </section>
 

@@ -61,7 +61,15 @@ export function LogoHorizontal({ className = "h-6 w-auto" }: LogoProps) {
       <g transform={`scale(${SYMBOL_SCALE.toFixed(4)})`}>
         <path d={SYMBOL_PATH} />
       </g>
-      <g transform={`translate(${(SYMBOL_W * SYMBOL_SCALE + H_GAP - WORDMARK_START_X).toFixed(2)} 0)`}>
+      <defs>
+        <clipPath id="lintel-horizontal-wordmark">
+          <rect x={SYMBOL_W * SYMBOL_SCALE + H_GAP} y="0" width={INTEL_W} height={WORDMARK_H} />
+        </clipPath>
+      </defs>
+      <g
+        clipPath="url(#lintel-horizontal-wordmark)"
+        transform={`translate(${(SYMBOL_W * SYMBOL_SCALE + H_GAP - WORDMARK_START_X).toFixed(2)} 0)`}
+      >
         <path d={WORDMARK_PATH} />
       </g>
     </svg>

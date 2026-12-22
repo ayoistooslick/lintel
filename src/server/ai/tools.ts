@@ -259,15 +259,36 @@ async function createTournament(userId: string, args: Record<string, unknown>): 
     payload: { instanceId: instance.id },
     priority: 50,
     idempotencyKey: `deploy:${instance.id}`,
+  }).catch(async (err) => {
+    const message = `The tournament was recorded, but its deployment could not be queued: ${err instanceof Error ? err.message : String(err)}`;
+    await updateInstance(instance.id, {
+      status: "failed",
+      last_error: message,
+      health_status: "unhealthy",
+      health_message: message,
+    }).catch(() => undefined);
+    throw new ToolError(message);
   });
   await updateInstance(instance.id, { deploy_job_id: job.id, status: "deploying" });
   const deployed = await waitForJob(job.id, 300_000, false);
   const dto = toInstanceDto((await getInstance(instance.id))!);
+  if (deployed.status === "failed" || deployed.status === "canceled" || dto.status === "failed") {
+    const stage = dto.deployStage.label ? ` (${dto.deployStage.label})` : "";
+    throw new ToolError(
+      `"${name}" could not be deployed${stage}: ${dto.lastError ?? deployed.error ?? "the deployment stopped before it finished"}. ` +
+        `The failed tournament record (id: ${instance.id}) is not running at ${config.baseUrl}/t/${slug}/. ` +
+        "Fix the problem and redeploy it from the Hosting page.",
+    );
+  }
+  if (deployed.status === "succeeded" && dto.status === "running") {
+    return {
+      text: `${name} was created and is running. id: ${instance.id}, address: ${config.baseUrl}/t/${slug}/. It starts empty: no teams, speakers or venues yet. Add them from the Setup page, open Tabbycat to add them there, or attach a CSV here and ask me to import it.`,
+    };
+  }
   return {
     text:
-      deployed.status === "succeeded"
-        ? `${name} was created and is running. id: ${instance.id}, address: ${config.baseUrl}/t/${slug}/. It starts empty: no teams, speakers or venues yet. Add them from the Setup page, open Tabbycat to add them there, or attach a CSV here and ask me to import it.`
-        : `${name} was created but is still deploying (status ${dto.status}; the deployment job is ${deployed.status}). id: ${instance.id}. Watch it on the Hosting page${dto.lastError ? `; last error: ${dto.lastError}` : ""}.`,
+      `${name} is still being deployed (status ${dto.status}; the deployment job is ${deployed.status}; checked for 5 minutes). ` +
+      `id: ${instance.id}. It is not ready yet; watch it on the Hosting page${dto.lastError ? `; last error: ${dto.lastError}` : ""}.`,
   };
 }
 

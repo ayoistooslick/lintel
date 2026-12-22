@@ -1,6 +1,7 @@
 import { runCommand } from "./exec";
 import { config } from "../config";
 import { ensurePostgresReady, pgHost, pgPort } from "./postgres";
+import { bundleRoot, bundledVenvDir, checkBundledRelease } from "./prepare";
 
 export interface Prerequisite {
   name: string;
@@ -26,6 +27,22 @@ export async function checkPrerequisites(force = false): Promise<Prerequisite[]>
     ok: py !== null && py.code === 0,
     detail: py && py.code === 0 ? py.stdout.trim() : `uv could not find Python ${config.pythonVersion} (it is downloaded on demand)`,
   });
+
+  // When the image bundles Tabbycat, report whether this service user can
+  // really execute its Python interpreter and Gunicorn. This catches broken
+  // permissions before a deployment fails later at migrations.
+  if (bundleRoot() !== "") {
+    for (const version of config.tabbycatVersions) {
+      const check = checkBundledRelease(version);
+      items.push({
+        name: `Tabbycat ${version} runtime`,
+        ok: check.ok,
+        detail: check.ok
+          ? `Bundled code, Python interpreter and Gunicorn are ready in ${bundledVenvDir(version)}`
+          : check.reason ?? `The bundled Tabbycat ${version} release is not usable`,
+      });
+    }
+  }
 
   // Lintel's own metadata lives in a local SQLite file, so the app process can
   // run with no PostgreSQL at all. Tabbycat does require PostgreSQL, so the

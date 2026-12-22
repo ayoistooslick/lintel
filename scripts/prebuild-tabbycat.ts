@@ -12,7 +12,7 @@
  * Usage: bun scripts/prebuild-tabbycat.ts [v2.12.1 ...]
  * Output: $LINTEL_TABBYCAT_BUNDLE_DIR/<version>/{code,venv,bundle.json}
  */
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const repoUrl = process.env.LINTEL_TABBYCAT_REPO ?? "https://github.com/TabbycatDebate/tabbycat.git";
@@ -100,8 +100,20 @@ async function buildVersion(version: string): Promise<void> {
     }
   }
 
-  log(`Creating Python ${python} environment`);
-  await run(["uv", "venv", "--python", python, venv], base);
+  log(`Creating Python ${python} environment (uv-managed, shared install directory)`);
+  await run(["uv", "venv", "--managed-python", "--python", python, venv], base);
+  const pythonBin = path.join(venv, "bin", "python");
+  const resolvedPython = realpathSync(pythonBin);
+  log(`Python interpreter resolves to ${resolvedPython}`);
+  // The image is built as root but runs as the unprivileged lintel user. A
+  // managed Python downloaded into /root creates a venv symlink that the
+  // service user cannot execute; fail the image build instead of shipping it.
+  if (resolvedPython === "/root" || resolvedPython.startsWith("/root/")) {
+    throw new Error(
+      `The Tabbycat virtualenv Python resolves inside /root (${resolvedPython}). ` +
+        "Set UV_PYTHON_INSTALL_DIR to a shared directory such as /opt/uv-python before building.",
+    );
+  }
 
   log("Exporting locked Python dependencies");
   const requirements = await run(["uvx", "--from", "pipenv", "pipenv", "requirements"], code);

@@ -159,6 +159,17 @@ export function registerInstanceRoutes(app: Hono<AppEnv>) {
       payload: { instanceId: instance.id },
       priority: 50,
       idempotencyKey: `deploy:${instance.id}`,
+    }).catch(async (err) => {
+      // Never leave the row looking pending with no job behind it: record the
+      // truthful failed state and let the caller see the error.
+      const message = `The tournament was recorded, but its deployment could not be queued: ${err instanceof Error ? err.message : String(err)}`;
+      await updateInstance(instance.id, {
+        status: "failed",
+        last_error: message,
+        health_status: "unhealthy",
+        health_message: message,
+      }).catch(() => undefined);
+      throw err;
     });
     await updateInstance(instance.id, { deploy_job_id: job.id, status: "deploying" });
     recordAudit({

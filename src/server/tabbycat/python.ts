@@ -96,6 +96,12 @@ export function describeInstanceFailure(raw: string): string {
   if (/timed out/i.test(raw)) {
     return "Waiting for the tournament took too long and was stopped. Try again, and redeploy the instance if it keeps happening.";
   }
+  if (/EACCES|permission denied/i.test(raw) && /python|gunicorn|posix_spawn/i.test(raw)) {
+    return (
+      "This tournament's Tabbycat interpreter cannot be executed by the Lintel service user. " +
+      "The server image or its permissions need fixing; rebuilding the Docker image usually resolves it."
+    );
+  }
   if (/no such file or directory.*python|ENOENT/i.test(raw)) {
     return "This tournament has no working Tabbycat environment yet. Deploy or redeploy it first.";
   }

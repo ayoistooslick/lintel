@@ -1,5 +1,15 @@
 import path from "node:path";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { config } from "../config";
 import { runCommand, runCommandOrThrow } from "./exec";
 
@@ -38,15 +48,77 @@ export function bundledVenvDir(version: string): string {
   return path.join(bundleRoot(), version, "venv");
 }
 
-/** A bundled release is complete only when code, built assets and venv exist. */
+export interface BundledReleaseCheck {
+  ok: boolean;
+  reason?: string;
+}
+
+/**
+ * Check the bundled release this service user can actually run.
+ *
+ * Existence alone is not enough: a Python symlink whose target is under /root,
+ * or a venv whose parent directory is not traversable, passes an existsSync()
+ * check and then fails later with a bare
+ * `EACCES: permission denied, posix_spawn '<python>'` during migrations.
+ * Checking realpath and X_OK here lets deployment reject the image before any
+ * database work and tell the operator what is wrong.
+ */
+export function checkBundledRelease(version: string): BundledReleaseCheck {
+  if (bundleRoot() === "") {
+    return { ok: false, reason: "LINTEL_TABBYCAT_BUNDLE_DIR is not set." };
+  }
+  const code = bundledCodeDir(version);
+  const venv = bundledVenvDir(version);
+  const required = [
+    path.join(code, "tabbycat", "manage.py"),
+    path.join(code, "tabbycat", "static", "vue", "js", "app.js"),
+    path.join(venv, "bin", "python"),
+    path.join(venv, "bin", "gunicorn"),
+  ];
+  const missing = required.find((file) => !existsSync(file));
+  if (missing) {
+    return {
+      ok: false,
+      reason: `The bundled Tabbycat ${version} release is incomplete: ${missing} is missing.`,
+    };
+  }
+
+  for (const [label, executable] of [
+    ["Python interpreter", path.join(venv, "bin", "python")],
+    ["Gunicorn", path.join(venv, "bin", "gunicorn")],
+  ] as const) {
+    const id = typeof process.getuid === "function" ? process.getuid() : "unknown";
+    let resolved = executable;
+    try {
+      resolved = realpathSync(executable);
+      if (resolved === "/root" || resolved.startsWith("/root/")) {
+        return {
+          ok: false,
+          reason:
+            `The bundled Tabbycat ${version} ${label} resolves inside /root (${resolved}), ` +
+            `which the unprivileged service user (uid ${id}) cannot execute: ${executable}. ` +
+            "Install the managed Python under a shared path such as /opt/uv-python and rebuild the container image.",
+        };
+      }
+      accessSync(executable, constants.X_OK);
+      accessSync(executable, constants.R_OK);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        reason:
+          `The bundled Tabbycat ${version} ${label} cannot be executed by the service user ` +
+          `(uid ${id}): ${executable}${resolved !== executable ? ` -> ${resolved}` : ""} (${detail}). ` +
+          "Check its permissions and every parent directory, then rebuild the container image.",
+      };
+    }
+  }
+  return { ok: true };
+}
+
+/** A bundled release is complete only when code, built assets and runnable tools exist. */
 export function isVersionBundled(version: string): boolean {
-  if (bundleRoot() === "") return false;
-  return (
-    existsSync(path.join(bundledCodeDir(version), "tabbycat", "manage.py")) &&
-    existsSync(path.join(bundledCodeDir(version), "tabbycat", "static", "vue", "js", "app.js")) &&
-    existsSync(path.join(bundledVenvDir(version), "bin", "python")) &&
-    existsSync(path.join(bundledVenvDir(version), "bin", "gunicorn"))
-  );
+  return checkBundledRelease(version).ok;
 }
 
 /**
@@ -123,15 +195,20 @@ export async function ensureVersionReady(version: string, emit: Emit): Promise<v
   }
   // Hosted deployments carry the release prebuilt in the image. Seeding it is
   // the normal path: no git, no npm, no Python install and no large heap.
-  if (isVersionBundled(version) && !isVersionReady(version)) {
-    seedFromBundle(version, emit);
+  if (bundleRoot() !== "") {
+    const bundled = checkBundledRelease(version);
+    if (!bundled.ok) {
+      throw new Error(
+        `${bundled.reason} Rebuild the container image so the release is prebuilt; ` +
+          "building it at runtime would exceed the available memory.",
+      );
+    }
+    if (!isVersionReady(version)) {
+      seedFromBundle(version, emit);
+      return;
+    }
+    emit(`Tabbycat ${version} is already prepared in the cache`, { step: "cache" });
     return;
-  }
-  if (bundleRoot() !== "" && !isVersionBundled(version)) {
-    throw new Error(
-      `LINTEL_TABBYCAT_BUNDLE_DIR is set, but Tabbycat ${version} was not found in it. ` +
-        `Rebuild the container image so the release is prebuilt; building it at runtime would exceed the available memory.`,
-    );
   }
   if (isVersionReady(version)) {
     emit(`Tabbycat ${version} is already prepared in the cache`, { step: "cache" });

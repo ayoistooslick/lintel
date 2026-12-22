@@ -93,6 +93,171 @@ jobs:
           # such as transaction_timeout that a PostgreSQL 16 server rejects.
           /usr/lib/postgresql/16/bin/psql --version
           PATH="/usr/lib/postgresql/16/bin:$PATH" bun run test:e2e
+          # The tournament creation test runs in its own process because other
+          # E2E files replace the Tabbycat runtime with module mocks.
+          PATH="/usr/lib/postgresql/16/bin:$PATH" bun run test:creation
 
       - name: Build production frontend
         run: bun run build
+
+  docker:
+    name: Build Docker image and verify a real tournament
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: lintel_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d lintel_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build production Docker image
+        run: docker build -t lintel:ci .
+
+      - name: Verify the Tabbycat runtime as the service user and an arbitrary UID
+        run: |
+          set -eux
+          docker run --rm --entrypoint /bin/sh lintel:ci -c '
+            set -eu
+            id
+            python=/opt/lintel-tabbycat/v2.12.1/venv/bin/python
+            gunicorn=/opt/lintel-tabbycat/v2.12.1/venv/bin/gunicorn
+            test -r "$python" && test -x "$python"
+            test -r "$gunicorn" && test -x "$gunicorn"
+            target=$(readlink -f "$python")
+            case "$target" in /opt/uv-python/*) ;; *) echo "unexpected Tabbycat Python target: $target" >&2; exit 1;; esac
+            "$python" -c "import django; print(\"Django\", django.get_version())"
+            "$gunicorn" --version
+          '
+          docker run --rm --user 1000:1000 -e HOME=/tmp --entrypoint /bin/sh lintel:ci -c '
+            set -eu
+            python=/opt/lintel-tabbycat/v2.12.1/venv/bin/python
+            gunicorn=/opt/lintel-tabbycat/v2.12.1/venv/bin/gunicorn
+            "$python" -c "import django; print(\"Django\", django.get_version())"
+            "$gunicorn" --version
+          '
+
+      - name: Create a real tournament in the running image
+        env:
+          SMOKE_SLUG: ci-deploy-smoke
+        run: |
+          set -euo pipefail
+          docker rm -f lintel-smoke >/dev/null 2>&1 || true
+          docker run -d --name lintel-smoke --network host \
+            -e PORT=3100 \
+            -e LINTEL_DATA_DIR=/tmp/lintel \
+            -e LINTEL_BASE_URL=http://127.0.0.1:3100 \
+            -e LINTEL_TOURNAMENT_DOMAIN=lintel.goldens.dev \
+            -e LINTEL_SECRET_KEY=ci-docker-smoke-secret-key-0123456789 \
+            -e LINTEL_APP_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/lintel_test \
+            -e LINTEL_APP_DATABASE_URL_DIRECT=postgres://postgres:postgres@127.0.0.1:5432/lintel_test \
+            -e LINTEL_STORAGE_DRIVER=local \
+            -e LINTEL_ALLOW_LOCAL_STORAGE=1 \
+            -e LINTEL_PG_HOST=127.0.0.1 \
+            -e LINTEL_PG_PORT=5432 \
+            -e LINTEL_PG_USER=postgres \
+            -e LINTEL_PG_PASSWORD=postgres \
+            -e LINTEL_PG_CREATE_ROLE=false \
+            -e LINTEL_PG_ADMIN_USER=postgres \
+            -e LINTEL_PG_ADMIN_HOST=127.0.0.1 \
+            -e LINTEL_PG_ADMIN_PORT=5432 \
+            -e LINTEL_PG_ADMIN_PASSWORD=postgres \
+            -e LINTEL_PG_ADMIN_DB=postgres \
+            -e LINTEL_ADMIN_EMAIL=smoke@lintel.test \
+            -e LINTEL_ADMIN_PASSWORD=smoke-password-123 \
+            -e LINTEL_MAX_INSTANCES=1 \
+            -e LINTEL_JOB_CONCURRENCY=1 \
+            -e LINTEL_TABBYCAT_WORKERS=1 \
+            -e LINTEL_SCHEDULER_ENABLED=false \
+            lintel:ci
+          cleanup() {
+            docker logs lintel-smoke 2>&1 | tail -200 || true
+            docker rm -f lintel-smoke >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          ready=""
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:3100/api/health" >/tmp/health.json 2>/dev/null; then
+              ready=1
+              break
+            fi
+            if ! docker ps --format '{{.Names}}' | grep -qx lintel-smoke; then
+              echo "The Lintel container exited before becoming healthy" >&2
+              docker logs lintel-smoke
+              exit 1
+            fi
+            sleep 2
+          done
+          test -n "$ready"
+          cat /tmp/health.json
+          curl -fsS "http://127.0.0.1:3100/api/health/ready"
+
+          curl -fsS -c /tmp/cookies.txt -X POST "http://127.0.0.1:3100/api/auth/login" \
+            -H 'Content-Type: application/json' \
+            -d '{"email":"smoke@lintel.test","password":"smoke-password-123"}' >/tmp/login.json
+          curl -fsS -b /tmp/cookies.txt -X POST "http://127.0.0.1:3100/api/instances" \
+            -H 'Content-Type: application/json' \
+            -d "{\"name\":\"CI Deploy Smoke\",\"slug\":\"${SMOKE_SLUG}\",\"rounds\":3}" >/tmp/create.json
+          cat /tmp/create.json
+          INSTANCE_ID=$(python3 -c 'import json; print(json.load(open("/tmp/create.json"))["instance"]["id"])')
+          JOB_ID=$(python3 -c 'import json; print(json.load(open("/tmp/create.json"))["job"]["id"])')
+
+          status=""
+          after=0
+          for i in $(seq 1 144); do
+            curl -fsS -b /tmp/cookies.txt "http://127.0.0.1:3100/api/jobs/${JOB_ID}?after=${after}" >/tmp/job.json
+            status=$(python3 -c 'import json; print(json.load(open("/tmp/job.json"))["job"]["status"])')
+            after=$(python3 -c 'import json; print(json.load(open("/tmp/job.json")).get("nextCursor", 0))')
+            if [ "$status" = "succeeded" ] || [ "$status" = "failed" ] || [ "$status" = "canceled" ]; then
+              break
+            fi
+            sleep 5
+          done
+          echo "Deployment job status: $status"
+          python3 - <<'PY'
+          import json
+          data = json.load(open("/tmp/job.json"))
+          print("Job error:", data.get("job", {}).get("error"))
+          for event in data.get("events", []):
+              print(event.get("level"), event.get("step"), event.get("message"))
+          PY
+          test "$status" = "succeeded"
+
+          curl -fsS -b /tmp/cookies.txt "http://127.0.0.1:3100/api/instances/${INSTANCE_ID}/diagnostics" >/tmp/diagnostics.json
+          python3 - <<'PY'
+          import json, sys
+          payload = json.load(open("/tmp/diagnostics.json"))
+          report = payload.get("report", payload)
+          print("Diagnostics:", report.get("status"), report.get("summary"))
+          failing = []
+          for check in report.get("checks", []):
+              print(" ", check.get("status"), check.get("id"), check.get("detail"))
+              if check.get("status") == "failing":
+                  failing.append(check)
+          if failing:
+              raise SystemExit("Failing diagnostics: " + ", ".join(c.get("id", "?") for c in failing))
+          PY
+
+          curl -fsS -b /tmp/cookies.txt -X PATCH "http://127.0.0.1:3100/api/instances/${INSTANCE_ID}" \
+            -H 'Content-Type: application/json' -d '{"isPublic":true}' >/tmp/patch.json
+          curl -fsS -H "Host: ${SMOKE_SLUG}.lintel.goldens.dev" "http://127.0.0.1:3100/" >/tmp/subdomain.html
+          grep -q 'id="pageTitle"' /tmp/subdomain.html
+          grep -qi 'tabbycat' /tmp/subdomain.html
+          curl -fsS -H "Host: ${SMOKE_SLUG}.lintel.goldens.dev" "http://127.0.0.1:3100/accounts/login/" >/tmp/subdomain-login.html
+          grep -qi 'tabbycat' /tmp/subdomain-login.html
+          echo "Docker smoke test passed: ${SMOKE_SLUG} served through ${SMOKE_SLUG}.lintel.goldens.dev"

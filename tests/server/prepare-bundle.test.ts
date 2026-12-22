@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { config } from "../../src/server/config";
@@ -27,6 +36,8 @@ function fakeBundle(root: string): void {
   writeFileSync(path.join(code, "tabbycat", "static", "js", "vendor", "jquery.js"), "// jquery\n");
   writeFileSync(path.join(venv, "bin", "python"), "#!/bin/sh\n");
   writeFileSync(path.join(venv, "bin", "gunicorn"), "#!/bin/sh\n");
+  chmodSync(path.join(venv, "bin", "python"), 0o755);
+  chmodSync(path.join(venv, "bin", "gunicorn"), 0o755);
   // node_modules must never be copied into the runtime cache.
   mkdirSync(path.join(code, "node_modules", "vite"), { recursive: true });
   writeFileSync(path.join(code, "node_modules", "vite", "index.js"), "// large\n");
@@ -69,6 +80,22 @@ describe("prebuilt Tabbycat release", () => {
     const root = process.env.LINTEL_TABBYCAT_BUNDLE_DIR!;
     rmSync(path.join(root, version, "venv", "bin", "python"), { force: true });
     expect(isVersionBundled(version)).toBe(false);
+  });
+
+  test("a bundle whose Python is not executable is refused before deployment", async () => {
+    const root = process.env.LINTEL_TABBYCAT_BUNDLE_DIR!;
+    chmodSync(path.join(root, version, "venv", "bin", "python"), 0o644);
+    expect(isVersionBundled(version)).toBe(false);
+    await expect(ensureVersionReady(version, () => undefined)).rejects.toThrow(/cannot be executed|Rebuild the container image/i);
+  });
+
+  test("a bundle whose Python symlink cannot be reached, such as one under /root, is refused", async () => {
+    const root = process.env.LINTEL_TABBYCAT_BUNDLE_DIR!;
+    const python = path.join(root, version, "venv", "bin", "python");
+    rmSync(python, { force: true });
+    symlinkSync("/root/.local/share/uv/python/cpython-3.11-linux-x86_64-gnu/bin/python3.11", python);
+    expect(isVersionBundled(version)).toBe(false);
+    await expect(ensureVersionReady(version, () => undefined)).rejects.toThrow(/cannot be executed|\/root|Rebuild the container image/i);
   });
 
   test("an incomplete bundle is refused instead of triggering a runtime build", async () => {

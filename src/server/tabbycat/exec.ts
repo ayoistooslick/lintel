@@ -87,6 +87,22 @@ export function runCommand(command: string, args: string[], opts: RunOptions = {
     }
     child.on("error", (err) => {
       if (timer) clearTimeout(timer);
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EACCES" || code === "ENOENT") {
+        // Include the working directory: posix_spawn reports EACCES for an
+        // inaccessible interpreter *or* an inaccessible cwd, so the bare error
+        // does not tell an operator which one to fix.
+        const where = opts.cwd ? ` in ${opts.cwd}` : "";
+        reject(
+          new Error(
+            `Could not start ${command}${where}: ${err.message}` +
+              (code === "EACCES"
+                ? " (check that the executable and every parent directory are readable and traversable by the Lintel service user)"
+                : ""),
+          ),
+        );
+        return;
+      }
       reject(err);
     });
     child.on("close", (code) => {

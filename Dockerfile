@@ -11,6 +11,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LINTEL_DATA_DIR=/var/lib/lintel \
     LINTEL_TABBYCAT_BUNDLE_DIR=/opt/lintel-tabbycat \
     UV_PYTHON_INSTALL_DIR=/opt/uv-python \
+    UV_MANAGED_PYTHON=1 \
     PORT=3000
 
 RUN apt-get update \
@@ -57,7 +58,7 @@ RUN groupadd --system lintel \
 # Tabbycat's Vue front end and Python environment are compiled here, once.
 # The managed Python installation is deliberately pinned to /opt/uv-python
 # above; the venv's interpreter symlink must never point into /root/.local.
-RUN bun scripts/prebuild-tabbycat.ts
+RUN umask 022 && bun scripts/prebuild-tabbycat.ts && chmod 0755 /opt/uv-python /opt/lintel-tabbycat
 
 ENV HOME=/var/lib/lintel
 USER lintel
@@ -67,10 +68,13 @@ USER lintel
 RUN set -eu; \
     python_bin=/opt/lintel-tabbycat/v2.12.1/venv/bin/python; \
     gunicorn_bin=/opt/lintel-tabbycat/v2.12.1/venv/bin/gunicorn; \
-    test -x "$python_bin"; \
-    test -x "$gunicorn_bin"; \
+    test -r /opt/lintel-tabbycat/v2.12.1/code/tabbycat/manage.py; \
+    test -r /opt/lintel-tabbycat/v2.12.1/code/tabbycat/static/vue/js/app.js; \
+    test -r "$python_bin" && test -x "$python_bin"; \
+    test -r "$gunicorn_bin" && test -x "$gunicorn_bin"; \
     python_target="$(readlink -f "$python_bin")"; \
     case "$python_target" in /root/*) echo "Tabbycat Python resolves inside /root: $python_target" >&2; exit 1 ;; esac; \
+    case "$python_target" in /opt/uv-python/*) ;; *) echo "Tabbycat Python must resolve inside /opt/uv-python, got: $python_target" >&2; exit 1 ;; esac; \
     "$python_bin" -c 'import django; print("Django", django.get_version())'; \
     "$gunicorn_bin" --version
 

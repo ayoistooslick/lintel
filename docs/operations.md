@@ -134,9 +134,15 @@ a test cluster is configured (`LINTEL_PG_HOST`, `LINTEL_PG_ADMIN_USER`,
 otherwise they report as skipped. Keep `psql`, `pg_dump` and `pg_restore` at the
 same major version as the tournament PostgreSQL server: a newer client can
 emit settings (for example `transaction_timeout`) that an older server rejects.
-The full real-Tabbycat deployment test
-(`tests/integration/deploy.test.ts`) requires the prebuilt Tabbycat cache and
-toolchain and is not run in the standard CI workflow.
+The fast creation pipeline test (`tests/creation/tournament-creation.test.ts`)
+runs in its own process in the standard CI workflow against the disposable
+PostgreSQL service. The CI
+`docker` job builds the real image, verifies the bundled Tabbycat Python and
+Gunicorn as the service user and an arbitrary UID, boots the image, and creates
+a real Tabbycat tournament through its assigned subdomain. The longer
+real-Tabbycat backup lifecycle test (`tests/integration/deploy.test.ts`)
+requires a warm prebuilt Tabbycat cache and toolchain, so it stays a manual
+integration run.
 
 ### Recovery runbook
 

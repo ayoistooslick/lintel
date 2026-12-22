@@ -282,7 +282,9 @@ describe("notifications", () => {
     expect(types).toEqual(expect.arrayContaining(["success", "error", "warning", "info"]));
     // The toast surface is sized for a narrow screen, not a fixed desktop box.
     const style = (document.querySelector("[data-sonner-toast]") as HTMLElement).getAttribute("style") ?? "";
-    expect(style).toContain("100vw - 1.5rem");
+    // CSS serializers may write the subtraction either way; both mean the
+    // toast is capped to the viewport minus 1.5rem on a narrow screen.
+    expect(style).toMatch(/width:\s*min\(23rem,\s*(?:100vw\s*-\s*1\.5rem|-1\.5rem\s*\+\s*100vw)\)/);
   });
 
   it("runs an action button and dismisses the notification", async () => {

@@ -57,19 +57,22 @@ RUN groupadd --system lintel \
 # Tabbycat's Vue front end and Python environment are compiled here, once.
 # The managed Python installation is deliberately pinned to /opt/uv-python
 # above; the venv's interpreter symlink must never point into /root/.local.
-RUN bun scripts/prebuild-tabbycat.ts \
- && su -s /bin/sh lintel -c 'set -eu; \
-      python_bin=/opt/lintel-tabbycat/v2.12.1/venv/bin/python; \
-      gunicorn_bin=/opt/lintel-tabbycat/v2.12.1/venv/bin/gunicorn; \
-      test -x "$python_bin"; \
-      test -x "$gunicorn_bin"; \
-      python_target="$(readlink -f "$python_bin")"; \
-      case "$python_target" in /root/*) echo "Tabbycat Python resolves inside /root: $python_target" >&2; exit 1 ;; esac; \
-      "$python_bin" -c "import django; print(\"Django\", django.get_version())"; \
-      "$gunicorn_bin" --version'
+RUN bun scripts/prebuild-tabbycat.ts
 
 ENV HOME=/var/lib/lintel
 USER lintel
+
+# Exercise the bundled tools as the real service account. The image build must
+# fail here rather than shipping a venv whose interpreter lives under /root.
+RUN set -eu; \
+    python_bin=/opt/lintel-tabbycat/v2.12.1/venv/bin/python; \
+    gunicorn_bin=/opt/lintel-tabbycat/v2.12.1/venv/bin/gunicorn; \
+    test -x "$python_bin"; \
+    test -x "$gunicorn_bin"; \
+    python_target="$(readlink -f "$python_bin")"; \
+    case "$python_target" in /root/*) echo "Tabbycat Python resolves inside /root: $python_target" >&2; exit 1 ;; esac; \
+    "$python_bin" -c 'import django; print("Django", django.get_version())'; \
+    "$gunicorn_bin" --version
 
 EXPOSE 3000
 

@@ -10,6 +10,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     LINTEL_DATA_DIR=/var/lib/lintel \
     LINTEL_TABBYCAT_BUNDLE_DIR=/opt/lintel-tabbycat \
+    UV_PYTHON_INSTALL_DIR=/opt/uv-python \
     PORT=3000
 
 RUN apt-get update \
@@ -28,9 +29,13 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # uv manages the Python 3.11 environment each Tabbycat version runs in.
+# Keep managed interpreters outside /root: the image is built as root but the
+# service runs as the unprivileged lintel user. A venv created from an
+# interpreter under /root contains a symlink that lintel cannot execute.
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
  && mv /root/.local/bin/uv /usr/local/bin/uv \
  && mv /root/.local/bin/uvx /usr/local/bin/uvx \
+ && install -d -m 0755 /opt/uv-python /opt/lintel-tabbycat \
  && uv --version
 
 WORKDIR /app
@@ -42,16 +47,26 @@ RUN bun install --frozen-lockfile
 COPY . .
 RUN bun run build
 
-# Tabbycat's Vue front end is compiled here, once. Building it at runtime needs
-# more memory than the free plan gives a service (Node aborts with "JavaScript
-# heap out of memory", then "build-vue exited with code 134"). Every tournament
-# copies these prepared files and never runs npm.
-RUN bun scripts/prebuild-tabbycat.ts
-
+# Create the runtime identity before building Tabbycat so the finished image
+# can verify the exact files as the same unprivileged user that serves requests.
 RUN groupadd --system lintel \
  && useradd --system --gid lintel --home-dir /var/lib/lintel --shell /usr/sbin/nologin lintel \
  && mkdir -p /var/lib/lintel \
  && chown -R lintel:lintel /var/lib/lintel
+
+# Tabbycat's Vue front end and Python environment are compiled here, once.
+# The managed Python installation is deliberately pinned to /opt/uv-python
+# above; the venv's interpreter symlink must never point into /root/.local.
+RUN bun scripts/prebuild-tabbycat.ts \
+ && su -s /bin/sh lintel -c 'set -eu; \
+      python_bin=/opt/lintel-tabbycat/v2.12.1/venv/bin/python; \
+      gunicorn_bin=/opt/lintel-tabbycat/v2.12.1/venv/bin/gunicorn; \
+      test -x "$python_bin"; \
+      test -x "$gunicorn_bin"; \
+      python_target="$(readlink -f "$python_bin")"; \
+      case "$python_target" in /root/*) echo "Tabbycat Python resolves inside /root: $python_target" >&2; exit 1 ;; esac; \
+      "$python_bin" -c "import django; print(\"Django\", django.get_version())"; \
+      "$gunicorn_bin" --version'
 
 ENV HOME=/var/lib/lintel
 USER lintel

@@ -44,6 +44,7 @@ export function isVersionBundled(version: string): boolean {
   return (
     existsSync(path.join(bundledCodeDir(version), "tabbycat", "manage.py")) &&
     existsSync(path.join(bundledCodeDir(version), "tabbycat", "static", "vue", "js", "app.js")) &&
+    existsSync(path.join(bundledVenvDir(version), "bin", "python")) &&
     existsSync(path.join(bundledVenvDir(version), "bin", "gunicorn"))
   );
 }

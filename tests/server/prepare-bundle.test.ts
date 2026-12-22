@@ -64,6 +64,12 @@ describe("prebuilt Tabbycat release", () => {
     expect(venvDir(version).startsWith(path.join(root, version))).toBe(true);
   });
 
+  test("a bundle without its Python interpreter is rejected", () => {
+    const root = process.env.LINTEL_TABBYCAT_BUNDLE_DIR!;
+    rmSync(path.join(root, version, "venv", "bin", "python"), { force: true });
+    expect(isVersionBundled(version)).toBe(false);
+  });
+
   test("an incomplete bundle is refused instead of triggering a runtime build", async () => {
     const root = process.env.LINTEL_TABBYCAT_BUNDLE_DIR!;
     rmSync(path.join(root, version, "code", "tabbycat", "static", "vue"), { recursive: true, force: true });

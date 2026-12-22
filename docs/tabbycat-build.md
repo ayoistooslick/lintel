@@ -28,7 +28,9 @@ memory, not Node's default heap. The fix is to stop building inside the service.
 
 - **The image prebuilds the release.** `Dockerfile` sets
   `LINTEL_TABBYCAT_BUNDLE_DIR=/opt/lintel-tabbycat` and runs
-  `bun scripts/prebuild-tabbycat.ts` during the image build. That script clones
+  `bun scripts/prebuild-tabbycat.ts` during the image build. The managed
+  Python interpreter is installed under `/opt/uv-python` via
+  `UV_PYTHON_INSTALL_DIR`, never under `/root/.local`. That script clones
   the tag, runs `npm ci` and `npm run build`, creates the Python environment
   with `uv`, installs the locked requirements, checks the built files exist,
   then deletes `node_modules`, `.git` and caches.
@@ -113,3 +115,25 @@ failure as "Failed to fetch".
 - 512 MB of memory: one gunicorn worker and one tournament at a time are
   realistic. The Tabbycat build is no longer part of the service's memory use.
 - Services sleep when idle; the first request after a sleep is slow.
+
+
+## 6. Runtime-user Python permissions
+
+A later image build exposed a second failure mode: the image was built as root,
+so uv installed its managed Python interpreter under `/root/.local/share/uv`.
+The virtualenv at `/opt/lintel-tabbycat/v2.12.1/venv` linked to that
+interpreter. The service itself runs as the unprivileged `lintel` user, which
+cannot traverse `/root`; Django migration therefore failed with
+`EACCES: permission denied, posix_spawn .../venv/bin/python`.
+
+The Dockerfile now sets `UV_PYTHON_INSTALL_DIR=/opt/uv-python` before creating
+the virtualenv and creates that directory with world-traversable permissions.
+It also creates the `lintel` runtime account before prebuilding, then executes
+the bundled Python interpreter and Gunicorn as that exact user during the
+image build. The build fails if either binary is not executable, if Python
+resolves back into `/root`, or if Django cannot import. This catches the
+original failure before an image can be published.
+
+The runtime bundle completeness check also requires `venv/bin/python`, not
+just Gunicorn, so an incomplete image is rejected before a tournament is
+created from it.

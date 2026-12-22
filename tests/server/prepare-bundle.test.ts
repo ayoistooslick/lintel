@@ -25,6 +25,7 @@ function fakeBundle(root: string): void {
   writeFileSync(path.join(code, "tabbycat", "static", "vue", "js", "app.js"), "// built bundle\n");
   writeFileSync(path.join(code, "tabbycat", "static", "css", "style.css"), "body{}\n");
   writeFileSync(path.join(code, "tabbycat", "static", "js", "vendor", "jquery.js"), "// jquery\n");
+  writeFileSync(path.join(venv, "bin", "python"), "#!/bin/sh\n");
   writeFileSync(path.join(venv, "bin", "gunicorn"), "#!/bin/sh\n");
   // node_modules must never be copied into the runtime cache.
   mkdirSync(path.join(code, "node_modules", "vite"), { recursive: true });

@@ -6,6 +6,7 @@ import { createLogger } from "../lib/logger";
 import { config } from "../config";
 import { storeChatAttachment } from "./attachments";
 import { runAssistantTurn, type AttachmentNote, type UiMessage } from "./turn";
+import { AiCanceledError } from "./agent";
 import { recordAiReply, refundAiMessage } from "./usage";
 import type { AiErrorKind, AiOperationDto, AiOperationStep } from "../../shared/types";
 
@@ -27,8 +28,9 @@ export interface AiOperationRow {
   request_key: string;
   conversation_id: string;
   instance_id: string | null;
-  status: "queued" | "running" | "succeeded" | "failed";
+  status: "queued" | "running" | "succeeded" | "failed" | "canceled";
   request: string;
+  partial: string | null;
   result: string | null;
   error: string | null;
   error_kind: string | null;
@@ -146,7 +148,7 @@ export function addProgress(operationId: string, label: string): Promise<void> {
 async function finish(
   operationId: string,
   patch: {
-    status: "succeeded" | "failed";
+    status: "succeeded" | "failed" | "canceled";
     result?: unknown;
     error?: string | null;
     errorKind?: AiErrorKind | null;
@@ -154,7 +156,7 @@ async function finish(
   },
 ): Promise<void> {
   await getDb().run(
-    `UPDATE ai_operations SET status = ?, result = ?, error = ?, error_kind = ?, steps = ?, finished_at = ?, updated_at = ?
+    `UPDATE ai_operations SET status = ?, result = ?, error = ?, error_kind = ?, steps = ?, partial = NULL, finished_at = ?, updated_at = ?, heartbeat_at = ?
      WHERE id = ?`,
     patch.status,
     patch.result === undefined ? null : json(patch.result),
@@ -163,8 +165,21 @@ async function finish(
     json(patch.steps ?? []),
     now(),
     now(),
+    now(),
     operationId,
   );
+}
+
+/** Store streamed answer text while a turn is running. */
+async function updatePartial(operationId: string, text: string): Promise<void> {
+  await getDb()
+    .run(
+      "UPDATE ai_operations SET partial = ?, updated_at = ? WHERE id = ? AND status = 'running'",
+      text.slice(0, 12_000),
+      now(),
+      operationId,
+    )
+    .catch(() => undefined);
 }
 
 /** Classify a failure so the page can say what actually went wrong. */
@@ -257,28 +272,61 @@ export async function executeToolOnce(
  * Start the operation in the background. The returned promise is deliberately
  * not awaited by the HTTP handler: the client disconnects, the work continues.
  */
+const activeControllers = new Map<string, AbortController>();
+
 export function launchOperation(
   operation: AiOperationRow,
   user: { id: string; email: string },
   execute: (tool: string, rawArgs: string) => Promise<string>,
 ): void {
-  void runOperation(operation, user, execute).catch((err) => {
-    log.error("operation runner crashed", {
-      operationId: operation.id,
-      message: err instanceof Error ? err.message : String(err),
+  const controller = new AbortController();
+  activeControllers.set(operation.id, controller);
+  void runOperation(operation, user, execute, controller.signal)
+    .catch((err) => {
+      log.error("operation runner crashed", {
+        operationId: operation.id,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      void finish(operation.id, {
+        status: "failed",
+        error: "The assistant operation stopped unexpectedly.",
+        errorKind: "backend_unavailable",
+      });
+    })
+    .finally(() => {
+      activeControllers.delete(operation.id);
     });
-    void finish(operation.id, {
-      status: "failed",
-      error: "The assistant operation stopped unexpectedly.",
-      errorKind: "backend_unavailable",
-    });
+}
+
+/**
+ * Stop an operation: queued work is closed immediately, running work aborts
+ * its provider request. Already finished work is returned unchanged.
+ */
+export async function cancelOperation(userId: string, id: string): Promise<AiOperationRow | null> {
+  const operation = await getOperation(userId, id);
+  if (!operation) return null;
+  if (operation.status === "succeeded" || operation.status === "failed" || operation.status === "canceled") {
+    return operation;
+  }
+  const controller = activeControllers.get(id);
+  if (controller) {
+    controller.abort();
+    return getOperation(userId, id);
+  }
+  await finish(id, {
+    status: "canceled",
+    error: "Generation stopped.",
+    errorKind: "canceled",
+    steps: parseJson<AiOperationStep[]>(operation.steps, []),
   });
+  return getOperation(userId, id);
 }
 
 async function runOperation(
   operation: AiOperationRow,
   user: { id: string; email: string },
   execute: (tool: string, rawArgs: string) => Promise<string>,
+  signal: AbortSignal,
 ): Promise<void> {
   await getDb().run(
     "UPDATE ai_operations SET status = 'running', started_at = ?, heartbeat_at = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
@@ -297,6 +345,27 @@ async function runOperation(
   const request = parseJson<OperationRequest>(operation.request, { messages: [], attachments: [] });
   const steps: AiOperationStep[] = [];
   addProgress(operation.id, "Reading your message");
+  let partialText = "";
+  let partialTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPartialWrite = 0;
+  const flushPartial = (text: string, force = false) => {
+    partialText = text;
+    const write = () => {
+      lastPartialWrite = Date.now();
+      void updatePartial(operation.id, partialText);
+    };
+    if (force || Date.now() - lastPartialWrite >= 300) {
+      write();
+      return;
+    }
+    if (!partialTimer) {
+      partialTimer = setTimeout(() => {
+        partialTimer = null;
+        write();
+      }, 300);
+      partialTimer.unref?.();
+    }
+  };
 
   try {
     const notes: AttachmentNote[] = [];
@@ -328,19 +397,26 @@ async function runOperation(
       });
     }
 
-    const result = await runAssistantTurn(user, request.messages, notes, {
-      onProgress: (label) => addProgress(operation.id, label),
-      executeTool: async (tool, rawArgs) => {
-        const output = await execute(tool, rawArgs);
-        return output;
+    const result = await runAssistantTurn(
+      user,
+      request.messages,
+      notes,
+      {
+        onProgress: (label) => addProgress(operation.id, label),
+        onPartial: (text) => flushPartial(text),
+        executeTool: async (tool, rawArgs) => {
+          const output = await execute(tool, rawArgs);
+          return output;
+        },
+        onStep: (step) => {
+          steps.push(step);
+          void getDb()
+            .run("UPDATE ai_operations SET steps = ?, updated_at = ? WHERE id = ?", json(steps), now(), operation.id)
+            .catch(() => undefined);
+        },
       },
-      onStep: (step) => {
-        steps.push(step);
-        void getDb()
-          .run("UPDATE ai_operations SET steps = ?, updated_at = ? WHERE id = ?", json(steps), now(), operation.id)
-          .catch(() => undefined);
-      },
-    });
+      { instanceId: operation.instance_id, signal },
+    );
     if (result.requestId) await recordAiReply(user.id, result.requestId, result.model);
     await finish(operation.id, {
       status: "succeeded",
@@ -370,6 +446,20 @@ async function runOperation(
       status: "succeeded",
     });
   } catch (err) {
+    const canceled = signal.aborted || err instanceof AiCanceledError || (err instanceof Error && err.name === "AiCanceledError");
+    if (canceled) {
+      await finish(operation.id, {
+        status: "canceled",
+        error: "Generation stopped.",
+        errorKind: "canceled",
+        steps,
+      });
+      // Stopping before any change gives the message back; completed steps stay charged.
+      if (steps.length === 0) await refundAiMessage(user.id);
+      addProgress(operation.id, "Stopped by you");
+      log.info("operation canceled", { operationId: operation.id, steps: steps.length });
+      return;
+    }
     const classified = classifyError(err);
     await finish(operation.id, {
       status: "failed",
@@ -395,6 +485,7 @@ async function runOperation(
       status: "failed",
     });
   } finally {
+    if (partialTimer) clearTimeout(partialTimer);
     clearInterval(heartbeat);
   }
 }
@@ -439,6 +530,7 @@ export function toOperationDto(operation: AiOperationRow): AiOperationDto {
     result,
     error: operation.error,
     errorKind: (operation.error_kind as AiErrorKind | null) ?? null,
+    partial: operation.partial ?? "",
     createdAt: operation.created_at,
     startedAt: operation.started_at,
     finishedAt: operation.finished_at,

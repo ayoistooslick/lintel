@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { api } from "./api";
+import { notifyAuth } from "./authNotify";
 import type { UserDto } from "../shared/types";
 
 interface AuthState {
@@ -15,6 +16,8 @@ const AuthContext = createContext<AuthState>({ user: null, loading: true, refres
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserDto | null>(null);
   const [loading, setLoading] = useState(true);
+  const userRef = useRef<UserDto | null>(null);
+  userRef.current = user;
 
   const refresh = useCallback(async () => {
     try {
@@ -30,6 +33,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // A signed-in session that expires while a protected request is in flight
+  // returns to sign-in with one clear notification. Signed-out visitors who
+  // merely load a protected URL do not get an "expired" message.
+  useEffect(() => {
+    const onExpired = () => {
+      if (!userRef.current) return;
+      userRef.current = null;
+      setUser(null);
+      notifyAuth("session-expired", "error", "Your session expired. Sign in again to continue.");
+    };
+    window.addEventListener("lintel:session-expired", onExpired);
+    return () => window.removeEventListener("lintel:session-expired", onExpired);
+  }, []);
 
   const value = useMemo(() => ({ user, loading, refresh, setUser }), [user, loading, refresh]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

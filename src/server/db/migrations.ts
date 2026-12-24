@@ -620,4 +620,19 @@ BEGIN
 END $$;
 `,
   },
+  {
+    version: 12,
+    name: "ai_operation_streaming_partial_text",
+    sql: `
+-- Streamed assistant text while an operation is still running. Cleared when
+-- the operation settles; the final reply lives in result.
+ALTER TABLE ai_operations ADD COLUMN IF NOT EXISTS partial TEXT;
+
+-- "canceled" is a normal terminal state when the person presses Stop.
+-- The original table constraint only allowed queued/running/succeeded/failed.
+ALTER TABLE ai_operations DROP CONSTRAINT IF EXISTS ai_operations_status_check;
+ALTER TABLE ai_operations ADD CONSTRAINT ai_operations_status_check
+  CHECK (status IN ('queued','running','succeeded','failed','canceled'));
+`,
+  },
 ];

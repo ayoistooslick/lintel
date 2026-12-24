@@ -2,7 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { Button, ErrorBanner, Field, Input, PasswordInput } from "../components/ui";
+import { Button, Field, Input, PasswordInput } from "../components/ui";
+import { notifyAuth, queueAuthNotice } from "../lib/authNotify";
 import { storeVerificationStatus } from "./VerificationPending";
 import { LogoHorizontal } from "../components/Logo";
 import { safeReturnPath } from "../shared/preferences";
@@ -19,7 +20,6 @@ export function AuthPage() {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   if (inviteToken) return <InvitationAccept token={inviteToken} returnTo={returnTo} />;
@@ -31,7 +31,6 @@ export function AuthPage() {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
-    setError(null);
     try {
       const res =
         mode === "login"
@@ -55,18 +54,30 @@ export function AuthPage() {
           emailConfigured: verification?.emailConfigured ?? true,
           reason: verification?.reason,
         });
+        if (mode === "register") {
+          queueAuthNotice(
+            "register",
+            "success",
+            verification?.sent
+              ? `Account created successfully. We sent a verification link to ${res.user.email}.`
+              : "Account created successfully. Verify your email on the next page to continue.",
+          );
+        } else {
+          queueAuthNotice("login", "success", "Signed in successfully.");
+        }
         window.location.assign(`/verify-email-pending?returnTo=${encodeURIComponent(destination)}`);
         return;
       }
+      queueAuthNotice("login", "success", "Signed in successfully.");
       // A full navigation (rather than a client-side route change) makes sure
       // the new session cookie is in place for the page being opened.
       window.location.assign(returnTo);
     } catch (err) {
-      setError(
+      const message =
         err instanceof ApiError
           ? err.message
-          : "Could not reach Lintel. Check your connection and try again.",
-      );
+          : "Could not reach Lintel. Check your connection and try again.";
+      notifyAuth(mode === "login" ? "login-failed" : "register-failed", "error", message);
     } finally {
       setBusy(false);
     }
@@ -110,7 +121,6 @@ export function AuthPage() {
                 : "Create your account first. You will choose a plan after verifying your email."}
             </p>
           </div>
-          <ErrorBanner message={error} />
           <Field label="Email">
             <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
           </Field>
@@ -144,7 +154,6 @@ export function AuthPage() {
             className="w-full text-center text-xs text-haze hover:text-mist"
             onClick={() => {
               setMode(mode === "login" ? "register" : "login");
-              setError(null);
             }}
           >
             {mode === "login" ? "New here? Create an account" : "Already have an account? Sign in"}
@@ -181,7 +190,6 @@ function InvitationAccept({ token, returnTo }: { token: string; returnTo: string
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -220,7 +228,6 @@ function InvitationAccept({ token, returnTo }: { token: string; returnTo: string
     e.preventDefault();
     if (busy) return;
     setBusy(true);
-    setError(null);
     try {
       const body = user
         ? { token }
@@ -232,10 +239,16 @@ function InvitationAccept({ token, returnTo }: { token: string; returnTo: string
           };
       const res = await api.post<{
         user: UserDto;
+        created?: boolean;
         emailVerification?: { sent: boolean; emailConfigured: boolean; reason?: string };
       }>("/api/auth/accept-invitation", body);
       setUser(res.user);
       if (res.user.emailVerified === false) {
+        queueAuthNotice(
+          res.created ? "register" : "login",
+          "success",
+          res.created ? "Account created successfully. Verify your email to continue." : "Signed in successfully.",
+        );
         storeVerificationStatus({
           email: res.user.email,
           sent: res.emailVerification?.sent ?? false,
@@ -245,9 +258,14 @@ function InvitationAccept({ token, returnTo }: { token: string; returnTo: string
         window.location.assign(`/verify-email-pending?returnTo=${encodeURIComponent(returnTo)}`);
         return;
       }
+      queueAuthNotice("login", "success", res.created ? "Account created successfully." : "Signed in successfully.");
       window.location.assign(returnTo);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not reach Lintel. Check your connection and try again.");
+      notifyAuth(
+        "invitation-failed",
+        "error",
+        err instanceof ApiError ? err.message : "Could not reach Lintel. Check your connection and try again.",
+      );
     } finally {
       setBusy(false);
     }
@@ -293,7 +311,6 @@ function InvitationAccept({ token, returnTo }: { token: string; returnTo: string
       </p>
       <p className="mt-1 text-xs text-haze">This single-use invitation expires {new Date(info.expiresAt ?? Date.now()).toLocaleString()}.</p>
       <form onSubmit={accept} className="mt-5 space-y-4">
-        <ErrorBanner message={error} />
         {user ? (
           <div className="rounded-md border border-line bg-ink-900/60 px-3 py-2.5 text-sm text-haze">
             Signed in as <strong className="font-medium text-mist">{user.email}</strong>. Accepting will attach this

@@ -49,7 +49,7 @@ export const TOURS: Record<TourId, TourDefinition> = {
     summary: "Create a tournament, find Setup, and learn where health checks and help live.",
     steps: [
       {
-        route: () => "/",
+        route: () => "/dashboard",
         target: '[data-tour="home-welcome"]',
         title: "Welcome to Lintel",
         description: "This is your home page. It shows your account, your tournaments and what needs attention.",
@@ -57,7 +57,7 @@ export const TOURS: Record<TourId, TourDefinition> = {
         align: "start",
       },
       {
-        route: () => "/",
+        route: () => "/dashboard",
         target: '[data-tour="getting-started"]',
         title: "Follow the checklist",
         description: "Tick each step as you finish it. Your progress is saved to your account, so it follows you to another device.",
@@ -253,6 +253,8 @@ interface TourContextValue {
   /** Where to start the walkthrough: an existing tournament, or none. */
   defaultInstanceId: string | null;
   setDefaultInstanceId: (id: string | null) => void;
+  /** True once account onboarding progress has been read (or the read failed). */
+  hydrated: boolean;
 }
 
 const TourContext = createContext<TourContextValue | null>(null);
@@ -263,18 +265,34 @@ interface ActiveTour {
   ctx: TourContext;
 }
 
+function initialActiveTour(): ActiveTour | null {
+  if (loadDismissed() !== null) return null;
+  const stored = loadStoredState();
+  for (const tour of TOUR_LIST) {
+    const saved = stored[tour.id];
+    if (saved?.status === "running") {
+      return { tourId: tour.id, index: Math.max(0, saved.index), ctx: saved.ctx ?? {} };
+    }
+  }
+  return null;
+}
+
 export function TourProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [state, setState] = useState<TourStateMap>(() => loadStoredState());
   const [dismissedAt, setDismissedAt] = useState<number | null>(() => loadDismissed());
-  const [active, setActive] = useState<ActiveTour | null>(null);
+  // A refresh restores the tour that was running, not just a saved index.
+  const [active, setActive] = useState<ActiveTour | null>(() => initialActiveTour());
   const [defaultInstanceId, setDefaultInstanceId] = useState<string | null>(null);
+  const [hydrated, setHydrated] = useState(false);
 
   const driverRef = useRef<Driver | null>(null);
   const movingRef = useRef(false);
   const currentIndexRef = useRef(0);
   const activeRef = useRef<ActiveTour | null>(null);
+  const pendingRouteRef = useRef<string | null>(null);
+  const restoredRef = useRef(active !== null);
   const locationRef = useRef(`${location.pathname}${location.search}`);
   locationRef.current = `${location.pathname}${location.search}`;
   activeRef.current = active;
@@ -345,7 +363,10 @@ export function TourProvider({ children }: { children: ReactNode }) {
           });
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (alive) setHydrated(true);
+      });
     return () => {
       alive = false;
     };
@@ -383,6 +404,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
       }
       destroyDriver();
       const next = { tourId, index, ctx };
+      pendingRouteRef.current = def.steps[index]?.route(ctx) ?? null;
       setActive(next);
       mark(tourId, "running", index, ctx);
     },
@@ -392,6 +414,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
   const skip = useCallback(() => {
     const current = activeRef.current;
     destroyDriver();
+    pendingRouteRef.current = null;
     setActive(null);
     if (current) mark(current.tourId, "skipped", current.index, current.ctx);
   }, [destroyDriver, mark]);
@@ -461,6 +484,8 @@ export function TourProvider({ children }: { children: ReactNode }) {
       }
       destroyDriver();
       const next = { tourId, index: 0, ctx: withContext };
+      pendingRouteRef.current = TOURS[tourId].steps[0]?.route(withContext) ?? null;
+      restoredRef.current = false;
       setActive(next);
       mark(tourId, "running", 0, withContext);
     },
@@ -480,8 +505,12 @@ export function TourProvider({ children }: { children: ReactNode }) {
         return;
       }
       destroyDriver();
-      setActive({ tourId, index: Math.max(0, saved.index), ctx: saved.ctx ?? {} });
-      mark(tourId, "running", Math.max(0, saved.index), saved.ctx ?? {});
+      const ctx = saved.ctx ?? {};
+      const index = Math.max(0, saved.index);
+      pendingRouteRef.current = TOURS[tourId].steps[index]?.route(ctx) ?? null;
+      restoredRef.current = false;
+      setActive({ tourId, index, ctx });
+      mark(tourId, "running", index, ctx);
     },
     [destroyDriver, mark, start],
   );
@@ -502,9 +531,22 @@ export function TourProvider({ children }: { children: ReactNode }) {
       if (cancelled) return;
       const targetRoute = step.route(active.ctx);
       if (!sameRoute(locationRef.current, targetRoute)) {
-        navigate(targetRoute);
+        // Only the tour itself moves the page forward. A manual back/forward
+        // navigation pauses the tour and keeps the saved step instead of
+        // forcing the person back, so browser history keeps working.
+        if (restoredRef.current || pendingRouteRef.current === targetRoute) {
+          restoredRef.current = false;
+          pendingRouteRef.current = targetRoute;
+          navigate(targetRoute);
+          return;
+        }
+        destroyDriver();
+        setActive(null);
+        mark(active.tourId, "paused", active.index, active.ctx);
         return;
       }
+      restoredRef.current = false;
+      pendingRouteRef.current = null;
       if (!document.querySelector(step.target)) {
         attempts += 1;
         if (attempts <= 30) {
@@ -598,7 +640,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
         movingRef.current = false;
       }
     };
-  }, [active, location.pathname, location.search, mark, moveTo, navigate, skip]);
+  }, [active, destroyDriver, location.pathname, location.search, mark, moveTo, navigate, skip]);
 
   // Keep the ref used by the pause handler in sync with the latest step.
   useEffect(() => {
@@ -619,6 +661,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
       restoreOnboarding,
       defaultInstanceId,
       setDefaultInstanceId,
+      hydrated,
     }),
     [
       state,
@@ -632,6 +675,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
       skipAll,
       restoreOnboarding,
       defaultInstanceId,
+      hydrated,
     ],
   );
 
@@ -654,6 +698,7 @@ export function useTour(): TourContextValue {
       restoreOnboarding: () => {},
       defaultInstanceId: null,
       setDefaultInstanceId: () => {},
+      hydrated: true,
     };
   }
   return value;

@@ -22,6 +22,7 @@ import { DiscordInvite } from "./DiscordInvite";
 import { NotificationPanel } from "./NotificationPanel";
 import { renewPushSubscription } from "../lib/notifications";
 import { toast } from "./Toast";
+import { notifyAuth } from "../lib/authNotify";
 
 type NavItem = { to: string; label: string; icon: typeof Home; end?: boolean };
 
@@ -206,9 +207,21 @@ export function AppShell() {
   }, [user?.id, navigate]);
 
   const logout = async () => {
-    await api.post("/api/auth/logout");
-    setUser(null);
-    navigate("/");
+    setAccountOpen(false);
+    try {
+      await api.post("/api/auth/logout");
+      setUser(null);
+      navigate("/", { replace: true });
+      notifyAuth("logout", "success", "Signed out successfully.");
+    } catch (err) {
+      notifyAuth(
+        "logout-error",
+        "error",
+        err instanceof Error && err.message.trim() !== ""
+          ? err.message
+          : "Could not sign you out. Check your connection and try again.",
+      );
+    }
   };
 
   const resendVerification = async () => {
@@ -234,7 +247,7 @@ export function AppShell() {
         <div className="beam" />
         <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-2 px-3 sm:gap-4 sm:px-4">
           <div className="flex min-w-0 items-center gap-6">
-            <NavLink to="/" className="flex shrink-0 items-center gap-2.5 text-mist" aria-label="Lintel home">
+            <NavLink to="/dashboard" className="flex shrink-0 items-center gap-2.5 text-mist" aria-label="Lintel home">
               <LogoHeader className="text-[1.35rem]" />
             </NavLink>
           </div>

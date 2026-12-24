@@ -206,7 +206,7 @@ export function Toaster(): ReactNode {
       mobileOffset={{ top: 10, left: 10, right: 10, bottom: 10 }}
       containerAriaLabel="Notifications"
       icons={{
-        success: <CheckCircle2 className="h-4 w-4 text-moss-500" aria-hidden="true" />,
+        success: <CheckCircle2 className="icon-success h-4 w-4 text-moss-500" aria-hidden="true" />,
         error: <XCircle className="h-4 w-4 text-rose-500" aria-hidden="true" />,
         warning: <TriangleAlert className="h-4 w-4 text-amber-500" aria-hidden="true" />,
         info: <Info className="h-4 w-4 text-info" aria-hidden="true" />,

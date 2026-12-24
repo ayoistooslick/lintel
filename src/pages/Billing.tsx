@@ -490,7 +490,7 @@ export function BillingPage() {
                       <div className="mt-2 text-xs text-haze">One living tournament · 48 hours · no payment.</div>
                       <button
                         type="button"
-                        onClick={() => window.location.assign("/")}
+                        onClick={() => window.location.assign(onboarding ? "/onboarding" : "/dashboard")}
                         className="mt-3 w-full rounded-md border border-line-strong px-3 py-2 text-sm font-medium text-mist hover:bg-ink-800"
                       >
                         Continue with Free

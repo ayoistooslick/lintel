@@ -124,7 +124,7 @@ export interface RebuildSafety {
   preservesData: boolean;
 }
 
-export type AiOperationStatus = "queued" | "running" | "succeeded" | "failed";
+export type AiOperationStatus = "queued" | "running" | "succeeded" | "failed" | "canceled";
 
 /** What stopped an assistant operation, in a form the page can explain. */
 export type AiErrorKind =
@@ -134,7 +134,8 @@ export type AiErrorKind =
   | "provider"
   | "tool"
   | "job"
-  | "server_restart";
+  | "server_restart"
+  | "canceled";
 
 export interface AiOperationStep {
   tool: string;
@@ -164,10 +165,59 @@ export interface AiOperationDto {
   } | null;
   error: string | null;
   errorKind: AiErrorKind | null;
+  /** Streamed answer text that has arrived so far while the turn is running. */
+  partial?: string;
   createdAt: number;
   startedAt: number | null;
   finishedAt: number | null;
   updatedAt: number;
+}
+
+export interface AiRecommendation {
+  id: string;
+  severity: "high" | "medium" | "info";
+  title: string;
+  detail: string;
+  prompt?: string;
+}
+
+export interface AiContextDto {
+  instance: { id: string; name: string; slug: string; status: string; url: string } | null;
+  overview: {
+    tournament: { name: string; slug: string; shortName: string; active: boolean };
+    counts: {
+      institutions: number;
+      teams: number;
+      speakers: number;
+      adjudicators: number;
+      venues: number;
+      rounds: number;
+      motions: number;
+      debates: number;
+      ballots: number;
+      confirmedBallots: number;
+    };
+    rounds: {
+      id: number;
+      seq: number;
+      name: string;
+      abbreviation: string;
+      stage: "preliminary" | "elimination";
+      drawType: string;
+      drawStatus: string;
+      motionsReleased: string;
+      debateCount: number;
+      availableTeams: number;
+      availableAdjudicators: number;
+      availableVenues: number;
+      startsAt: string | null;
+    }[];
+    publicMotionsEnabled: boolean;
+    motionsEnabled: boolean;
+    publicPages: { label: string; path: string; status: number; ok: boolean; error: string | null }[];
+  } | null;
+  recommendations: AiRecommendation[];
+  error?: string;
 }
 
 export interface JobDto {

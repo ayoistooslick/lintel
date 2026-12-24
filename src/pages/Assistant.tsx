@@ -1,23 +1,34 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   Bot,
-  Check,
+  CheckCircle2,
   FileText,
+  Lightbulb,
   Loader2,
   Paperclip,
+  RefreshCw,
+  RotateCcw,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
-  TriangleAlert,
   User,
   X,
+  XCircle,
 } from "../components/icons";
+import { Markdown } from "../components/Markdown";
 import { api, useApi, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Badge, ErrorBanner } from "../components/ui";
 import { toast, reportActionError } from "../components/Toast";
-import type { AiErrorKind, AiOperationDto, AiUsageDto, InstanceDto } from "../shared/types";
+import type {
+  AiContextDto,
+  AiErrorKind,
+  AiOperationDto,
+  AiRecommendation,
+  AiUsageDto,
+  InstanceDto,
+} from "../shared/types";
 
 interface Step {
   tool: string;
@@ -39,10 +50,13 @@ interface ChatMessage {
   content: string;
   steps?: Step[];
   failed?: boolean;
+  canceled?: boolean;
   requestId?: string;
   attachmentNames?: string[];
   attachmentSummary?: AttachmentSummary[];
   rating?: "up" | "down" | null;
+  /** Original text for a failed or stopped turn, so Retry can send it again. */
+  retryText?: string;
 }
 
 interface PendingFile {
@@ -56,16 +70,12 @@ interface ChatStartResponse {
   deduplicated?: boolean;
 }
 
-/**
- * A request that has been sent but not yet answered. It is stored before the
- * network call, so closing the tab, locking the phone or losing the connection
- * leaves enough behind to recover the same operation instead of starting a new
- * one.
- */
 interface PendingRequest {
   requestKey: string;
   conversationId: string;
   operationId?: string;
+  /** Failed or stopped message replaced when this retry succeeds. */
+  retryOfId?: string;
   payload?: {
     instanceId?: string;
     messages: { role: "user" | "assistant"; content: string }[];
@@ -78,6 +88,10 @@ interface PendingRequest {
 interface AiStatus {
   available: boolean;
   note?: string;
+  model?: string;
+  models?: string[];
+  fallbackModels?: string[];
+  streaming?: boolean;
   usage: AiUsageDto;
   limits: { dailyMessages: number; maxAttachments: number; maxAttachmentBytes: number };
 }
@@ -86,11 +100,12 @@ const MAX_HISTORY = 20;
 const HISTORY_KEY_PREFIX = "lintel-chat:";
 
 const SUGGESTIONS = [
-  "Prepare everything for Round 1.",
-  "Add the motion and its info slide for this round.",
-  "What is missing before we can make the draw?",
+  "Set up the next preliminary round.",
+  "Add these three institutions: Regent University, Delta State, Warri College.",
+  "Register a team called Delta A with speakers Ada Obi and Tunde Bello.",
+  "Assign adjudicators to this tournament.",
   "Show me the current standings.",
-  "Why is the public motions page not opening?",
+  "Summarise the tournament's progress in a table.",
 ];
 
 function storageKey(userId: string | undefined): string {
@@ -109,11 +124,6 @@ function uuid(): string {
   }
 }
 
-/**
- * One conversation per account, kept across reloads. The server groups
- * operations by it, so a result produced while the app was closed can be found
- * again.
- */
 function conversationId(userId: string | undefined): string {
   const key = `lintel-chat-conv:${userId ?? "anon"}`;
   try {
@@ -149,7 +159,6 @@ function savePending(userId: string | undefined, pending: PendingRequest | null)
   }
 }
 
-/** Plain-language explanation for each way an operation can stop. */
 function describeFailure(kind: AiErrorKind | null, fallback: string): string {
   switch (kind) {
     case "network":
@@ -166,6 +175,8 @@ function describeFailure(kind: AiErrorKind | null, fallback: string): string {
       return `The action did not complete: ${fallback}`;
     case "job":
       return `A background job failed: ${fallback}`;
+    case "canceled":
+      return fallback;
     default:
       return fallback;
   }
@@ -196,6 +207,161 @@ function currentTimezone(): string {
   }
 }
 
+function TypingDots() {
+  return (
+    <span className="inline-flex items-center gap-1" aria-hidden="true">
+      {[0, 1, 2].map((i) => (
+        <span
+          key={i}
+          className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent"
+          style={{ animationDelay: `${i * 160}ms` }}
+        />
+      ))}
+    </span>
+  );
+}
+
+function severityTone(severity: AiRecommendation["severity"]): string {
+  if (severity === "high") return "border-rose-500/35 bg-rose-500/5 text-rose-400";
+  if (severity === "medium") return "border-amber-500/35 bg-amber-500/5 text-amber-500";
+  return "border-line-strong bg-ink-900 text-haze";
+}
+
+function ActionSteps({ steps }: { steps: Step[] }) {
+  if (steps.length === 0) return null;
+  return (
+    <ul className="mt-3 space-y-1.5" aria-label="Actions taken">
+      {steps.map((step, index) => (
+        <li
+          key={`${step.tool}-${index}`}
+          className={`flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+            step.ok ? "border-moss-600/30 bg-moss-600/5 text-mist" : "border-rose-500/30 bg-rose-500/5 text-rose-300"
+          }`}
+        >
+          {step.ok ? (
+            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-moss-500" aria-hidden="true" />
+          ) : (
+            <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-500" aria-hidden="true" />
+          )}
+          <span className="min-w-0 break-words">
+            <span className="font-medium">{step.summary}</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function MessageBubble({
+  message,
+  onRate,
+  onRetry,
+  retryBusy,
+}: {
+  message: ChatMessage;
+  onRate: (rating: "up" | "down") => void;
+  onRetry: () => void;
+  retryBusy: boolean;
+}) {
+  const isUser = message.role === "user";
+  if (isUser) {
+    return (
+      <div className="flex justify-end gap-2">
+        <div className="min-w-0 max-w-[92%] rounded-2xl rounded-br-md border border-line-strong bg-ink-800 px-3.5 py-2.5 text-sm text-mist sm:max-w-[80%]">
+          <p className="whitespace-pre-wrap break-words leading-relaxed">{message.content}</p>
+          {message.attachmentNames && message.attachmentNames.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {message.attachmentNames.map((name) => (
+                <span
+                  key={name}
+                  className="inline-flex max-w-full items-center gap-1 rounded border border-line bg-ink-900 px-1.5 py-0.5 text-[11px] text-haze"
+                >
+                  <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{name}</span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+        <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full border border-line-strong bg-ink-850 text-haze">
+          <User className="h-3.5 w-3.5" aria-hidden="true" />
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex gap-2">
+      <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full border border-signal/25 bg-signal/10">
+        <Bot className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+      </span>
+      <div
+        className={`min-w-0 flex-1 rounded-xl border px-3.5 py-3 ${
+          message.failed
+            ? "border-rose-500/35 bg-rose-500/5"
+            : message.canceled
+              ? "border-amber-500/30 bg-amber-500/5"
+              : "border-line bg-ink-900/60"
+        }`}
+      >
+        <Markdown text={message.content} />
+        <ActionSteps steps={message.steps ?? []} />
+        {message.attachmentSummary && message.attachmentSummary.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] text-haze">
+            {message.attachmentSummary.map((file) => (
+              <span key={file.filename} className="rounded border border-line bg-ink-900 px-1.5 py-0.5">
+                {file.filename}: {file.rows} row{file.rows === 1 ? "" : "s"}
+                {file.problems > 0 ? `, ${file.problems} problem${file.problems === 1 ? "" : "s"}` : ""}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {(message.failed || message.canceled) && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-2.5 text-[11px] text-haze">
+            <span className={message.failed ? "text-rose-400" : "text-amber-500"}>
+              {message.failed ? "This answer did not finish." : "Generation stopped."}
+            </span>
+            {message.retryText ? (
+              <button
+                type="button"
+                onClick={onRetry}
+                disabled={retryBusy}
+                className="inline-flex items-center gap-1 rounded-md border border-line-strong bg-ink-850 px-2 py-1 text-xs text-mist hover:bg-ink-800 disabled:opacity-50"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" /> Retry
+              </button>
+            ) : null}
+          </div>
+        )}
+
+        {!message.failed && !message.canceled && message.requestId && (
+          <div className="mt-2 flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="Helpful reply"
+              aria-pressed={message.rating === "up"}
+              onClick={() => onRate("up")}
+              className={`rounded p-1 hover:bg-ink-800 ${message.rating === "up" ? "text-moss-500" : "text-faint hover:text-haze"}`}
+            >
+              <ThumbsUp className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="Not helpful"
+              aria-pressed={message.rating === "down"}
+              onClick={() => onRate("down")}
+              className={`rounded p-1 hover:bg-ink-800 ${message.rating === "down" ? "text-rose-400" : "text-faint hover:text-haze"}`}
+            >
+              <ThumbsDown className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function AssistantPage() {
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -215,21 +381,30 @@ export function AssistantPage() {
       root.style.removeProperty("--lintel-assistant-height");
     };
   }, []);
+
   const { user, setUser } = useAuth();
   const [instanceId, setInstanceId] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadHistory(user?.id));
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
   const [operation, setOperation] = useState<AiOperationDto | null>(null);
+  const [partial, setPartial] = useState("");
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [lastUsage, setLastUsage] = useState<AiUsageDto | null>(null);
+  const [context, setContext] = useState<AiContextDto | null>(null);
+  const [contextLoading, setContextLoading] = useState(false);
+  const [contextError, setContextError] = useState<string | null>(null);
+  const [contextNonce, setContextNonce] = useState(0);
+  const [showJump, setShowJump] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const timezoneSynced = useRef(false);
-  // A stable conversation id groups operations on the server, so a result can
-  // be recovered after the app was closed.
   const conversation = useRef(conversationId(user?.id));
   const following = useRef<string | null>(null);
+  const atBottomRef = useRef(true);
+  const stopRequestedRef = useRef(false);
+  const sendingRef = useRef(false);
 
   const instances = useApi<{ instances: InstanceDto[] }>("/api/instances");
   const ai = useApi<AiStatus>("/api/ai/status");
@@ -239,7 +414,10 @@ export function AssistantPage() {
     setMessages(loadHistory(user?.id));
     conversation.current = conversationId(user?.id);
     setOperation(null);
+    setPartial("");
+    setContext(null);
     following.current = null;
+    atBottomRef.current = true;
   }, [user?.id]);
 
   useEffect(() => {
@@ -256,13 +434,57 @@ export function AssistantPage() {
     }
   }, [instances.data, instances.loading, instanceId]);
 
+  // Real tournament context and proactive recommendations for the selected tournament.
   useEffect(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, pending]);
+    if (!instanceId) {
+      setContext(null);
+      setContextError(null);
+      return;
+    }
+    let alive = true;
+    setContextLoading(true);
+    void api
+      .get<AiContextDto>(`/api/ai/context?instanceId=${encodeURIComponent(instanceId)}`)
+      .then((res) => {
+        if (!alive) return;
+        setContext(res);
+        setContextError(res.error ?? null);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setContext(null);
+        setContextError(err instanceof Error ? err.message : "Could not read the tournament's current state.");
+      })
+      .finally(() => {
+        if (alive) setContextLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [instanceId, contextNonce]);
 
-  // The daily limit resets at midnight in the person's own timezone. Record the
-  // browser's timezone once if the account has none yet, then re-read usage.
+  const scrollToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    atBottomRef.current = true;
+    setShowJump(false);
+  }, []);
+
+  const onScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = gap < 80;
+    atBottomRef.current = atBottom;
+    setShowJump(!atBottom);
+  }, []);
+
+  // Follow the conversation only while the person is already at the bottom.
+  useEffect(() => {
+    if (atBottomRef.current) scrollToBottom();
+  }, [messages, pending, partial, operation?.steps, context, scrollToBottom]);
+
   useEffect(() => {
     if (!user || timezoneSynced.current) return;
     timezoneSynced.current = true;
@@ -276,7 +498,7 @@ export function AssistantPage() {
         ai.refresh();
       })
       .catch(() => {
-        /* the server keeps a sensible default; this is not worth interrupting chat */
+        /* the server keeps a sensible default */
       });
   }, [user, setUser, ai]);
 
@@ -323,51 +545,74 @@ export function AssistantPage() {
     if (next.length > 0) setFiles((prev) => [...prev, ...next]);
   };
 
+  const refreshContext = () => setContextNonce((n) => n + 1);
+
   /** Show a settled operation as a chat message, exactly once. */
-  const applyFinished = (op: AiOperationDto, meta?: PendingRequest) => {
-    const result = op.result;
-    if (op.status === "succeeded" && result) {
-      setMessages((prev) =>
-        prev.some((m) => m.id === `op-${op.id}`)
-          ? prev
-          : [
-              ...prev,
-              {
-                id: `op-${op.id}`,
-                role: "assistant",
-                content: result.reply,
-                steps: op.steps,
-                requestId: result.requestId,
-                attachmentSummary: result.attachments,
-              },
-            ],
-      );
-      setFiles([]);
-    } else if (op.status === "failed") {
-      const message = describeFailure(op.errorKind, op.error ?? "The assistant could not finish this request.");
-      setMessages((prev) =>
-        prev.some((m) => m.id === `op-${op.id}`)
-          ? prev
-          : [...prev, { id: `op-${op.id}`, role: "assistant", content: message, steps: op.steps, failed: true }],
-      );
-      // Nothing is lost: what the person typed stays in the box, and sending it
-      // again reuses the same operation instead of acting twice.
-      if (meta?.text) setInput(meta.text);
-    }
-    setOperation(op);
-    setPending(false);
-    following.current = null;
-    savePending(user?.id, null);
-    void api
-      .get<{ usage: AiUsageDto }>("/api/ai/usage")
-      .then((res) => setLastUsage(res.usage))
-      .catch(() => undefined);
-    void api
-      .get<{ instances: InstanceDto[] }>("/api/instances")
-      .then(() => instances.refresh())
-      .catch(() => undefined);
-    ai.refresh();
-  };
+  const applyFinished = useCallback(
+    (op: AiOperationDto, meta?: PendingRequest) => {
+      const result = op.result;
+      const append = (prev: ChatMessage[], message: ChatMessage): ChatMessage[] => {
+        const base = meta?.retryOfId ? prev.filter((m) => m.id !== meta.retryOfId) : prev;
+        return base.some((m) => m.id === message.id) ? base : [...base, message];
+      };
+      if (op.status === "succeeded" && result) {
+        setMessages((prev) =>
+          append(prev, {
+            id: `op-${op.id}`,
+            role: "assistant",
+            content: result.reply,
+            steps: op.steps,
+            requestId: result.requestId,
+            attachmentSummary: result.attachments,
+          }),
+        );
+        setFiles([]);
+      } else if (op.status === "failed") {
+        const message = describeFailure(op.errorKind, op.error ?? "The assistant could not finish this request.");
+        setMessages((prev) =>
+          append(prev, {
+            id: `op-${op.id}`,
+            role: "assistant",
+            content: message,
+            steps: op.steps,
+            failed: true,
+            retryText: meta?.text,
+          }),
+        );
+        if (meta?.text) setInput(meta.text);
+      } else if (op.status === "canceled") {
+        const streamed = op.partial?.trim() ?? "";
+        setMessages((prev) =>
+          append(prev, {
+            id: `op-${op.id}`,
+            role: "assistant",
+            content: streamed || "Generation stopped before an answer was written. Send the message again when you are ready.",
+            steps: op.steps,
+            canceled: true,
+            retryText: meta?.text,
+          }),
+        );
+        setInput((current) => (current.trim() === "" ? (meta?.text ?? "") : current));
+      }
+      setOperation(op);
+      setPartial("");
+      setPending(false);
+      following.current = null;
+      savePending(user?.id, null);
+      void api
+        .get<{ usage: AiUsageDto }>("/api/ai/usage")
+        .then((res) => setLastUsage(res.usage))
+        .catch(() => undefined);
+      void api
+        .get<{ instances: InstanceDto[] }>("/api/instances")
+        .then(() => instances.refresh())
+        .catch(() => undefined);
+      ai.refresh();
+      refreshContext();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [user?.id, ai, instances],
+  );
 
   /**
    * Poll an operation until it settles. The connection may drop at any point;
@@ -383,6 +628,7 @@ export function AssistantPage() {
         const res = await api.get<{ operation: AiOperationDto }>(`/api/ai/operations/${id}`);
         failures = 0;
         setOperation(res.operation);
+        if (typeof res.operation.partial === "string") setPartial(res.operation.partial);
         if (res.operation.status !== "running" && res.operation.status !== "queued") {
           applyFinished(res.operation, meta);
           return;
@@ -391,7 +637,7 @@ export function AssistantPage() {
         failures += 1;
         if (failures >= 5) setOperation((prev) => prev);
       }
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await new Promise((resolve) => setTimeout(resolve, 700));
     }
   };
 
@@ -399,6 +645,7 @@ export function AssistantPage() {
   const postRequest = async (record: PendingRequest) => {
     setPending(true);
     setOperation(null);
+    setPartial("");
     try {
       const res = await api.post<ChatStartResponse>("/api/ai/chat", {
         instanceId: record.payload?.instanceId,
@@ -411,12 +658,24 @@ export function AssistantPage() {
       savePending(user?.id, record);
       setOperation(res.operation);
       if (res.usage) setLastUsage(res.usage);
+      if (stopRequestedRef.current) {
+        stopRequestedRef.current = false;
+        following.current = null;
+        try {
+          const canceled = await api.post<{ operation: AiOperationDto }>(
+            `/api/ai/operations/${res.operation.id}/cancel`,
+          );
+          applyFinished(canceled.operation, record);
+        } catch (err) {
+          reportActionError(err, "Generation could not be stopped. Try again.");
+          setPending(false);
+        }
+        return;
+      }
       await followOperation(res.operation.id, record);
     } catch (err) {
       const apiError = err instanceof ApiError ? err : null;
       const kind = (apiError?.code === "rate_limited" ? null : apiError?.code ?? "network") as AiErrorKind | null;
-      // Keep the request so a retry reuses the same key: a tournament created
-      // before the connection dropped is not created a second time.
       savePending(user?.id, record);
       setMessages((prev) => [
         ...prev,
@@ -425,50 +684,106 @@ export function AssistantPage() {
           role: "assistant",
           content: describeFailure(kind, apiError?.message ?? "The message could not be sent. It is still in the box."),
           failed: true,
+          retryText: record.text,
         },
       ]);
       if (record.text) setInput(record.text);
       setPending(false);
+      setPartial("");
+    }
+  };
+
+  /** Ask the server to stop the current generation and keep any streamed text. */
+  const stopGeneration = async () => {
+    if (!pending) return;
+    const id = operation?.id;
+    if (!id) {
+      stopRequestedRef.current = true;
+      return;
+    }
+    following.current = null;
+    try {
+      const res = await api.post<{ operation: AiOperationDto }>(`/api/ai/operations/${id}/cancel`);
+      setOperation(res.operation);
+      if (res.operation.status === "running" || res.operation.status === "queued") {
+        const stored = loadPending(user?.id) ?? undefined;
+        await followOperation(id, stored);
+      } else {
+        const stored = loadPending(user?.id) ?? undefined;
+        applyFinished(res.operation, stored);
+      }
+    } catch (err) {
+      reportActionError(err, "Generation could not be stopped. Try again.");
     }
   };
 
   const send = async () => {
     const text = input.trim();
-    if ((!text && files.length === 0) || pending || outOfMessages || aiUnavailable) return;
-    const sentFiles = files;
-    const attachmentNames = sentFiles.map((f) => f.file.name);
+    if ((!text && files.length === 0) || pending || sendingRef.current || outOfMessages || aiUnavailable) return;
+    sendingRef.current = true;
+    stopRequestedRef.current = false;
+    try {
+      const sentFiles = files;
+      const attachmentNames = sentFiles.map((f) => f.file.name);
 
-    // The browser sends the exact bytes it was given; the server stores the
-    // whole file and gives the model a summary plus an upload id.
-    const attachments: { filename: string; size: number; text: string }[] = [];
-    for (const pendingFile of sentFiles) {
-      const body = await pendingFile.file.text().catch(() => null);
-      if (body === null) {
-        toast.error(`"${pendingFile.file.name}" could not be read. Attach it again.`);
-        setInput(text);
-        return;
+      const attachments: { filename: string; size: number; text: string }[] = [];
+      for (const pendingFile of sentFiles) {
+        const body = await pendingFile.file.text().catch(() => null);
+        if (body === null) {
+          toast.error(`"${pendingFile.file.name}" could not be read. Attach it again.`);
+          setInput(text);
+          return;
+        }
+        attachments.push({ filename: pendingFile.file.name, size: pendingFile.file.size, text: body });
       }
-      attachments.push({ filename: pendingFile.file.name, size: pendingFile.file.size, text: body });
+
+      const history = messages.slice(-MAX_HISTORY).map((m) => ({ role: m.role, content: m.content }));
+      history.push({ role: "user", content: text || "(files attached)" });
+
+      const record: PendingRequest = {
+        requestKey: uuid(),
+        conversationId: conversation.current,
+        payload: { instanceId: instanceId || undefined, messages: history, attachments },
+        text,
+        attachmentNames,
+      };
+      savePending(user?.id, record);
+      setMessages((prev) => [
+        ...prev,
+        { id: newId(), role: "user", content: text || "Here are the files.", attachmentNames },
+      ]);
+      setInput("");
+      await postRequest(record);
+    } finally {
+      sendingRef.current = false;
     }
+  };
 
-    const history = messages.slice(-MAX_HISTORY).map((m) => ({ role: m.role, content: m.content }));
-    history.push({ role: "user", content: text || "(files attached)" });
-
-    const record: PendingRequest = {
-      requestKey: uuid(),
-      conversationId: conversation.current,
-      payload: { instanceId: instanceId || undefined, messages: history, attachments },
-      text,
-      attachmentNames,
-    };
-    // Saved before the network call: a reload mid-send resumes this request.
-    savePending(user?.id, record);
-    setMessages((prev) => [
-      ...prev,
-      { id: newId(), role: "user", content: text || "Here are the files.", attachmentNames },
-    ]);
-    setInput("");
-    await postRequest(record);
+  /** Re-send a failed or stopped user message with a fresh request key. */
+  const retryMessage = async (message: ChatMessage) => {
+    const text = message.retryText?.trim();
+    if (!text || pending || sendingRef.current || outOfMessages || aiUnavailable) return;
+    if (input.trim() === text) setInput("");
+    sendingRef.current = true;
+    stopRequestedRef.current = false;
+    try {
+      const index = messages.findIndex((m) => m.id === message.id);
+      const prior = messages.slice(0, index < 0 ? messages.length : index).slice(-MAX_HISTORY);
+      const history = prior.map((m) => ({ role: m.role, content: m.content }));
+      const last = history[history.length - 1];
+      if (!last || last.role !== "user" || last.content !== text) history.push({ role: "user", content: text });
+      const record: PendingRequest = {
+        requestKey: uuid(),
+        conversationId: conversation.current,
+        retryOfId: message.id,
+        payload: { instanceId: instanceId || undefined, messages: history, attachments: [] },
+        text,
+      };
+      savePending(user?.id, record);
+      await postRequest(record);
+    } finally {
+      sendingRef.current = false;
+    }
   };
 
   // Recover work that outlived the page: an unfinished operation, or a result
@@ -494,7 +809,7 @@ export function AssistantPage() {
       .then((res) => {
         if (cancelled) return;
         const missing = res.operations
-          .filter((op) => op.status === "succeeded" || op.status === "failed")
+          .filter((op) => op.status !== "queued" && op.status !== "running")
           .reverse();
         if (missing.length === 0) return;
         setMessages((prev) => {
@@ -512,6 +827,14 @@ export function AssistantPage() {
                 content: describeFailure(op.errorKind, op.error ?? "That request did not finish."),
                 steps: op.steps,
                 failed: true,
+              });
+            } else if (op.status === "canceled") {
+              next.push({
+                id,
+                role: "assistant",
+                content: op.partial?.trim() || "Generation stopped before an answer was written.",
+                steps: op.steps,
+                canceled: true,
               });
             }
           }
@@ -541,16 +864,35 @@ export function AssistantPage() {
     }
   };
 
+  const overview = context?.overview;
+  const roundsWithDraw = overview ? overview.rounds.filter((round) => round.drawStatus !== "none").length : 0;
+  const progressPercent = overview && overview.rounds.length > 0 ? Math.round((roundsWithDraw / overview.rounds.length) * 100) : 0;
+  const progressLabel = operation?.progress.at(-1)?.label ?? "Working";
+  const stats = overview
+    ? [
+        ["Teams", overview.counts.teams],
+        ["Adjudicators", overview.counts.adjudicators],
+        ["Rooms", overview.counts.venues],
+        ["Rounds", overview.counts.rounds],
+        ["Motions", overview.counts.motions],
+      ]
+    : [];
+
   return (
     <div className="flex flex-col" style={{ height: "calc(var(--lintel-assistant-height, 100dvh) - 3.5rem)" }}>
       <header className="border-b border-line px-3 py-3 sm:px-4 md:px-6">
-        <div className="mx-auto flex max-w-3xl flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="mx-auto flex max-w-4xl flex-col gap-2 sm:flex-row sm:items-center">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <Sparkles className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
             <h1 className="text-sm font-semibold text-mist">Tournament assistant</h1>
-            <Badge tone="info">ask in plain words</Badge>
+            <Badge tone="info">runs your tournament</Badge>
+            {status?.model ? (
+              <span className="hidden text-[11px] text-faint sm:inline" title="Free Coarena model used for this conversation">
+                {status.model}
+              </span>
+            ) : null}
           </div>
-          <div className="flex w-full min-w-0 flex-col gap-1 sm:ml-auto sm:max-w-[260px]">
+          <div className="flex w-full min-w-0 flex-col gap-1 sm:ml-auto sm:max-w-[280px]">
             <label className="sr-only" htmlFor="assistant-instance">
               Which tournament the conversation is about
             </label>
@@ -581,8 +923,8 @@ export function AssistantPage() {
         </div>
       </header>
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-4 md:px-6">
-        <div className="mx-auto flex max-w-3xl flex-col gap-3">
+      <div ref={scrollRef} onScroll={onScroll} className="relative min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-4 md:px-6">
+        <div className="mx-auto flex max-w-4xl flex-col gap-3">
           {aiUnavailable ? <ErrorBanner message={status?.note ?? "The AI assistant is not available right now."} /> : null}
           {outOfMessages && !aiUnavailable ? (
             <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-500">
@@ -591,22 +933,132 @@ export function AssistantPage() {
             </div>
           ) : null}
 
+          {selected ? (
+            <section className="panel p-3 sm:p-4" aria-label="Tournament context">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="label-caps text-haze">Working on</div>
+                  <div className="mt-0.5 truncate text-sm font-semibold text-mist">{selected.name}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {contextLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin text-haze" aria-hidden="true" /> : null}
+                  <button
+                    type="button"
+                    onClick={refreshContext}
+                    className="inline-flex items-center gap-1 rounded-md border border-line-strong bg-ink-850 px-2 py-1 text-[11px] text-haze hover:text-mist"
+                    aria-label="Refresh tournament context"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" /> Refresh
+                  </button>
+                </div>
+              </div>
+
+              {overview ? (
+                <>
+                  <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-5">
+                    {stats.map(([label, value]) => (
+                      <div key={String(label)} className="rounded-md border border-line bg-ink-900/60 px-2.5 py-2">
+                        <div className="truncate text-[10px] uppercase tracking-wide text-haze">{label}</div>
+                        <div className="mt-0.5 text-lg font-semibold leading-none text-mist">{value}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-3">
+                    <div className="flex items-center justify-between text-[11px] text-haze">
+                      <span>Round progress</span>
+                      <span>
+                        {roundsWithDraw} of {overview.rounds.length} round{overview.rounds.length === 1 ? "" : "s"} with a draw
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-ink-800" aria-hidden="true">
+                      <div className="h-full rounded-full bg-signal transition-all" style={{ width: `${progressPercent}%` }} />
+                    </div>
+                    {overview.rounds.length > 0 ? (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {overview.rounds.slice(0, 6).map((round) => (
+                          <span
+                            key={round.id}
+                            className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                              round.drawStatus === "released"
+                                ? "border-moss-600/40 bg-moss-600/10 text-moss-400"
+                                : round.drawStatus === "none"
+                                  ? "border-line bg-ink-900 text-haze"
+                                  : "border-amber-500/35 bg-amber-500/5 text-amber-500"
+                            }`}
+                          >
+                            {round.name}:{" "}
+                            {round.drawStatus === "none" ? "no draw" : round.drawStatus === "released" ? "published" : "draft"}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-xs text-haze">No rounds exist yet. Ask me to create them.</p>
+                    )}
+                  </div>
+                </>
+              ) : contextError ? (
+                <p className="mt-2 text-xs text-amber-500">
+                  The tournament's live state could not be read: {contextError}
+                </p>
+              ) : (
+                <p className="mt-2 text-xs text-haze">Reading the tournament's current teams, rounds and results…</p>
+              )}
+
+              {context?.recommendations && context.recommendations.length > 0 && (
+                <div className="mt-3 border-t border-line pt-3">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-haze">
+                    <Lightbulb className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+                    Needs attention ({context.recommendations.length})
+                  </div>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                    {context.recommendations.slice(0, 4).map((item) => (
+                      <div key={item.id} className={`rounded-md border px-2.5 py-2 ${severityTone(item.severity)}`}>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="break-words text-xs font-medium text-mist">{item.title}</div>
+                            <p className="mt-0.5 break-words text-[11px] leading-snug text-haze">{item.detail}</p>
+                          </div>
+                          {item.prompt ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInput(item.prompt!);
+                                textareaRef.current?.focus();
+                              }}
+                              className="shrink-0 rounded border border-line-strong bg-ink-850 px-1.5 py-0.5 text-[10px] text-mist hover:bg-ink-800"
+                            >
+                              Ask
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          ) : null}
+
           {messages.length === 0 ? (
             <div className="panel p-4 sm:p-5">
               <div className="flex items-center gap-2 text-sm font-semibold text-mist">
                 <Bot className="h-4 w-4 text-accent" aria-hidden="true" /> Tell me what you want to do
               </div>
               <p className="mt-2 text-[15px] leading-relaxed text-haze">
-                I can set up rounds, motions, draws and results, add people from a file, change settings, check problems
-                and make backups. Ask in your own words.
+                I can create and manage tournaments, add institutions, teams and adjudicators, run rounds and draws,
+                publish motions and show real standings. I read the tournament's live data before acting and ask before
+                anything irreversible.
               </p>
-              <div className="mt-3 flex flex-col gap-2">
+              <div className="mt-3 grid gap-2 sm:grid-cols-2">
                 {SUGGESTIONS.map((s) => (
                   <button
                     key={s}
                     type="button"
-                    onClick={() => setInput(s)}
-                    className="rounded-md border border-line bg-ink-900 px-3 py-2.5 text-left text-[15px] text-haze hover:border-line-strong hover:text-mist"
+                    onClick={() => {
+                      setInput(s);
+                      textareaRef.current?.focus();
+                    }}
+                    className="rounded-md border border-line bg-ink-900 px-3 py-2.5 text-left text-sm text-haze hover:border-line-strong hover:text-mist"
                   >
                     {s}
                   </button>
@@ -616,28 +1068,62 @@ export function AssistantPage() {
           ) : null}
 
           {messages.map((m) => (
-            <MessageBubble key={m.id} message={m} onRate={(rating) => void rate(m, rating)} />
+            <MessageBubble
+              key={m.id}
+              message={m}
+              onRate={(rating) => void rate(m, rating)}
+              onRetry={() => void retryMessage(m)}
+              retryBusy={pending}
+            />
           ))}
 
           {pending ? (
-            <div className="flex flex-col gap-1 text-sm text-haze">
-              <div className="flex items-center gap-2">
-                <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
-                {operation?.progress.at(-1)?.label ?? "Working"} — this keeps running if you close the app.
+            <div className="flex gap-2">
+              <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full border border-signal/25 bg-signal/10">
+                <Bot className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1 rounded-xl border border-line bg-ink-900/60 px-3.5 py-3">
+                {partial.trim() ? (
+                  <Markdown text={partial} />
+                ) : (
+                  <div className="flex items-center gap-2 text-sm text-haze">
+                    <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+                    {progressLabel} — this keeps running if you close the app.
+                  </div>
+                )}
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-faint">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2 className="h-3 w-3 animate-spin text-accent" aria-hidden="true" />
+                    {partial.trim() ? "Generating" : progressLabel}
+                    <TypingDots />
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void stopGeneration()}
+                    className="ml-auto inline-flex items-center gap-1 rounded-md border border-line-strong bg-ink-850 px-2 py-1 text-[11px] text-mist hover:bg-ink-800"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" /> Stop
+                  </button>
+                </div>
+                {operation && operation.steps.length > 0 ? <ActionSteps steps={operation.steps} /> : null}
               </div>
-              {operation && operation.steps.length > 0 ? (
-                <p className="pl-6 text-xs text-faint">
-                  {operation.steps.filter((s) => s.ok).map((s) => s.summary).join(" · ")}
-                </p>
-              ) : null}
             </div>
           ) : null}
 
+          {showJump ? (
+            <button
+              type="button"
+              onClick={scrollToBottom}
+              className="sticky bottom-2 mx-auto rounded-full border border-line-strong bg-ink-850 px-3 py-1.5 text-xs text-mist shadow-lg hover:bg-ink-800"
+            >
+              Jump to latest
+            </button>
+          ) : null}
         </div>
       </div>
 
       <div className="border-t border-line bg-ink-950/90 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-4 md:px-6">
-        <div className="mx-auto max-w-3xl">
+        <div className="mx-auto max-w-4xl">
           {files.length > 0 ? (
             <div className="mb-2 flex flex-wrap gap-2">
               {files.map((f) => (
@@ -681,12 +1167,13 @@ export function AssistantPage() {
               <Paperclip className="h-4 w-4" aria-hidden="true" />
             </button>
             <textarea
+              ref={textareaRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  void send();
+                  if (!pending) void send();
                 }
               }}
               rows={1}
@@ -694,126 +1181,44 @@ export function AssistantPage() {
               placeholder={
                 outOfMessages
                   ? "Daily limit reached"
-                  : selected
-                    ? `Ask about ${selected.name}, or anything else I can do`
-                    : "Ask me to create or manage a tournament"
+                  : pending
+                    ? "Generating… use Stop to end it"
+                    : selected
+                      ? `Ask about ${selected.name}, or anything else I can do`
+                      : "Ask me to create or manage a tournament"
               }
               aria-label="Message the assistant"
-              disabled={outOfMessages || aiUnavailable}
-              className="max-h-40 min-h-11 min-w-0 flex-1 resize-none rounded-md border border-line-strong bg-ink-900 px-3 py-2.5 text-base text-mist placeholder:text-faint focus:border-focus focus:outline-none disabled:opacity-60"
+              disabled={aiUnavailable || outOfMessages}
+              className="min-h-[2.75rem] min-w-0 flex-1 resize-none rounded-md border border-line-strong bg-ink-900 px-3 py-2.5 text-[15px] text-mist placeholder:text-faint focus:border-focus focus:outline-none disabled:opacity-50 sm:text-sm"
             />
-            <button
-              type="button"
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-md border border-primary bg-primary text-on-primary disabled:opacity-40"
-              aria-label="Send message"
-              onClick={() => void send()}
-              disabled={pending || (input.trim().length === 0 && files.length === 0) || aiUnavailable || outOfMessages}
-            >
-              {pending ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
+            {pending ? (
+              <button
+                type="button"
+                onClick={() => void stopGeneration()}
+                aria-label="Stop generating"
+                className="grid h-11 shrink-0 place-items-center rounded-md border border-line-strong bg-ink-850 px-3 text-xs font-medium text-mist hover:bg-ink-800"
+              >
+                <span className="inline-flex items-center gap-1">
+                  <X className="h-4 w-4" aria-hidden="true" /> Stop
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void send()}
+                disabled={(!input.trim() && files.length === 0) || outOfMessages || aiUnavailable}
+                aria-label="Send message"
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-md border border-primary bg-primary text-on-primary hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-40"
+              >
                 <ArrowUp className="h-4 w-4" aria-hidden="true" />
-              )}
-            </button>
+              </button>
+            )}
           </div>
-          <p className="mt-1.5 hidden text-[11px] text-faint sm:block">
-            Attach .csv, .txt or .md files up to {Math.round(maxFileBytes / 1024)} KB each. Attached files are checked
-            in full before anything is imported, and every change is verified against your tournament.
+          <p className="mt-1.5 text-[11px] text-faint">
+            The assistant reads the tournament's live data and verifies every change. It never carries out actions that
+            are not allowed for your account.
           </p>
         </div>
-      </div>
-    </div>
-  );
-}
-
-function MessageBubble({ message, onRate }: { message: ChatMessage; onRate: (rating: "up" | "down") => void }) {
-  const isUser = message.role === "user";
-  return (
-    <div className={`flex min-w-0 gap-2 sm:gap-2.5 ${isUser ? "flex-row-reverse" : ""}`}>
-      <span
-        className={`mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full border ${
-          isUser ? "border-line bg-ink-800" : "border-accent/30 bg-accent/10"
-        }`}
-        aria-hidden="true"
-      >
-        {isUser ? <User className="h-3.5 w-3.5 text-haze" /> : <Bot className="h-3.5 w-3.5 text-accent" />}
-      </span>
-      <div className={`min-w-0 max-w-[calc(100%-2.25rem)] ${isUser ? "text-right" : ""}`}>
-        <div
-          className={`whitespace-pre-wrap break-words rounded-2xl border px-3.5 py-2.5 text-[15px] leading-relaxed ${
-            isUser
-              ? "border-line-strong bg-ink-800 text-mist"
-              : message.failed
-                ? "border-rose-600/40 bg-rose-600/10 text-rose-500"
-                : "border-line bg-ink-900 text-haze"
-          }`}
-        >
-          {message.content}
-        </div>
-        {message.attachmentNames && message.attachmentNames.length > 0 ? (
-          <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
-            {message.attachmentNames.map((name) => (
-              <span
-                key={name}
-                className="inline-flex max-w-full items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[11px] text-haze"
-              >
-                <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="max-w-[180px] truncate">{name}</span>
-              </span>
-            ))}
-          </div>
-        ) : null}
-        {message.attachmentSummary && message.attachmentSummary.length > 0 ? (
-          <div className="mt-1.5 space-y-1">
-            {message.attachmentSummary.map((file) => (
-              <div key={file.filename} className="text-[11px] text-haze">
-                {file.filename}: {file.rows} row(s), {file.kind ? `read as ${file.kind.replace(/_/g, " ")}` : "not recognised"}
-                {file.problems > 0 ? `, ${file.problems} problem(s)` : ""}
-                {file.duplicate ? " (already attached earlier)" : ""}
-              </div>
-            ))}
-          </div>
-        ) : null}
-        {message.steps && message.steps.length > 0 ? (
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {message.steps.map((s, i) => (
-              <span
-                key={i}
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] ${
-                  s.ok
-                    ? "border-moss-600/30 bg-moss-600/10 text-moss-500"
-                    : "border-amber-400/30 bg-amber-400/10 text-amber-500"
-                }`}
-              >
-                {s.ok ? <Check className="h-3 w-3" aria-hidden="true" /> : <TriangleAlert className="h-3 w-3" aria-hidden="true" />}
-                {s.summary}
-              </span>
-            ))}
-          </div>
-        ) : null}
-        {!isUser && !message.failed && message.requestId ? (
-          <div className="mt-1.5 flex items-center gap-1 text-haze">
-            <span className="mr-1 text-[11px]">Was this helpful?</span>
-            <button
-              type="button"
-              aria-label="This reply was helpful"
-              aria-pressed={message.rating === "up"}
-              className={`rounded p-1 hover:bg-ink-800 ${message.rating === "up" ? "text-moss-500" : ""}`}
-              onClick={() => onRate("up")}
-            >
-              <ThumbsUp className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label="This reply was not helpful"
-              aria-pressed={message.rating === "down"}
-              className={`rounded p-1 hover:bg-ink-800 ${message.rating === "down" ? "text-rose-500" : ""}`}
-              onClick={() => onRate("down")}
-            >
-              <ThumbsDown className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : null}
       </div>
     </div>
   );

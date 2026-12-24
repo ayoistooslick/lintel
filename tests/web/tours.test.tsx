@@ -128,10 +128,11 @@ function Page({ route, targets }: { route: string; targets: string[] }) {
 
 function renderTours() {
   return render(
-    <MemoryRouter initialEntries={["/"]}>
+    <MemoryRouter initialEntries={["/dashboard"]}>
       <TourProvider>
         <Routes>
-          <Route path="/" element={<Page route="Home" targets={["home-welcome", "getting-started", "home-quick-actions"]} />} />
+          <Route path="/" element={<Page route="Landing" targets={[]} />} />
+          <Route path="/dashboard" element={<Page route="Home" targets={["home-welcome", "getting-started", "home-quick-actions"]} />} />
           <Route path="/hosting" element={<Page route="Hosting" targets={["new-tournament", "tournament-list"]} />} />
           <Route path="/setup" element={<Page route="Setup" targets={["setup-page", "setup-tabs"]} />} />
           <Route path="/maintenance" element={<Page route="Maintenance" targets={["maintenance-page", "maintenance-health"]} />} />
@@ -151,7 +152,7 @@ describe("Driver.js guided tours", () => {
 
     await waitFor(() => expect(driverState.configs.length).toBe(1));
     expect(driverState.drives.at(-1)).toBe(0);
-    expect(screen.getByTestId("location").textContent).toBe("/");
+    expect(screen.getByTestId("location").textContent).toBe("/dashboard");
     expect(screen.getByTestId("active-tour").textContent).toBe("getting-started");
     expect(driverState.last.steps[0].element).toBe('[data-tour="home-welcome"]');
     expect(driverState.last.steps[0].popover.progressText).toBe("Step 1 of 7");
@@ -162,7 +163,7 @@ describe("Driver.js guided tours", () => {
       expect(localStorage.getItem("lintel-tour-state")).toContain('"index":1');
     });
     await waitFor(() => expect(driverState.drives.at(-1)).toBe(1));
-    expect(screen.getByTestId("location").textContent).toBe("/");
+    expect(screen.getByTestId("location").textContent).toBe("/dashboard");
 
     // Next crosses from Home to Tournaments. The provider navigates and starts
     // the driver again on the new page's real element.

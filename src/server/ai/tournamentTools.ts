@@ -14,18 +14,28 @@ import {
   addVenue,
   checkPublicPages,
   createDraw,
+  deleteAdjudicator,
+  deleteInstitution,
   deleteMotion,
+  deleteTeam,
+  deleteVenue,
   publishDraw,
   readParticipants,
   readMotions,
   readStandings,
   readTournamentOverview,
   releaseMotions,
+  saveAdjudicators,
+  saveInstitutions,
   saveMotion,
   saveRound,
+  saveTeams,
+  saveVenues,
   setRoundAvailability,
+  type ParticipantData,
   type RoundInfo,
 } from "../tabbycat/operations";
+import { buildTournamentRecommendations } from "./context";
 import { ToolError, type ToolSpec } from "./tools";
 
 function ownedOrReject(instance: InstanceRow | null, userId: string): InstanceRow {
@@ -336,18 +346,302 @@ async function standingsTool(userId: string, args: Record<string, unknown>): Pro
   }
 }
 
+function deriveCode(name: string): string {
+  const words = name
+    .normalize("NFKD")
+    .replace(/[^A-Za-z0-9 ]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length > 1) {
+    const initials = words.map((word) => word[0]!.toUpperCase()).join("");
+    if (initials.length >= 2) return initials.slice(0, 12);
+  }
+  const single = (words[0] ?? name).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return (single || "INST").slice(0, 12);
+}
+
+function resolveInstitutionId(participants: ParticipantData, instance: InstanceRow, rawId: unknown, rawName: unknown): number | null {
+  if (rawId !== undefined && rawId !== null && rawId !== "") {
+    const id = Number(rawId);
+    if (participants.institutions.some((item) => item.id === id)) return id;
+    throw new ToolError(`Institution id ${rawId} is not in ${instance.name}. Use list_participants to see this tournament's institutions.`);
+  }
+  const value = String(rawName ?? "").trim();
+  if (value === "") return null;
+  const needle = value.toLowerCase();
+  const match = participants.institutions.find(
+    (item) => item.name.toLowerCase() === needle || item.code.toLowerCase() === needle || String(item.id) === needle,
+  );
+  if (match) return match.id;
+  throw new ToolError(
+    `Institution "${value}" is not in ${instance.name}. Add it first with add_institutions, or choose one of: ${participants.institutions.map((item) => item.name).join(", ") || "none yet"}.`,
+  );
+}
+
+function parseSpeakerList(raw: unknown): { name: string; email?: string }[] {
+  if (!Array.isArray(raw)) return [];
+  const result: { name: string; email?: string }[] = [];
+  for (const entry of raw) {
+    if (typeof entry === "string") {
+      const name = entry.trim();
+      if (name) result.push({ name });
+    } else if (entry && typeof entry === "object") {
+      const item = entry as { name?: unknown; email?: unknown };
+      const name = String(item.name ?? "").trim();
+      if (name) result.push({ name, ...(item.email ? { email: String(item.email).trim() } : {}) });
+    }
+  }
+  return result;
+}
+
+async function institutionsTool(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
+  const instance = ready(await resolve(userId, args.instanceId ?? args.tournament));
+  const rawItems = Array.isArray(args.items)
+    ? args.items
+    : Array.isArray(args.institutions)
+      ? (args.institutions as unknown[]).map((value) => (typeof value === "string" ? { name: value } : value))
+      : [];
+  if (rawItems.length === 0) {
+    throw new ToolError("Give at least one institution as { name, code } in an items list. A short code is derived from the name when omitted.");
+  }
+  try {
+    const current = (await readParticipants(instance)).participants;
+    const existingByName = new Map(current.institutions.map((item) => [item.name.toLowerCase(), item]));
+    const items: { id?: number; name: string; code: string }[] = [];
+    const skipped: string[] = [];
+    for (const entry of rawItems) {
+      const input = typeof entry === "string" ? { name: entry } : ((entry ?? {}) as { id?: unknown; name?: unknown; code?: unknown });
+      const name = String(input.name ?? "").trim();
+      if (!name) throw new ToolError("Every institution needs a name.");
+      const code = String(input.code ?? "").trim() || deriveCode(name);
+      const existing = existingByName.get(name.toLowerCase());
+      if (existing && input.id === undefined) {
+        skipped.push(name);
+        continue;
+      }
+      items.push({
+        ...(input.id !== undefined || existing ? { id: input.id !== undefined ? Number(input.id) : existing!.id } : {}),
+        name,
+        code,
+      });
+    }
+    if (items.length === 0) {
+      return { text: `No new institutions were added; already present: ${skipped.join(", ")}. Current total: ${current.counts.institutions}.` };
+    }
+    const result = await saveInstitutions(instance, items);
+    const labels = items.map((item) => `${item.name} (${item.code})`).join(", ");
+    return {
+      text: `Saved ${items.length} institution(s) and read them back: ${labels}.${skipped.length ? ` Already present and skipped: ${skipped.join(", ")}.` : ""} Current total: ${result.participants.counts.institutions}.`,
+    };
+  } catch (err) {
+    wrap(err);
+  }
+}
+
+async function teamsTool(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
+  const instance = ready(await resolve(userId, args.instanceId ?? args.tournament));
+  const rawItems = Array.isArray(args.items) ? args.items : Array.isArray(args.teams) ? (args.teams as unknown[]) : [];
+  if (rawItems.length === 0) {
+    throw new ToolError("Give at least one team as { reference, institution, speakers: [\"Name\", ...] } in an items list.");
+  }
+  try {
+    const current = (await readParticipants(instance)).participants;
+    const required = current.substantiveSpeakers || 2;
+    const items: {
+      reference: string;
+      institutionId: number | null;
+      useInstitutionPrefix: boolean;
+      seed?: number | null;
+      speakers: { name: string; email?: string }[];
+    }[] = [];
+    const skipped: string[] = [];
+    for (const entry of rawItems) {
+      const input = (entry ?? {}) as {
+        reference?: unknown;
+        name?: unknown;
+        institution?: unknown;
+        institutionId?: unknown;
+        speakers?: unknown;
+        useInstitutionPrefix?: unknown;
+        seed?: unknown;
+      };
+      const reference = String(input.reference ?? input.name ?? "").trim();
+      if (!reference) throw new ToolError("Every team needs a name (reference).");
+      const institutionId = resolveInstitutionId(current, instance, input.institutionId, input.institution);
+      const duplicate = current.teams.find(
+        (team) => team.reference.toLowerCase() === reference.toLowerCase() && (team.institutionId ?? null) === institutionId,
+      );
+      if (duplicate) {
+        skipped.push(reference);
+        continue;
+      }
+      const speakers = parseSpeakerList(input.speakers);
+      if (speakers.length !== required) {
+        throw new ToolError(
+          `Team "${reference}" needs exactly ${required} speaker name(s), but ${speakers.length} were given. Pass speakers as ["First Last", ...].`,
+        );
+      }
+      items.push({
+        reference,
+        institutionId,
+        useInstitutionPrefix: Boolean(input.useInstitutionPrefix),
+        ...(input.seed !== undefined && input.seed !== null && input.seed !== "" ? { seed: Number(input.seed) } : {}),
+        speakers,
+      });
+    }
+    if (items.length === 0) {
+      return { text: `No new teams were added; already registered: ${skipped.join(", ")}. Current total: ${current.counts.teams} teams.` };
+    }
+    const result = await saveTeams(instance, items);
+    const labels = items.map((item) => `${item.reference} (${item.speakers.map((s) => s.name).join(", ")})`).join("; ");
+    return {
+      text: `Saved ${items.length} team(s) and their speakers, read back from the tournament: ${labels}.${skipped.length ? ` Already present and skipped: ${skipped.join(", ")}.` : ""} Current total: ${result.participants.counts.teams} teams, ${result.participants.counts.speakers} speakers.`,
+    };
+  } catch (err) {
+    wrap(err);
+  }
+}
+
+async function adjudicatorsTool(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
+  const instance = ready(await resolve(userId, args.instanceId ?? args.tournament));
+  const rawItems = Array.isArray(args.items) ? args.items : Array.isArray(args.adjudicators) ? (args.adjudicators as unknown[]) : [];
+  if (rawItems.length === 0) {
+    throw new ToolError("Give at least one adjudicator as { name, institution?, email?, baseScore? } in an items list.");
+  }
+  try {
+    const current = (await readParticipants(instance)).participants;
+    const existingNames = new Set(current.adjudicators.map((item) => item.name.toLowerCase()));
+    const items: {
+      name: string;
+      institutionId: number | null;
+      email?: string;
+      baseScore?: number;
+      trainee?: boolean;
+      independent?: boolean;
+      adjCore?: boolean;
+    }[] = [];
+    const skipped: string[] = [];
+    for (const entry of rawItems) {
+      const input = typeof entry === "string" ? { name: entry } : ((entry ?? {}) as Record<string, unknown>);
+      const name = String(input.name ?? "").trim();
+      if (!name) throw new ToolError("Every adjudicator needs a name.");
+      if (existingNames.has(name.toLowerCase()) && input.id === undefined) {
+        skipped.push(name);
+        continue;
+      }
+      const institutionId = resolveInstitutionId(current, instance, input.institutionId, input.institution);
+      items.push({
+        name,
+        institutionId,
+        ...(input.email ? { email: String(input.email).trim() } : {}),
+        ...(input.baseScore !== undefined && input.baseScore !== null && input.baseScore !== "" ? { baseScore: Number(input.baseScore) } : {}),
+        ...(input.trainee !== undefined ? { trainee: Boolean(input.trainee) } : {}),
+        ...(input.independent !== undefined ? { independent: Boolean(input.independent) } : {}),
+        ...(input.adjCore !== undefined ? { adjCore: Boolean(input.adjCore) } : {}),
+      });
+    }
+    if (items.length === 0) {
+      return { text: `No new adjudicators were added; already present: ${skipped.join(", ")}. Current total: ${current.counts.adjudicators}.` };
+    }
+    const result = await saveAdjudicators(instance, items);
+    return {
+      text: `Saved ${items.length} adjudicator(s) and read them back: ${items.map((item) => item.name).join(", ")}.${skipped.length ? ` Already present and skipped: ${skipped.join(", ")}.` : ""} Current total: ${result.participants.counts.adjudicators}.`,
+    };
+  } catch (err) {
+    wrap(err);
+  }
+}
+
+async function venuesTool(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
+  const instance = ready(await resolve(userId, args.instanceId ?? args.tournament));
+  const rawItems = Array.isArray(args.items) ? args.items : Array.isArray(args.venues) ? (args.venues as unknown[]) : [];
+  if (rawItems.length === 0) throw new ToolError("Give at least one room as { name, priority? } in an items list.");
+  try {
+    const current = (await readParticipants(instance)).participants;
+    const existing = new Set(current.venues.map((item) => item.name.toLowerCase()));
+    const items: { name: string; priority: number; url?: string }[] = [];
+    const skipped: string[] = [];
+    for (const entry of rawItems) {
+      const input = typeof entry === "string" ? { name: entry } : ((entry ?? {}) as Record<string, unknown>);
+      const name = String(input.name ?? "").trim();
+      if (!name) throw new ToolError("Every room needs a name.");
+      if (existing.has(name.toLowerCase())) {
+        skipped.push(name);
+        continue;
+      }
+      const priority = input.priority === undefined || input.priority === null ? 100 : Number(input.priority);
+      if (!Number.isInteger(priority)) throw new ToolError(`Room "${name}": priority must be a whole number.`);
+      items.push({ name, priority, ...(input.url ? { url: String(input.url).trim() } : {}) });
+    }
+    if (items.length === 0) {
+      return { text: `No new rooms were added; already present: ${skipped.join(", ")}. Current total: ${current.counts.venues}.` };
+    }
+    const result = await saveVenues(instance, items);
+    return {
+      text: `Saved ${items.length} room(s) and read them back: ${items.map((item) => item.name).join(", ")}.${skipped.length ? ` Already present and skipped: ${skipped.join(", ")}.` : ""} Current total: ${result.participants.counts.venues}.`,
+    };
+  } catch (err) {
+    wrap(err);
+  }
+}
+
+async function deleteParticipantTool(
+  userId: string,
+  args: Record<string, unknown>,
+  kind: "institution" | "team" | "adjudicator" | "venue",
+): Promise<{ text: string }> {
+  const instance = ready(await resolve(userId, args.instanceId ?? args.tournament));
+  requireConfirm(args.confirm, `deleting a ${kind}`);
+  const id = Number(args.id);
+  if (!Number.isInteger(id) || id < 1) throw new ToolError(`Give the numeric id of the ${kind} to delete.`);
+  try {
+    if (kind === "institution") await deleteInstitution(instance, id);
+    else if (kind === "team") await deleteTeam(instance, id);
+    else if (kind === "adjudicator") await deleteAdjudicator(instance, id);
+    else await deleteVenue(instance, id);
+    return { text: `Removed the ${kind} (id ${id}) from ${instance.name} and read the updated participant list back.` };
+  } catch (err) {
+    wrap(err);
+  }
+}
+
+async function recommendationsTool(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
+  const instance = ready(await resolve(userId, args.instanceId ?? args.tournament));
+  try {
+    const report = await readTournamentOverview(instance);
+    const recommendations = buildTournamentRecommendations(report);
+    if (recommendations.length === 0) {
+      return {
+        text: `No outstanding issues found in ${report.tournament.name}. Teams ${report.counts.teams}, adjudicators ${report.counts.adjudicators}, venues ${report.counts.venues}, rounds ${report.counts.rounds}, confirmed ballots ${report.counts.confirmedBallots}.`,
+      };
+    }
+    return {
+      text: `What needs attention in ${report.tournament.name}:\n${recommendations
+        .map((item) => `- [${item.severity}] ${item.title}: ${item.detail}`)
+        .join("\n")}`,
+    };
+  } catch (err) {
+    wrap(err);
+  }
+}
+
 async function participantsTool(userId: string, args: Record<string, unknown>): Promise<{ text: string }> {
   const instance = ready(await resolve(userId, args.instanceId ?? args.tournament));
   try {
     const { participants } = await readParticipants(instance);
     const speakers = participants.teams.flatMap((team) => team.speakers);
+    const unassignedTeams = participants.teams.filter((team) => team.debateCount === 0).map((team) => team.shortReference || team.reference);
+    const unassignedAdjudicators = participants.adjudicators.filter((adj) => adj.debateCount === 0).map((adj) => adj.name);
     return {
       text: [
         `Teams (${participants.teams.length}): ${participants.teams.map((team) => team.shortReference || team.reference).join(", ") || "none"}`,
+        `Teams with no debate in any draw yet (${unassignedTeams.length}): ${unassignedTeams.join(", ") || "none"}`,
         `Speakers (${speakers.length}): ${speakers.map((speaker) => speaker.name).join(", ") || "none"}`,
         `Adjudicators (${participants.adjudicators.length}): ${participants.adjudicators.map((adj) => adj.name).join(", ") || "none"}`,
+        `Adjudicators not yet assigned to a debate (${unassignedAdjudicators.length}): ${unassignedAdjudicators.join(", ") || "none"}`,
         `Venues (${participants.venues.length}): ${participants.venues.map((venue) => venue.name).join(", ") || "none"}`,
-        `Institutions (${participants.institutions.length}): ${participants.institutions.map((i) => i.name).join(", ") || "none"}`,
+        `Institutions (${participants.institutions.length}): ${participants.institutions.map((i) => `${i.name} (id ${i.id}, code ${i.code})`).join(", ") || "none"}`,
       ].join("\n"),
     };
   } catch (err) {
@@ -612,5 +906,205 @@ export const tournamentTools: ToolSpec[] = [
       },
     },
     execute: publicPagesTool,
+  },
+  {
+    definition: {
+      type: "function",
+      function: {
+        name: "add_institutions",
+        description:
+          "Add or update institutions in one request. Give items as {name, code}; code is derived from the name when omitted. Existing names are skipped unless an id is supplied. Values are saved through Tabbycat and read back.",
+        parameters: instanceIdOnly(
+          {
+            items: {
+              type: "array",
+              minItems: 1,
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "integer", description: "Set to update an existing institution" },
+                  name: { type: "string", description: "Institution name" },
+                  code: { type: "string", description: "Short code, for example REGENT" },
+                },
+                required: ["name"],
+              },
+            },
+          },
+          ["instanceId", "items"],
+        ),
+      },
+    },
+    execute: institutionsTool,
+  },
+  {
+    definition: {
+      type: "function",
+      function: {
+        name: "add_teams",
+        description:
+          "Register one or more teams with their speakers. Each team needs its name (reference), optional institution name or id, and exactly the tournament's number of speaker names. Existing teams are skipped. Saved and read back through Tabbycat.",
+        parameters: instanceIdOnly(
+          {
+            items: {
+              type: "array",
+              minItems: 1,
+              items: {
+                type: "object",
+                properties: {
+                  reference: { type: "string", description: "Team name" },
+                  institution: { type: "string", description: "Institution name or code already in this tournament" },
+                  institutionId: { type: "integer", description: "Institution id from list_participants" },
+                  useInstitutionPrefix: { type: "boolean", description: "Add the institution name before the team name" },
+                  seed: { type: "integer" },
+                  speakers: {
+                    type: "array",
+                    items: { type: "string" },
+                    description: "Speaker names, for example [\"Ada Obi\", \"Tunde Bello\"]",
+                  },
+                },
+                required: ["reference", "speakers"],
+              },
+            },
+          },
+          ["instanceId", "items"],
+        ),
+      },
+    },
+    execute: teamsTool,
+  },
+  {
+    definition: {
+      type: "function",
+      function: {
+        name: "add_adjudicators",
+        description:
+          "Add one or more adjudicators with optional institution, email, rating (baseScore), trainee, independent or core status. Existing names are skipped. Saved and read back through Tabbycat.",
+        parameters: instanceIdOnly(
+          {
+            items: {
+              type: "array",
+              minItems: 1,
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  institution: { type: "string", description: "Institution name or code in this tournament" },
+                  institutionId: { type: "integer" },
+                  email: { type: "string" },
+                  baseScore: { type: "number", description: "Rating within the tournament's allowed range" },
+                  trainee: { type: "boolean" },
+                  independent: { type: "boolean" },
+                  adjCore: { type: "boolean" },
+                },
+                required: ["name"],
+              },
+            },
+          },
+          ["instanceId", "items"],
+        ),
+      },
+    },
+    execute: adjudicatorsTool,
+  },
+  {
+    definition: {
+      type: "function",
+      function: {
+        name: "save_venues",
+        description:
+          "Add several rooms at once as {name, priority?}. Duplicates are skipped. Saved and read back through Tabbycat.",
+        parameters: instanceIdOnly(
+          {
+            items: {
+              type: "array",
+              minItems: 1,
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  priority: { type: "integer", description: "1 (first choice) to 100" },
+                  url: { type: "string" },
+                },
+                required: ["name"],
+              },
+            },
+          },
+          ["instanceId", "items"],
+        ),
+      },
+    },
+    execute: venuesTool,
+  },
+  {
+    definition: {
+      type: "function",
+      function: {
+        name: "delete_institution",
+        description:
+          "Delete an institution by numeric id. This cannot be undone. Ask the person first, then call again with confirm: true. Refused while teams or adjudicators still use it.",
+        parameters: instanceIdOnly(
+          { id: { type: "integer" }, confirm: { type: "boolean", description: "Only true after the person agrees" } },
+          ["instanceId", "id", "confirm"],
+        ),
+      },
+    },
+    execute: (userId, args) => deleteParticipantTool(userId, args, "institution"),
+  },
+  {
+    definition: {
+      type: "function",
+      function: {
+        name: "delete_team",
+        description:
+          "Delete a team by numeric id. This cannot be undone. Ask first, then call again with confirm: true. Refused once the team has debates.",
+        parameters: instanceIdOnly(
+          { id: { type: "integer" }, confirm: { type: "boolean", description: "Only true after the person agrees" } },
+          ["instanceId", "id", "confirm"],
+        ),
+      },
+    },
+    execute: (userId, args) => deleteParticipantTool(userId, args, "team"),
+  },
+  {
+    definition: {
+      type: "function",
+      function: {
+        name: "delete_adjudicator",
+        description:
+          "Delete an adjudicator by numeric id. This cannot be undone. Ask first, then call again with confirm: true. Refused once assigned to debates.",
+        parameters: instanceIdOnly(
+          { id: { type: "integer" }, confirm: { type: "boolean", description: "Only true after the person agrees" } },
+          ["instanceId", "id", "confirm"],
+        ),
+      },
+    },
+    execute: (userId, args) => deleteParticipantTool(userId, args, "adjudicator"),
+  },
+  {
+    definition: {
+      type: "function",
+      function: {
+        name: "delete_venue",
+        description:
+          "Delete a room by numeric id. This cannot be undone. Ask first, then call again with confirm: true. Refused once the room is part of a draw.",
+        parameters: instanceIdOnly(
+          { id: { type: "integer" }, confirm: { type: "boolean", description: "Only true after the person agrees" } },
+          ["instanceId", "id", "confirm"],
+        ),
+      },
+    },
+    execute: (userId, args) => deleteParticipantTool(userId, args, "venue"),
+  },
+  {
+    definition: {
+      type: "function",
+      function: {
+        name: "get_recommendations",
+        description:
+          "Read the tournament's real data and list only the administrative tasks that are actually missing or inconsistent: participants, rounds, availability, unpublished draws, missing results and broken public pages. Use it when asked what needs attention or what to do next.",
+        parameters: instanceIdOnly(),
+      },
+    },
+    execute: recommendationsTool,
   },
 ];

@@ -20,8 +20,11 @@ import { aiConfigured } from "./agent";
 import type { AttachmentNote, UiMessage } from "./turn";
 import { executeTool } from "./tools";
 import { storeChatAttachment } from "./attachments";
+import { TournamentOperationError, readTournamentOverview } from "../tabbycat/operations";
+import { buildTournamentRecommendations } from "./context";
 import {
   beginOperation,
+  cancelOperation,
   executeToolOnce,
   findOperationByKey,
   getOperation,
@@ -100,6 +103,9 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
     return c.json({
       available,
       model: config.aiModel,
+      fallbackModels: config.aiFallbackModels,
+      models: [config.aiModel, ...config.aiFallbackModels],
+      streaming: config.aiStream,
       limits: {
         dailyMessages: usage.limit,
         maxAttachments: config.aiMaxAttachments,
@@ -274,6 +280,50 @@ export function registerAiRoutes(app: Hono<AppEnv>) {
       .run("UPDATE ai_operations SET viewed_at = ? WHERE id = ?", now(), operation.id)
       .catch(() => undefined);
     return c.json({ operation: toOperationDto(operation), usage: await getAiUsage(user.id) });
+  });
+
+  /** Stop a queued or running assistant turn. Completed work is returned unchanged. */
+  app.post("/api/ai/operations/:id/cancel", async (c) => {
+    const user = currentUser(c);
+    const operation = await cancelOperation(user.id, c.req.param("id"));
+    if (!operation) throw badRequest("That assistant operation does not exist for this account.");
+    return c.json({ operation: toOperationDto(operation), usage: await getAiUsage(user.id) });
+  });
+
+  /**
+   * Real tournament context and proactive recommendations for the selected
+   * tournament. Everything shown comes from its current Tabbycat database.
+   */
+  app.get("/api/ai/context", async (c) => {
+    const user = currentUser(c);
+    const instanceId = (c.req.query("instanceId") ?? "").trim();
+    if (!instanceId) return c.json({ instance: null, overview: null, recommendations: [] });
+    const instance = await assertInstanceAccess(instanceId, user.id);
+    if (!instance) throw badRequest("Choose a tournament first.");
+    const base = {
+      id: instance.id,
+      name: instance.name,
+      slug: instance.slug,
+      status: instance.status,
+      url: `${config.baseUrl}/t/${instance.slug}/`,
+    };
+    if (!["running", "stopped", "failed", "error"].includes(instance.status)) {
+      return c.json({ instance: base, overview: null, recommendations: [] });
+    }
+    try {
+      const overview = await readTournamentOverview(instance);
+      return c.json({
+        instance: base,
+        overview,
+        recommendations: buildTournamentRecommendations(overview),
+      });
+    } catch (err) {
+      const message =
+        err instanceof TournamentOperationError
+          ? err.message
+          : "Lintel could not read this tournament's current state.";
+      return c.json({ instance: base, overview: null, recommendations: [], error: message });
+    }
   });
 
   /** Operation history for one conversation, used to recover missed results. */

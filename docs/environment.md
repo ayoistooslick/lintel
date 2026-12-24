@@ -100,8 +100,18 @@ LINTEL_SCHEDULER_ENABLED=true
 # in frontend code, a URL, a log line or a commit. Keep it in .env.local or your
 # host's secret store.
 LINTEL_AI_BASE_URL=https://coarena.ai/api/v1
-LINTEL_AI_MODEL=deepseek-v4-1-flash-1017
+# Coarena free models only: gpt-6-2-sol, gpt-6-1-sol, gpt-6-1-terra, gpt-6-luna.
+# On a Coarena URL a paid or retired model id (for example the old deepseek id)
+# is ignored with a startup warning and the free default is used instead.
+LINTEL_AI_MODEL=gpt-6-2-sol
+# Ordered free fallbacks used on rate limits, timeouts, empty replies and
+# provider errors. Leave unset to try the rest of the free list.
+LINTEL_AI_FALLBACK_MODELS=gpt-6-1-sol,gpt-6-1-terra,gpt-6-luna
 # LINTEL_AI_API_KEY=coa_...
+# Stream assistant text as it arrives (default true).
+LINTEL_AI_STREAM=true
+# Per-attempt timeout before trying the next free model (ms).
+LINTEL_AI_ATTEMPT_TIMEOUT_MS=60000
 # Maximum tool rounds per message.
 LINTEL_AI_TOOL_ROUNDS=6
 # Assistant messages per authenticated account per local calendar day.

@@ -97,8 +97,14 @@ services:
       # Optional features.
       - key: LINTEL_AI_BASE_URL
         value: https://coarena.ai/api/v1
+      # Free Coarena models only. The server also refuses paid model ids and
+      # falls back across the rest of the free list if one is rate limited.
       - key: LINTEL_AI_MODEL
-        value: deepseek-v4-1-flash-1017
+        value: gpt-6-2-sol
+      - key: LINTEL_AI_FALLBACK_MODELS
+        value: gpt-6-1-sol,gpt-6-1-terra,gpt-6-luna
+      - key: LINTEL_AI_STREAM
+        value: "true"
       - key: LINTEL_AI_API_KEY
         sync: false
       - key: LINTEL_AI_DAILY_MESSAGES

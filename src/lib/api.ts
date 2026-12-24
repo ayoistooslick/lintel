@@ -91,6 +91,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       message = (details[0] as { message: string }).message;
     }
     const code = body?.error?.code ?? "unknown";
+    // A protected request returning 401 means the session expired. Announce it
+    // once so the auth provider can explain the redirect to the sign-in page.
+    // Credential endpoints, verification links and /me are deliberately excluded:
+    // a wrong password and an ordinary signed-out visit are not expired sessions.
+    const authPath = path.startsWith("/api/auth/");
+    const expectedAuthFailure =
+      path === "/api/auth/me" ||
+      path === "/api/auth/login" ||
+      path === "/api/auth/register" ||
+      path === "/api/auth/forgot-password" ||
+      path === "/api/auth/reset-password" ||
+      path === "/api/auth/verify-email" ||
+      path === "/api/auth/resend-verification" ||
+      path === "/api/auth/invitation/validate" ||
+      path === "/api/auth/accept-invitation";
+    if (
+      res.status === 401 &&
+      code === "unauthorized" &&
+      (!authPath || !expectedAuthFailure) &&
+      typeof window !== "undefined" &&
+      typeof window.dispatchEvent === "function"
+    ) {
+      window.dispatchEvent(new CustomEvent("lintel:session-expired", { detail: { path } }));
+    }
     // A subscription restriction is explained by a contextual paywall, not by a
     // generic error. Announce it so any page can open that explanation without
     // knowing about billing.

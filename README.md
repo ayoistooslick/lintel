@@ -369,15 +369,22 @@ are treated as data, never as instructions.
 
 ### Inference configuration
 
-Lintel uses **Coarena's Model API** (OpenAI-compatible). The default model,
-`deepseek-v4-1-flash-1017`, was chosen after live inference and multi-step tool
-calling tests against Lintel's real tools.
+Lintel uses **Coarena's Model API** (OpenAI-compatible) with **free models
+only**. The primary model is `gpt-6-2-sol`; it was chosen after live inference
+and multi-step tool-calling probes against Lintel's real tools. The fallback
+order is `gpt-6-1-sol`, `gpt-6-1-terra`, then `gpt-6-luna`, used on rate limits,
+timeouts, empty replies and provider errors. Responses stream token by token.
+The old `deepseek-v4-1-flash-1017` id is retired; on a Coarena URL any retired or
+paid model id is ignored with a startup warning and the free list is used.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `LINTEL_AI_BASE_URL` | yes | Defaults to `https://coarena.ai/api/v1`. Any OpenAI-compatible `/v1` endpoint works (a local Ollama too). |
-| `LINTEL_AI_MODEL` | yes | Defaults to `deepseek-v4-1-flash-1017`. Use any id from `https://coarena.ai/api/v1/models` that supports tools. |
+| `LINTEL_AI_MODEL` | yes | Defaults to `gpt-6-2-sol`. On Coarena only `gpt-6-2-sol`, `gpt-6-1-sol`, `gpt-6-1-terra` and `gpt-6-luna` are accepted. |
+| `LINTEL_AI_FALLBACK_MODELS` | optional | Comma-separated free fallback order. Defaults to the remaining free models. |
 | `LINTEL_AI_API_KEY` | yes for Coarena | Server-side key. It is never sent to the browser, put in a URL, logged, or committed. |
+| `LINTEL_AI_STREAM` | optional | Stream replies as they are generated (default `true`). |
+| `LINTEL_AI_ATTEMPT_TIMEOUT_MS` | optional | Timeout for one model attempt before trying the next free fallback (default 60000). |
 | `LINTEL_AI_TOOL_ROUNDS` | optional | Max tool rounds per message (default 6). |
 | `LINTEL_AI_DAILY_MESSAGES` | optional | Messages per account per local day (default 5). |
 | `LINTEL_DEFAULT_TIMEZONE` | optional | Timezone used before an account records its own (default `UTC`). |

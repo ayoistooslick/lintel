@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
 import path from "node:path";
 import { createLogger } from "./lib/logger";
+import { resolveAiModels } from "./ai/models";
 
 function intEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -162,6 +163,16 @@ function resolveBaseUrl(): string {
   return raw;
 }
 
+const aiBaseUrl = (process.env.LINTEL_AI_BASE_URL ?? "https://coarena.ai/api/v1").trim();
+const resolvedAiModels = resolveAiModels({
+  baseUrl: aiBaseUrl,
+  primary: process.env.LINTEL_AI_MODEL,
+  fallbacks: process.env.LINTEL_AI_FALLBACK_MODELS,
+});
+for (const warning of resolvedAiModels.warnings) {
+  createLogger("config").warn(warning);
+}
+
 export const config = {
   port,
   host: "0.0.0.0",
@@ -292,10 +303,23 @@ export const config = {
    * configurable — there is deliberately no provider SDK, and the key never
    * leaves the server.
    */
-  aiBaseUrl: process.env.LINTEL_AI_BASE_URL ?? "https://coarena.ai/api/v1",
+  aiBaseUrl: aiBaseUrl || "https://coarena.ai/api/v1",
   aiApiKey: process.env.LINTEL_AI_API_KEY ?? "",
-  aiModel: process.env.LINTEL_AI_MODEL ?? "deepseek-v4-1-flash-1017",
+  /** Primary model. On Coarena this is always one of the free models. */
+  aiModel: resolvedAiModels.primary,
+  /** Ordered free fallback models tried when the primary fails or is rate limited. */
+  aiFallbackModels: resolvedAiModels.fallbacks,
+  /** Full ordered model chain at startup. Re-resolved from the fields above on each call. */
+  aiModelCandidates: resolvedAiModels.candidates,
+  /** Configured paid or retired models that were refused on Coarena. */
+  aiIgnoredModels: resolvedAiModels.ignored,
+  aiModelWarnings: resolvedAiModels.warnings,
+  /** Stream model text as it arrives when the provider supports it. */
+  aiStream: boolEnv("LINTEL_AI_STREAM", true),
   aiMaxToolRounds: intEnv("LINTEL_AI_TOOL_ROUNDS", 6),
+  /** Timeout for one model attempt before moving to the next free model. */
+  aiAttemptTimeoutMs: intEnv("LINTEL_AI_ATTEMPT_TIMEOUT_MS", 60_000),
+  /** Overall assistant request timeout budget shown in the UI. */
   aiRequestTimeoutMs: intEnv("LINTEL_AI_TIMEOUT_MS", 120_000),
   /** Hard per-account budget: every user gets this many assistant messages a day. */
   aiDailyMessages: intEnv("LINTEL_AI_DAILY_MESSAGES", 5),

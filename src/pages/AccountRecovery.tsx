@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { LogoHorizontal } from "../components/Logo";
-import { Button, ErrorBanner, Field, Input, PasswordInput, SuccessBanner } from "../components/ui";
+import { Button, ErrorBanner, Field, Input, PasswordInput } from "../components/ui";
 import { api, ApiError } from "../lib/api";
+import { notifyAuth } from "../lib/authNotify";
 
 function PublicShell({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
   return (
@@ -31,20 +32,24 @@ function PublicShell({ title, subtitle, children }: { title: string; subtitle: s
 export function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
-    setError(null);
-    setSent(null);
     try {
       const res = await api.post<{ message?: string }>("/api/auth/forgot-password", { email });
-      setSent(res.message ?? "If an account exists for that address, a password reset link has been sent.");
+      notifyAuth(
+        "forgot-password",
+        "success",
+        res.message ?? "If an account exists for that address, a password reset link has been sent.",
+      );
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not reach Lintel. Check your connection and try again.");
+      notifyAuth(
+        "forgot-password-error",
+        "error",
+        err instanceof ApiError ? err.message : "Could not reach Lintel. Check your connection and try again.",
+      );
     } finally {
       setBusy(false);
     }
@@ -56,8 +61,6 @@ export function ForgotPasswordPage() {
       subtitle="Enter the email address on your account. We will send a single-use link that expires in 30 minutes."
     >
       <form onSubmit={submit} className="space-y-4">
-        <SuccessBanner message={sent} />
-        <ErrorBanner message={error} />
         <Field label="Email">
           <Input
             type="email"
@@ -83,22 +86,25 @@ export function ResetPasswordPage() {
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
     if (password !== confirm) {
-      setError("The two passwords do not match.");
+      notifyAuth("reset-mismatch", "error", "The two passwords do not match.");
       return;
     }
     setBusy(true);
-    setError(null);
     try {
       await api.post("/api/auth/reset-password", { token, password });
       setDone(true);
+      notifyAuth("reset-complete", "success", "Password updated successfully. Sign in with your new password.");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not reach Lintel. Check your connection and try again.");
+      notifyAuth(
+        "reset-error",
+        "error",
+        err instanceof ApiError ? err.message : "Could not reach Lintel. Check your connection and try again.",
+      );
     } finally {
       setBusy(false);
     }
@@ -117,8 +123,7 @@ export function ResetPasswordPage() {
 
   if (done) {
     return (
-      <PublicShell title="Password updated" subtitle="Your old sessions were signed out on every device.">
-        <SuccessBanner message="You can now sign in with your new password." />
+      <PublicShell title="Password updated" subtitle="Your old sessions were signed out on every device. You can now sign in with your new password.">
         <Link
           to="/auth"
           className="mt-4 inline-flex w-full items-center justify-center rounded-md border border-primary bg-primary px-4 py-2.5 text-sm font-medium text-on-primary hover:bg-primary-hover"
@@ -132,7 +137,6 @@ export function ResetPasswordPage() {
   return (
     <PublicShell title="Choose a new password" subtitle="Use at least 8 characters. This link works once.">
       <form onSubmit={submit} className="space-y-4">
-        <ErrorBanner message={error} />
         <Field label="New password" hint="At least 8 characters.">
           <PasswordInput
             value={password}
@@ -181,13 +185,15 @@ export function VerifyEmailPage() {
         await api.post("/api/auth/verify-email", { token });
         setState("done");
         setMessage("Your email address is verified.");
+        notifyAuth("verify-email", "success", "Email verified successfully.");
       } catch (err) {
         setState("error");
-        setMessage(
+        const text =
           err instanceof ApiError
             ? err.message
-            : "Could not verify this link. Check your connection and try again.",
-        );
+            : "Could not verify this link. Check your connection and try again.";
+        setMessage(text);
+        notifyAuth("verify-email-error", "error", text);
       }
     })();
   }, [token]);
@@ -201,9 +207,12 @@ export function VerifyEmailPage() {
           : "Verification links work once and expire after 24 hours."
       }
     >
-      {state === "done" ? <SuccessBanner message={message} /> : null}
-      {state === "error" ? <ErrorBanner message={message} /> : null}
-      {state === "checking" ? <p className="text-sm text-haze">{message}</p> : null}
+      <p
+        role={state === "error" ? "alert" : "status"}
+        className={state === "error" ? "rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm text-rose-400" : "text-sm text-haze"}
+      >
+        {message}
+      </p>
       <div className="mt-4 flex flex-wrap gap-3 text-sm">
         <Link to="/auth?returnTo=%2Fbilling%3Fonboarding%3D1" className="text-accent hover:underline">Continue to plan selection</Link>
         {state === "error" && (

@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { BillingPolicyPage, PrivacyPage, TermsPage } from "../../src/pages/Legal";
 import { ForgotPasswordPage, ResetPasswordPage, VerifyEmailPage } from "../../src/pages/AccountRecovery";
+import { Toaster } from "../../src/components/Toast";
+import { resetAuthNoticeDedupe } from "../../src/lib/authNotify";
 
 function renderAt(ui: React.ReactNode, path = "/") {
   return render(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>);
@@ -10,6 +12,7 @@ function renderAt(ui: React.ReactNode, path = "/") {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  resetAuthNoticeDedupe();
 });
 
 describe("public legal pages", () => {
@@ -53,7 +56,13 @@ describe("account recovery pages", () => {
       );
     }) as typeof fetch;
     try {
-      renderAt(<ForgotPasswordPage />, "/forgot-password");
+      renderAt(
+        <>
+          <ForgotPasswordPage />
+          <Toaster />
+        </>,
+        "/forgot-password",
+      );
       fireEvent.change(screen.getByLabelText("Email"), { target: { value: "person@example.test" } });
       fireEvent.click(screen.getByRole("button", { name: /send reset link/i }));
       await waitFor(() => expect(screen.getByText(/If an account exists for that address/i)).toBeInTheDocument());

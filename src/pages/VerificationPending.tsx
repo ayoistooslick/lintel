@@ -5,6 +5,7 @@ import { LogoHorizontal } from "../components/Logo";
 import { Button, ErrorBanner, SuccessBanner } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { queueAuthNotice } from "../lib/authNotify";
 import { safeReturnPath } from "../shared/preferences";
 
 export const VERIFICATION_STATUS_KEY = "lintel-verification-status";
@@ -101,8 +102,13 @@ export function VerificationPendingPage() {
   );
 
   const logout = async () => {
-    await api.post("/api/auth/logout").catch(() => undefined);
+    try {
+      await api.post("/api/auth/logout");
+    } catch {
+      // The local account is still cleared; the server session expires on its own.
+    }
     setUser(null);
+    queueAuthNotice("logout", "success", "Signed out successfully.");
     window.location.assign("/auth");
   };
 
